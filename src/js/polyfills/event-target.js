@@ -7,8 +7,10 @@
  */
 /**
  * @typedef {object} PrivateData
- * @property {Object} eventInit The init object passed to the constructor.
  * @property {string} eventType The event type.
+ * @property {boolean} bubbles The flag to be bubbling.
+ * @property {boolean} cancelable The flag to be cancelable.
+ * @property {boolean} composed The flag to be composed.
  * @property {number} eventPhase The current event phase.
  * @property {EventTarget|null} currentTarget The current event target.
  * @property {boolean} canceled The flag to prevent default.
@@ -59,7 +61,7 @@ function setCancelFlag(data) {
         return;
     }
 
-    if (!data.eventInit.cancelable) {
+    if (!data.cancelable) {
         return;
     }
 
@@ -74,9 +76,11 @@ class Event {
         }
 
         privateData.set(this, {
-            eventInit,
             eventPhase: 2,
             eventType: String(eventType),
+            bubbles: Boolean(eventInit?.bubbles),
+            cancelable: Boolean(eventInit?.cancelable),
+            composed: Boolean(eventInit?.composed),
             currentTarget: null,
             canceled: false,
             stopped: false,
@@ -190,7 +194,7 @@ class Event {
      * @type {boolean}
      */
     get bubbles() {
-        return Boolean(pd(this).eventInit.bubbles);
+        return pd(this).bubbles;
     }
 
     /**
@@ -198,7 +202,7 @@ class Event {
      * @type {boolean}
      */
     get cancelable() {
-        return Boolean(pd(this).eventInit.cancelable);
+        return pd(this).cancelable;
     }
 
     /**
@@ -222,7 +226,7 @@ class Event {
      * @type {boolean}
      */
     get composed() {
-        return Boolean(pd(this).eventInit.composed);
+        return pd(this).composed;
     }
 
     /**
