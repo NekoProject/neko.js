@@ -95,12 +95,14 @@ mixinBody(Request.prototype);
 
 // What is sent has to be the serialized URL: the string it was parsed from may
 // have spaces and line breaks in it, which would end the request line.
-//
-// The standard throws for an invalid URL. Here it is kept, and fetch() refuses it:
-// neko.serve makes a Request with whatever Host header a client sends, and an
-// error thrown there ends the process if it is a WebSocket upgrade.
 function serializeUrl(url) {
-    return URL.parse(url)?.href ?? url;
+    const parsed = URL.parse(url);
+
+    if (!parsed) {
+        throw new TypeError(`Failed to parse URL from ${url}`);
+    }
+
+    return parsed.href;
 }
 
 function checkMethod(method) {

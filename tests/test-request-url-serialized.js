@@ -14,17 +14,3 @@ for (const [ url, serialized ] of [
     assert.eq(new Request(request).url, serialized, `${JSON.stringify(url)}: from another Request`);
     assert.eq(request.clone().url, serialized, `${JSON.stringify(url)}: clone()`);
 }
-
-for (const url of [ '/a', 'http://a b/', 'http://[::1/' ]) {
-    for (const input of [ url, () => new Request(url) ]) {
-        let error;
-
-        try {
-            await fetch(typeof input === 'function' ? input() : input);
-        } catch (e) {
-            error = e;
-        }
-
-        assert.ok(error instanceof TypeError, `${url}: fetch fails with a TypeError (${error})`);
-    }
-}

@@ -383,7 +383,7 @@ class Server {
     }
 
     // Returns null for a request that no Request can be made of, which is up to the
-    // client: lws lets header names through that are no token, "a(b)" for one.
+    // client: lws checks neither the Host nor that every header name is a token.
     #createRequest(method, url, headersArr, body = null) {
         let request;
 

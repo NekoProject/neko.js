@@ -19,7 +19,7 @@ const sized = data => bytes(varint(data.length), data);
 
 // The request, after the control stream every client has to open. Its fields are literals named by
 // the static table of QPACK, but for :protocol, which is not in it.
-function requestFrames(authority, { method = 'GET', path = '/', protocol, body = [] } = {}) {
+function requestFrames(port, { method = 'GET', path = '/', authority = `127.0.0.1:${port}`, protocol, body = [] } = {}) {
     const fields = bytes(0, 0,
         0x5f, 0 /* :method */, vec(1, method),
         path === null ? none : bytes(0xd7 /* :scheme https */, 0x51 /* :path */, vec(1, path)),
@@ -146,7 +146,7 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
             const frame = cryptoFrame(0, bytes(...flight));
 
             await send(await seal(await packetKeys(clientSecret), longHeader(HANDSHAKE, dcid, scid, frame), 0, frame));
-            await send(await seal(appKeys, bytes(0x41, dcid), 0, requestFrames(`127.0.0.1:${port}`, request)));
+            await send(await seal(appKeys, bytes(0x41, dcid), 0, requestFrames(port, request)));
         } else if (m[0] !== 4 /* NewSessionTicket */) {
             transcript = bytes(transcript, m);
         }
