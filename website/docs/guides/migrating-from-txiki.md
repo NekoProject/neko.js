@@ -5,7 +5,23 @@ title: Migrating from txiki.js
 
 # Migrating from txiki.js
 
-neko.js is a fork of [txiki.js](https://github.com/saghul/txiki.js). Programs written for txiki.js run unmodified, with exceptions in [SQLite](#sqlite), [timers](#timers), [top-level `await`](#top-level-await), [Workers](#workers) and [assertions](#assertions): the `tjs` global and the `tjs:*` modules still work. What changes is the name of the executable, the data directory and the User-Agent.
+neko.js is a fork of [txiki.js](https://github.com/saghul/txiki.js). Most programs written for txiki.js run unmodified: the `tjs` global and the `tjs:*` modules still work. What changes for all of them is the name of the executable, the data directory and the User-Agent.
+
+Some code that works in txiki.js throws an error or behaves differently in neko.js. In most cases Node.js does the same. If your program uses one of these, read its section:
+
+- [`fetch`, `Request` and `Response`](#fetch-request-and-response)
+- [`WebSocket`](#websocket)
+- [`neko.serve()`](#http-server)
+- [TLS sockets](#tls-sockets)
+- [Unhandled rejections](#unhandled-rejections)
+- [Events](#events)
+- [Timers](#timers)
+- [Top-level `await`](#top-level-await)
+- [Workers](#workers)
+- [SQLite](#sqlite)
+- [Files](#files)
+- [Assertions](#assertions)
+- [The command line](#command-line)
 
 ## What was renamed
 
@@ -23,6 +39,8 @@ neko.js is a fork of [txiki.js](https://github.com/saghul/txiki.js). Programs wr
 
 The types package declares both names, so TypeScript code that uses `tjs` or imports `tjs:*` still type-checks.
 
+On Linux, a program that uses `tjs:ffi` needs [the executable whose name ends in `-gnu`](../getting-started.md).
+
 ## Data directory
 
 neko.js picks its data directory in this order:
@@ -35,17 +53,80 @@ Data in `~/.tjs` (cookies, `localStorage`, REPL history, the esbuild cache) is n
 
 If you already set `TJS_HOME` for txiki.js, neko.js uses that directory too. Set `NEKO_HOME` to a different one so the two runtimes don't share their data.
 
+A program made with `neko compile` keeps its cookies in memory, so they are gone when it ends. In txiki.js it saves them in `~/.tjs`.
+
 ## CA bundle
 
 The CA bundle comes from the first of these that is set: `--tls-ca`, `NEKO_CA_BUNDLE`, `TJS_CA_BUNDLE`, `SSL_CERT_FILE`. Otherwise neko.js uses the embedded Mozilla bundle.
 
-## SQLite
+## fetch, Request and Response
 
-A query that reads an integer above 2<sup>53</sup> - 1, or below the negative of that, throws a `RangeError`: a `number` can't hold it exactly, and txiki.js returns a different value without saying so. Read such values as `bigint` with the [`readBigInts`](/docs/api/neko-sqlite) option.
+This code throws a `TypeError`, or makes `fetch()` reject with one. In a `neko.serve()` handler, that turns the answer into a `500`.
+
+| Code that works in txiki.js | Why it fails | Write instead |
+|---|---|---|
+| `Response.redirect('/new', 302)` | A relative URL has no base here | `Response.redirect(new URL('/new', request.url))`, or `new Response(null, { status: 302, headers: { Location: '/new' } })` to send it as it is |
+| `new Response('', { status: 204 })` | A 204, 205 or 304 can't have a body, not even an empty one | `new Response(null, { status: 204 })` |
+| `for await (const chunk of response.body)` | `body` is `null` for a 204, 205 or 304 and for the answer to a `HEAD` request | `for await (const chunk of response.body ?? [])` |
+| `response.text()` or `response.clone()` after reading a part of `response.body` | The body counts as used once anything was read from it | Read the rest from `response.body`, or read the first part from a `response.clone()` |
+| `new Response(stream)` after reading a part of `stream` | The same | Take two streams from `stream.tee()`, and read the first part from one of them |
+| `fetch(url, { body: '' })` | A `GET` or `HEAD` can't have a body, and `''`, `0` and `false` count as one | Leave out `body`, or pass `null` |
+| `new Request('/path')` | A relative URL has no base here | `new Request(new URL('/path', base))` |
+
+These requests go differently:
+
+- **Aborting**: `fetch()` rejects with the reason of the signal. For `AbortSignal.timeout()` that is a `TimeoutError`, and for `controller.abort(reason)` it is `reason`. In txiki.js it is always an `AbortError`. To find out whether the request was aborted, check `signal.aborted`.
+- **Redirects to another origin** don't get the `Authorization`, `Cookie` and `Proxy-Authorization` headers you set. If the other server needs them, use `redirect: 'manual'` and make the second request yourself.
+- **Redirects with a 301 or 302** repeat a `PUT`, `PATCH` or `DELETE` at the new URL. In txiki.js they become a `GET`; now only a `POST` does. To have a `GET` follow any method, answer with a 303.
+- **Redirects of a `ReadableStream` body** fail, unless the status is 303: the stream can't be read twice. Pass the body as a string, a `Uint8Array` or a `Blob`.
+- **`method: 'patch'`** is sent in lowercase, which most servers refuse. Write `'PATCH'`.
+- **Compressed responses**: reading the body fails if it is not in the format its `Content-Encoding` header names. In txiki.js you get the bytes as they came.
+- **Requests made at the same time** use a connection each over HTTP/1.1, so they can arrive in any order. If the order matters, wait for one before you make the next.
+
+`XMLHttpRequest` follows the same rules for redirects and compressed responses. It also ignores the body of a `GET` or `HEAD`, and `open()` throws a `SyntaxError` for a relative URL.
+
+## WebSocket
+
+- A handshake that is answered with a redirect fails. Connect to the final URL.
+- Subprotocols have to be tokens, such as `chat.v1`, and different from each other. Otherwise the constructor throws a `SyntaxError`.
+- `WebSocket` sends no `Origin` header, and neither does `fetch()`. If the server asks for one, set it: `new WebSocket(url, { headers: { Origin: 'https://example.com' } })`.
+- When the connection is lost, there is an `error` event and the close code is `1006`; in txiki.js it is `1005`, without an `error` event. The `closed` promise of a `WebSocketStream` rejects then.
+- No messages arrive after you call `close()`. Wait for the last answer before you call it.
+- On the server, `ws.close(code)` throws a `RangeError` for a code that may not be sent. Use `1000`, or a code of your own from `3000` to `4999`.
+
+## HTTP server
+
+`request.url` is what the client sent. txiki.js decodes it first and merges repeated slashes:
+
+| The client asks for | txiki.js | neko.js |
+|---|---|---|
+| `/a%20b` | `/a b` | `/a%20b` |
+| `/a//b` | `/a/b` | `/a//b` |
+| `/search?q=1+2` | `/search?q=1 2` | `/search?q=1+2` |
+
+The table leaves out the scheme and the host. Take the parts from `new URL(request.url)`. Its `searchParams` are decoded; for the path, call `decodeURIComponent()` on each segment.
+
+## TLS sockets
+
+- `neko.listen('tls', …)` and `TLSServerSocket` check the certificates of clients if `verifyPeer` is `true`. txiki.js lets everyone in. A client without a valid certificate can't connect any more.
+- `ca` can be a string, bytes or an array of these. txiki.js ignores everything but a string and trusts its default CAs, so a connection that worked by accident can fail now. Any other type is a `TypeError`, and so are a `cert` or `key` that are not strings.
+
+## Unhandled rejections
+
+neko.js looks for unhandled rejections after every callback, not once per turn of the event loop. A `catch()` that is added in a later callback, even in a timer that is due at the same time, comes too late: the program ends with exit code 1. Add it where you create the promise.
+
+## Events
+
+- A listener added while an event is dispatched does not get that same event.
+- The `signal` option of `addEventListener()` has to be an `AbortSignal`. For anything else, `null` included, it throws a `TypeError`; txiki.js ignores the option. Leave it out, or pass `undefined`.
 
 ## Timers
 
 As in Node.js, `setTimeout()` and `setInterval()` wait for 1 ms if the delay is above 2147483647 ms (about 25 days); txiki.js waits for the whole delay. To wait longer, set another timer when the first one fires. The shortest delay is also 1 ms, for `setTimeout(callback, 0)` too.
+
+`setInterval(callback, 0)`, or without a delay, repeats until you call `clearInterval()`. txiki.js calls the callback only once. Use `setTimeout()` for that, or the program doesn't end.
+
+`AbortSignal.timeout()` does not keep the program running. A program that waits for nothing else ends before the time is up. Use `setTimeout()` to wait.
 
 ## Top-level await
 
@@ -59,11 +140,32 @@ As in Node.js, `neko.exit()` in a Worker ends only that Worker; in txiki.js it e
 
 Messages for a Worker wait while it has no `message` listener, as they do in Node.js. In txiki.js, those that arrive once the module has run, or is at its first top-level `await`, are lost.
 
+After `self.close()`, only the callback that called it goes on to its end. In txiki.js, other callbacks that are due at the same time still run. Post your last message before you call it.
+
+## SQLite
+
+A query that reads an integer above 2<sup>53</sup> - 1, or below the negative of that, throws a `RangeError`: a `number` can't hold it exactly, and txiki.js returns a different value without saying so. Read such values as `bigint` with the [`readBigInts`](/docs/api/neko-sqlite) option.
+
+A `bigint` parameter that doesn't fit in 64 bits throws a `TypeError`; txiki.js stores a different value.
+
+`db.close()` finalizes the statements of the database. Using one after that throws an error, while in txiki.js it still works. Close the database when you are done with its statements.
+
+`new Database(file, options)` creates a missing file unless the options say `create: false` or `readOnly: true`. In txiki.js, it throws if the file is missing and there are options without `create: true`.
+
+## Files
+
+`close()` on a file handle waits for the reads and writes in progress. A read that waits for input, for example from a FIFO, keeps it waiting too; in txiki.js, `close()` is done at once.
+
 ## Assertions
 
 `tjs:assert` is stricter than in txiki.js, so a test that passed there can fail. `equal()` and its other names, such as `deepEqual()`, compare by the rules of `deepStrictEqual()` in Node.js. They notice different contents in a `Map`, a `Set`, an `ArrayBuffer` or a `DataView`, different properties of errors and class instances, and `0` in place of `-0`.
 
 `throws()` fails if its first argument is not a function, and if the exception doesn't have the properties of the object given as the second argument. txiki.js accepts both.
+
+## Command line
+
+- `neko compile` doesn't replace a file that neko didn't make, unless you name it: `neko compile server.js` fails if there is a file called `server`. Pass the name of the output, `neko compile server.js server`. The source file is never replaced.
+- `neko test` fails if `NEKO_TEST_CONCURRENCY` or `TJS_TEST_CONCURRENCY` is not a positive integer. In txiki.js, `0` runs no tests and succeeds.
 
 ## Bundling
 
