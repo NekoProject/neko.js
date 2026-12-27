@@ -597,11 +597,6 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
     }
     tjs__pstrcat(filename, filename_size, r);
 
-    /* Re-normalize the path. The name part will have posix style paths, so
-     * normalize it to the platform native separator.
-     */
-    tjs__normalize_pathsep(filename);
-
     /* './tjs:internal/x' in code without a file, e.g. from `neko eval`, ends up here,
      * because the importer's name has no directory to put in front. */
     if (tjs__is_internal_module(filename)) {
@@ -609,6 +604,11 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
         js_free(ctx, filename);
         return NULL;
     }
+
+    /* Re-normalize the path. The name part will have posix style paths, so
+     * normalize it to the platform native separator.
+     */
+    tjs__normalize_pathsep(filename);
 
     return filename;
 }

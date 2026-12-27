@@ -50,6 +50,7 @@ export async function serveH3ThroughRelay(handler, { closeFirst } = {}) {
     });
     const toClient = writable.getWriter();
     const backs = new Map(); // a socket to the server for each address of the client
+    let closed = false;
 
     async function connectBack(remoteAddress, remotePort) {
         const socket = await neko.connect('udp', '127.0.0.1', server.port);
@@ -73,7 +74,7 @@ export async function serveH3ThroughRelay(handler, { closeFirst } = {}) {
             }
 
             if (closeFirst && !backs.size) {
-                const send = datagram => toClient.write({ data: datagram, remoteAddress, remotePort });
+                const send = datagram => closed || toClient.write({ data: datagram, remoteAddress, remotePort });
 
                 backs.set(remotePort, { writer: closingQuicServer(closeFirst, send) });
             } else if (!backs.has(remotePort)) {
@@ -81,6 +82,10 @@ export async function serveH3ThroughRelay(handler, { closeFirst } = {}) {
             }
 
             const { writer } = await backs.get(remotePort);
+
+            if (closed) {
+                continue;
+            }
 
             relay.toServer++;
 
@@ -111,10 +116,20 @@ export async function serveH3ThroughRelay(handler, { closeFirst } = {}) {
         },
         async close() {
             await Promise.all([ server.close(), origin.close() ]);
+
+            // A datagram must not go to a closed socket. The client may still
+            // send some, and closing-quic-server.js still answer.
+            closed = true;
+            await toClient.close().catch(() => {});
             front.close();
 
             for (const back of backs.values()) {
-                (await back).socket?.close();
+                const { socket, writer } = await back;
+
+                if (socket) {
+                    await writer.close().catch(() => {});
+                    socket.close();
+                }
             }
         },
     };
