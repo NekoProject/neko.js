@@ -4,7 +4,7 @@ import core from 'tjs:internal/core';
 
 import { HttpClient } from '../http-client.js';
 
-import { Headers, normalizeName, normalizeValue } from './headers.js';
+import { Headers, entriesToSend } from './headers.js';
 import { Request } from './request.js';
 import { Response } from './response.js';
 
@@ -153,13 +153,13 @@ const activeClients = new Set();
 
 // Perform the HTTP request. Resolves with a Response once the response headers
 // arrive.
-function sendRequest(request, init, opts) {
-    const { bodyBytes, streaming, contentLength } = opts;
+function sendRequest(request, opts) {
+    const { allowInsecure, bodyBytes, streaming, contentLength } = opts;
 
     return new Promise(function(resolve, reject) {
         const client = new HttpClient();
 
-        if (init?.allowInsecure) {
+        if (allowInsecure) {
             client.setAllowInsecure(true);
         }
 
@@ -281,23 +281,8 @@ function sendRequest(request, init, opts) {
 
         client.redirectMode = request.redirect;
 
-        if (init && typeof init.headers === 'object' && !(init.headers instanceof Headers) &&
-            !Array.isArray(init.headers)) {
-            const names = [];
-
-            Object.getOwnPropertyNames(init.headers).forEach(function(name) {
-                names.push(normalizeName(name));
-                client.setRequestHeader(name, normalizeValue(init.headers[name]));
-            });
-            request.headers.forEach(function(value, name) {
-                if (names.indexOf(name) === -1) {
-                    client.setRequestHeader(name, value);
-                }
-            });
-        } else {
-            request.headers.forEach(function(value, name) {
-                client.setRequestHeader(name, value);
-            });
+        for (const [ name, value ] of entriesToSend(request.headers)) {
+            client.setRequestHeader(name, value);
         }
 
         if (request.signal) {
@@ -375,7 +360,9 @@ function sendRequest(request, init, opts) {
 
 export function fetch(input, init) {
     return new Promise(function(resolve, reject) {
+        // The caller may change init once we return, so whatever is needed later is read here.
         const request = new Request(input, init);
+        const allowInsecure = !!init?.allowInsecure;
         const { protocol } = new URL(request.url);
         let fetchLocal = null;
 
@@ -433,7 +420,7 @@ export function fetch(input, init) {
                 return;
             }
 
-            sendRequest(request, init, { bodyBytes, streaming, contentLength }).then(resolve, reject);
+            sendRequest(request, { allowInsecure, bodyBytes, streaming, contentLength }).then(resolve, reject);
         }).catch(function(e) {
             signal?.removeEventListener('abort', onEarlyAbort);
             reject(e);

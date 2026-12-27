@@ -8,16 +8,25 @@ function isIterableObject(value) {
     return iterator !== undefined && iterator !== null;
 }
 
+let entriesToSend;
+
 export class Headers {
-    #map;
+    // By lower-case name: the name as it was first given, which is how it is sent, and the value.
+    #map = new Map();
+
+    static {
+        entriesToSend = headers => headers.#entries(entry => entry.name);
+    }
 
     constructor(headers) {
-        this.#map = {};
-
         // Fill through the private methods only: the spec's "fill" never
         // calls the public ones, which a subclass may override.
         if (isIterableObject(headers)) {
-            for (const header of headers) {
+            // Headers iterate with their names in lower case.
+            const list = #map in headers && headers[Symbol.iterator] === Headers.prototype[Symbol.iterator]
+                ? entriesToSend(headers) : headers;
+
+            for (const header of list) {
                 if (!isIterableObject(header)) {
                     throw new TypeError('Expected name/value pair to be an iterable object');
                 }
@@ -44,54 +53,45 @@ export class Headers {
     // Set-Cookie values are kept as a list: they must never be combined into
     // one line (RFC 6265 § 3), so iteration yields one entry per cookie.
     #append(name, value) {
-        name = normalizeName(name);
-        value = normalizeValue(value);
-        var oldValue = this.#map[name];
+        const key = normalizeName(name);
+        const entry = this.#map.get(key);
 
-        if (name === 'set-cookie') {
-            if (oldValue) {
-                oldValue.push(value);
-            } else {
-                this.#map[name] = [ value ];
-            }
+        value = normalizeValue(value);
+
+        if (!entry) {
+            this.#store(key, name, value);
+        } else if (key === 'set-cookie') {
+            entry.value.push(value);
         } else {
-            this.#map[name] = oldValue ? oldValue + ', ' + value : value;
+            entry.value = entry.value ? `${entry.value}, ${value}` : value;
         }
+    }
+
+    #store(key, name, value) {
+        this.#map.set(key, { name: `${name}`, value: key === 'set-cookie' ? [ value ] : value });
     }
 
     delete(name) {
-        delete this.#map[normalizeName(name)];
+        this.#map.delete(normalizeName(name));
     }
 
     get(name) {
-        name = normalizeName(name);
+        const key = normalizeName(name);
+        const value = this.#map.get(key)?.value ?? null;
 
-        if (!this.#has(name)) {
-            return null;
-        }
-
-        const value = this.#map[name];
-
-        return name === 'set-cookie' ? value.join(', ') : value;
+        return key === 'set-cookie' && value ? value.join(', ') : value;
     }
 
     getSetCookie() {
-        return this.#has('set-cookie') ? [ ...this.#map['set-cookie'] ] : [];
+        return [ ...this.#map.get('set-cookie')?.value ?? [] ];
     }
 
     has(name) {
-        return this.#has(normalizeName(name));
-    }
-
-    #has(name) {
-        return Object.prototype.hasOwnProperty.call(this.#map, name);
+        return this.#map.has(normalizeName(name));
     }
 
     set(name, value) {
-        name = normalizeName(name);
-        value = normalizeValue(value);
-
-        this.#map[name] = name === 'set-cookie' ? [ value ] : value;
+        this.#store(normalizeName(name), name, normalizeValue(value));
     }
 
     forEach(callback, thisArg) {
@@ -100,16 +100,10 @@ export class Headers {
         }
     }
 
-    *#entries() {
-        for (const name in this.#map) {
-            if (this.#has(name)) {
-                if (name === 'set-cookie') {
-                    for (const value of [ ...this.#map[name] ]) {
-                        yield [ name, value ];
-                    }
-                } else {
-                    yield [ name, this.#map[name] ];
-                }
+    *#entries(nameOf = (entry, key) => key) {
+        for (const [ key, entry ] of this.#map) {
+            for (const value of key === 'set-cookie' ? [ ...entry.value ] : [ entry.value ]) {
+                yield [ nameOf(entry, key), value ];
             }
         }
     }
@@ -134,6 +128,9 @@ export class Headers {
         return this.entries();
     }
 }
+
+// [ name, value ] pairs with the names as they were given.
+export { entriesToSend };
 
 export function isValidHeaderName(name) {
     return /^[a-z0-9\-#$%&'*+.^_`|~!]+$/i.test(name);
