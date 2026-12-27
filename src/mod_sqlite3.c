@@ -324,6 +324,10 @@ static JSValue tjs_sqlite3_stmt_expand(JSContext *ctx, JSValue this_val, int arg
 
 static JSValue tjs__stmt2obj(JSContext *ctx, TJSSqlite3Stmt *h) {
     JSValue obj = JS_NewObjectProto(ctx, JS_NULL);
+    if (JS_IsException(obj)) {
+        return obj;
+    }
+
     int count = sqlite3_column_count(h->stmt);
 
     for (int i = 0; i < count; i++) {
@@ -340,7 +344,8 @@ static JSValue tjs__stmt2obj(JSContext *ctx, TJSSqlite3Stmt *h) {
                 break;
             }
             case SQLITE3_TEXT: {
-                value = JS_NewString(ctx, (const char *) sqlite3_column_text(h->stmt, i));
+                const char *text = (const char *) sqlite3_column_text(h->stmt, i);
+                value = text ? JS_NewStringLen(ctx, text, sqlite3_column_bytes(h->stmt, i)) : JS_ThrowOutOfMemory(ctx);
                 break;
             }
             case SQLITE_BLOB: {
@@ -355,7 +360,10 @@ static JSValue tjs__stmt2obj(JSContext *ctx, TJSSqlite3Stmt *h) {
             }
         }
 
-        JS_DefinePropertyValueStr(ctx, obj, name, value, JS_PROP_C_W_E);
+        if (JS_IsException(value) || JS_DefinePropertyValueStr(ctx, obj, name, value, JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(ctx, obj);
+            return JS_EXCEPTION;
+        }
     }
 
     return obj;
@@ -538,7 +546,12 @@ static JSValue tjs_sqlite3_stmt_all(JSContext *ctx, JSValue this_val, int argc, 
     uint32_t i = 0;
 
     while ((r = sqlite3_step(h->stmt)) == SQLITE_ROW) {
-        JS_DefinePropertyValueUint32(ctx, result, i, tjs__stmt2obj(ctx, h), JS_PROP_C_W_E);
+        JSValue row = tjs__stmt2obj(ctx, h);
+        if (JS_IsException(row) || JS_DefinePropertyValueUint32(ctx, result, i, row, JS_PROP_C_W_E) < 0) {
+            sqlite3_reset(h->stmt);
+            JS_FreeValue(ctx, result);
+            return JS_EXCEPTION;
+        }
         i++;
     }
 
