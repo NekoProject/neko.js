@@ -831,20 +831,21 @@ void tjs__channel_port_unref(JSRuntime *rt, JSValue port_handle) {
 }
 
 /* Report an error (a worker's uncaught exception) to the peer of `port_handle`.
- * `error_obj` is a structured-clonable {name, message, stack}. Best-effort: a
- * failure here must never mask the original error. */
-void tjs__channel_port_post_error(JSContext *ctx, JSValue port_handle, JSValueConst error_obj) {
+ * `error_obj` is a structured-clonable {message, name, stack, cause}. Best-effort: a
+ * failure here must never mask the original error, so it only returns false. */
+bool tjs__channel_port_post_error(JSContext *ctx, JSValue port_handle, JSValueConst error_obj) {
     TJSPort *p = JS_GetOpaque(port_handle, tjs__class_id(ctx, TJS_CLASS_PORT));
     if (!p || !port_is_live(p)) {
-        return;
+        return false;
     }
     TJSChannelMsg *m = channel_msg_build(ctx, error_obj);
     if (!m) {
         JS_FreeValue(ctx, JS_GetException(ctx));
-        return;
+        return false;
     }
     m->is_error = true;
     port_post(p, m);
+    return true;
 }
 
 struct TJSBroadcast {

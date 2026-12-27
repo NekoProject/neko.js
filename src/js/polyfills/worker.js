@@ -2,7 +2,7 @@ import core from 'tjs:internal/core';
 import path from 'tjs:internal/path';
 
 import { getBlobParts } from './blob.js';
-import { defineEventAttribute } from './event-target';
+import { defineEventAttribute, hasListeners, reportException } from './event-target';
 import { createPort, postMessageWithTransfer, DELIVER_ERROR, DELIVER_MESSAGE_ERROR } from './message-channel.js';
 import { getObjectURL } from './url.js';
 
@@ -27,6 +27,20 @@ function blobTextSync(blob) {
     partsStr.push(decoder.decode());
 
     return partsStr.join('');
+}
+
+/** Undo what worker_error_to_obj() in worker.c did to an error. */
+function errorFromWorker({ message, name, stack, cause }) {
+    const error = new Error(message, cause && { cause: errorFromWorker(cause) });
+
+    if (name) {
+        error.name = name;
+    }
+
+    // Not the stack of this function, if a worker threw something without one.
+    error.stack = stack ?? '';
+
+    return error;
 }
 
 class Worker extends EventTarget {
@@ -59,17 +73,14 @@ class Worker extends EventTarget {
         // The Worker always listens (start() is not gated on a 'message' handler).
         handle.start((data, ports, kind) => {
             if (kind === DELIVER_ERROR) {
-                const error = new Error(data?.message ?? 'uncaught error in worker');
+                const error = errorFromWorker(data);
 
-                if (data?.name) {
-                    error.name = data.name;
+                // As in Node.js, an error that nothing listens for is an uncaught one here.
+                if (hasListeners(this, 'error')) {
+                    this.dispatchEvent(new ErrorEvent('error', { message: error.message, error }));
+                } else {
+                    reportException(error);
                 }
-
-                if (data?.stack) {
-                    error.stack = data.stack;
-                }
-
-                this.dispatchEvent(new ErrorEvent('error', { message: error.message, error }));
 
                 return;
             }

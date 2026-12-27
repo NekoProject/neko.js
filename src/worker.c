@@ -32,9 +32,52 @@
 extern const uint8_t tjs__worker_bootstrap[];
 extern const uint32_t tjs__worker_bootstrap_size;
 
+/* Distill a thrown value, which may be any JS value, to a structured-clonable
+ * {message, name, stack, cause}. The last three only if it has them. */
+static JSValue worker_error_to_obj(JSContext *ctx, JSValueConst error, int depth) {
+    JSValue obj = JS_NewObject(ctx);
+    if (JS_IsException(obj)) {
+        return obj;
+    }
+
+    bool has_props = !JS_IsUndefined(error) && !JS_IsNull(error);
+
+    JSValue message = has_props ? JS_GetPropertyStr(ctx, error, "message") : JS_UNDEFINED;
+    if (!JS_IsString(message)) {
+        JS_FreeValue(ctx, message);
+        message = JS_ToString(ctx, error);
+        if (JS_IsException(message)) {
+            message = JS_NewString(ctx, "[exception]");
+        }
+    }
+    JS_SetPropertyStr(ctx, obj, "message", message);
+
+    if (has_props) {
+        static const char *const names[] = { "name", "stack" };
+        for (size_t i = 0; i < countof(names); i++) {
+            JSValue value = JS_GetPropertyStr(ctx, error, names[i]);
+            if (JS_IsString(value)) {
+                JS_SetPropertyStr(ctx, obj, names[i], value);
+            } else {
+                JS_FreeValue(ctx, value);
+            }
+        }
+    }
+
+    /* As deep as tjs_dump_error1() goes. */
+    if (JS_IsError(error) && depth < 10) {
+        JSValue cause = JS_GetPropertyStr(ctx, error, "cause");
+        if (!JS_IsUndefined(cause) && !JS_IsException(cause)) {
+            JS_SetPropertyStr(ctx, obj, "cause", worker_error_to_obj(ctx, cause, depth + 1));
+        }
+        JS_FreeValue(ctx, cause);
+    }
+
+    return obj;
+}
+
 /* Report an uncaught worker error to the parent over the worker's message
- * channel (surfaces as Worker.onerror). The thrown value may be any JS value,
- * so distill it to a structured-clonable {name, message, stack}. */
+ * channel (surfaces as Worker.onerror). */
 void tjs__worker_post_error(JSContext *ctx, JSValueConst error) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
@@ -54,39 +97,14 @@ void tjs__worker_post_error(JSContext *ctx, JSValueConst error) {
         return;
     }
 
-    JSValue obj = JS_NewObject(ctx);
-    if (JS_IsException(obj)) {
-        JS_FreeValue(ctx, JS_GetException(ctx));
-        return;
+    JSValue obj = worker_error_to_obj(ctx, error, 0);
+    if (!JS_IsException(obj)) {
+        qrt->error_posted = tjs__channel_port_post_error(ctx, pipe, obj);
+        JS_FreeValue(ctx, obj);
     }
 
-    JSValue message = JS_UNDEFINED;
-    if (!JS_IsUndefined(error) && !JS_IsNull(error)) {
-        message = JS_GetPropertyStr(ctx, error, "message");
-    }
-    if (!JS_IsString(message)) {
-        JS_FreeValue(ctx, message);
-        message = JS_ToString(ctx, error);
-    }
-    JS_SetPropertyStr(ctx, obj, "message", message);
-
-    if (!JS_IsUndefined(error) && !JS_IsNull(error)) {
-        JSValue name = JS_GetPropertyStr(ctx, error, "name");
-        if (JS_IsString(name)) {
-            JS_SetPropertyStr(ctx, obj, "name", name);
-        } else {
-            JS_FreeValue(ctx, name);
-        }
-        JSValue stack = JS_GetPropertyStr(ctx, error, "stack");
-        if (JS_IsString(stack)) {
-            JS_SetPropertyStr(ctx, obj, "stack", stack);
-        } else {
-            JS_FreeValue(ctx, stack);
-        }
-    }
-
-    tjs__channel_port_post_error(ctx, pipe, obj);
-    JS_FreeValue(ctx, obj);
+    /* A getter of the error may have thrown. */
+    JS_FreeValue(ctx, JS_GetException(ctx));
 }
 
 typedef struct {

@@ -354,6 +354,15 @@ function observeListeners(eventTarget, observer) {
 }
 
 /**
+ * @param {EventTarget} eventTarget The event target.
+ * @param {string} eventName The event name.
+ * @returns {boolean} Whether there are listeners for the event.
+ */
+function hasListeners(eventTarget, eventName) {
+    return getListeners(eventTarget).has(eventName);
+}
+
+/**
  * What the `signal` option needs to know about AbortSignal. That extends EventTarget,
  * so this module cannot import it.
  * @type {{is:Function,addListener:Function,deleteListener:Function}}
@@ -541,49 +550,36 @@ function defineEventAttribute(eventTargetPrototype, eventName) {
 let reportingException = false;
 
 /**
- * Report an exception thrown by an event listener, per the DOM/HTML "report the
- * exception" algorithm: fire a cancelable 'error' ErrorEvent at the global scope,
- * and if no handler cancels it, perform the default action — forward to the parent
- * (Worker.onerror) in a worker, or log to the console on the main thread. This
- * keeps a throwing listener from propagating out of dispatchEvent (which would
- * abort the runtime when dispatch happens from a native callback or a
- * fire-and-forget async task).
- * @param {any} error The exception thrown by the listener.
+ * Report an exception that must not reach the caller of the code that threw it, such
+ * as one of an event listener, per the DOM/HTML "report the exception" algorithm: fire
+ * a cancelable 'error' ErrorEvent at the global scope. If no handler cancels it, it is
+ * an uncaught exception. As in Node.js, that ends the program or the worker, but only
+ * once the JS that is running now is done.
+ * @param {any} error The exception.
  * @returns {void}
- * @private
  */
 function reportException(error) {
-    if (reportingException) {
-        console.error(error);
+    if (!reportingException) {
+        reportingException = true;
 
-        return;
-    }
+        try {
+            const event = new globalThis.ErrorEvent('error', {
+                message: error instanceof Error ? error.message : String(error),
+                error,
+                cancelable: true,
+            });
 
-    reportingException = true;
-
-    let defaultPrevented = false;
-
-    try {
-        const event = new globalThis.ErrorEvent('error', {
-            message: error instanceof Error ? error.message : String(error),
-            error,
-            cancelable: true,
-        });
-
-        defaultPrevented = !globalThis.dispatchEvent(event);
-    } catch (_) {
-        // Reporting must never throw.
-    } finally {
-        reportingException = false;
-    }
-
-    if (!defaultPrevented) {
-        if (core.isWorker) {
-            core.postWorkerError(error);
-        } else {
-            console.error(error);
+            if (!globalThis.dispatchEvent(event)) {
+                return;
+            }
+        } catch (_) {
+            // Reporting must never throw.
+        } finally {
+            reportingException = false;
         }
     }
+
+    core.reportUncaught(error);
 }
 
 /**
@@ -785,8 +781,10 @@ class EventTarget {
 
 export {
     defineEventAttribute,
+    hasListeners,
     observeListeners,
     removeAbortedListener,
+    reportException,
     setAbortSignals,
     EventTarget,
     Event,

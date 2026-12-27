@@ -168,6 +168,13 @@ struct TJSRuntime {
      *
      * JS could hide it by calling tjs.exit(0): see tjs__can_run_js. */
     JSValue uncaught_error;
+    /* What an event listener threw, if nothing handled it: dispatchEvent() doesn't
+     * throw it, so the JS that called it goes on and may still end otherwise. As in
+     * Node.js, it stops the runtime once that JS is done: see tjs__stop_with_reported.
+     * JS_UNINITIALIZED when there is none. */
+    JSValue reported_error;
+    /* Whether the parent has been told about the error that is stopping this worker. */
+    bool error_posted;
 #ifdef TJS_HAVE_WASM
     struct {
         bool initialized;
@@ -289,7 +296,7 @@ void tjs__channel_mailbox_unref(TJSMailbox *mb);
 void tjs__channel_port_close(JSRuntime *rt, JSValue port_handle);
 void tjs__channel_port_flush(JSRuntime *rt, JSValue port_handle);
 void tjs__channel_port_unref(JSRuntime *rt, JSValue port_handle);
-void tjs__channel_port_post_error(JSContext *ctx, JSValue port_handle, JSValueConst error_obj);
+bool tjs__channel_port_post_error(JSContext *ctx, JSValue port_handle, JSValueConst error_obj);
 
 void tjs__mod_dns_init(JSContext *ctx, JSValue ns);
 void tjs__mod_engine_init(JSContext *ctx, JSValue ns);

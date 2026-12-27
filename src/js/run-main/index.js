@@ -266,6 +266,11 @@ if (isBundled) {
             await runPreloads(preloads);
 
             if (tjs.stdin.isTerminal) {
+                // The mistake of a line must not end the session.
+                globalThis.addEventListener('error', event => {
+                    event.preventDefault();
+                    console.error(event.error);
+                });
                 core.runRepl();
             } else {
                 evalStdin();

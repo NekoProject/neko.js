@@ -247,12 +247,17 @@ static JSValue tjs__set_preloads(JSContext *ctx, JSValue this_val, int argc, JSV
     return qrt->preloads ? JS_UNDEFINED : JS_EXCEPTION;
 }
 
-/* Forward an error to the parent over the worker's message channel (surfaces as
- * Worker.onerror). No-ops on the main thread. Used by the JS "report the
- * exception" path when a listener throws and the worker-scope 'error' event was
- * not canceled. */
-static JSValue tjs__js_post_worker_error(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    tjs__worker_post_error(ctx, argv[0]);
+/* Fail with an error that can't be thrown to the caller, such as that of an event
+ * listener. */
+static JSValue tjs__js_report_uncaught(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    CHECK_NOT_NULL(qrt);
+
+    /* The first one ends the program, so there is no second one. */
+    if (JS_IsUninitialized(qrt->reported_error)) {
+        qrt->reported_error = JS_DupValue(ctx, argv[0]);
+    }
+
     return JS_UNDEFINED;
 }
 
@@ -388,8 +393,8 @@ static void tjs__bootstrap_core(JSContext *ctx, JSValue ns) {
                               JS_PROP_C_W_E);
     JS_DefinePropertyValueStr(ctx,
                               ns,
-                              "postWorkerError",
-                              JS_NewCFunction(ctx, tjs__js_post_worker_error, "postWorkerError", 1),
+                              "reportUncaught",
+                              JS_NewCFunction(ctx, tjs__js_report_uncaught, "reportUncaught", 1),
                               JS_PROP_C_W_E);
 }
 
@@ -476,6 +481,25 @@ static void tjs__stop_with_error(TJSRuntime *qrt, JSValue error) {
     JS_FreeValue(qrt->ctx, qrt->uncaught_error);
     qrt->uncaught_error = error;
     TJS_Stop(qrt);
+}
+
+/* Stop because of a reported error, unless the JS that caused it is still running or
+ * has thrown something itself. That goes for its microtasks as well if it is one. */
+static void tjs__stop_with_reported(TJSRuntime *qrt) {
+    if (JS_IsUninitialized(qrt->reported_error) || qrt->callback_depth > 0) {
+        return;
+    }
+
+    JSValue error = qrt->reported_error;
+    qrt->reported_error = JS_UNINITIALIZED;
+
+    if (!tjs__can_run_js(qrt)) {
+        JS_FreeValue(qrt->ctx, error);
+        return;
+    }
+
+    tjs__worker_post_error(qrt->ctx, error);
+    tjs__stop_with_error(qrt, error);
 }
 
 void tjs__handle_uncaught(JSContext *ctx) {
@@ -645,6 +669,7 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
     JS_SetRuntimeOpaque(rt, qrt);
     JS_SetContextOpaque(ctx, qrt);
     qrt->uncaught_error = JS_UNINITIALIZED;
+    qrt->reported_error = JS_UNINITIALIZED;
 
     /* Set memory limit */
     JS_SetMemoryLimit(rt, options->mem_limit);
@@ -923,6 +948,7 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
 
     /* Destroy the JS engine. */
     JS_FreeValue(qrt->ctx, qrt->uncaught_error);
+    JS_FreeValue(qrt->ctx, qrt->reported_error);
     JS_FreeContext(qrt->ctx);
     /* Finalizers look up class ids in qrt, so free qrt only after this. */
     JS_FreeRuntime(qrt->rt);
@@ -1116,6 +1142,9 @@ void tjs__drain_microtasks(JSContext *ctx) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
 
+    /* From the callback that ran before the microtasks. */
+    tjs__stop_with_reported(qrt);
+
     qrt->callback_depth++;
     while (tjs__can_run_js(qrt)) {
         err = JS_ExecutePendingJob(JS_GetRuntime(ctx), &ctx1);
@@ -1128,6 +1157,8 @@ void tjs__drain_microtasks(JSContext *ctx) {
         }
     }
     qrt->callback_depth--;
+
+    tjs__stop_with_reported(qrt);
 }
 
 static bool tjs__worker_terminating(TJSRuntime *qrt) {
@@ -1215,6 +1246,9 @@ void tjs__check_rejections(JSContext *ctx) {
         JS_FreeValue(ctx, reason);
     }
     qrt->callback_depth--;
+
+    /* From an 'unhandledrejection' listener. */
+    tjs__stop_with_reported(qrt);
 }
 
 void tjs__execute_jobs(JSContext *ctx) {
@@ -1337,9 +1371,12 @@ int TJS_Run(TJSRuntime *qrt) {
         }
     }
 
-    /* A terminated worker exits silently. */
+    /* A terminated worker exits silently. An error that the parent knows of is up to
+     * the parent: only that can tell whether anything handles it. */
     if (tjs__has_uncaught_error(qrt) && !tjs__worker_terminating(qrt)) {
-        tjs_dump_error1(qrt->ctx, qrt->uncaught_error);
+        if (!qrt->error_posted) {
+            tjs_dump_error1(qrt->ctx, qrt->uncaught_error);
+        }
         ret = 1;
     } else if (JS_PromiseState(qrt->ctx, main_promise) == JS_PROMISE_PENDING) {
         /* Nothing is left that could settle it, so the program ends before its end. */

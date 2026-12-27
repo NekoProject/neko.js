@@ -120,6 +120,17 @@ neko.js looks for unhandled rejections after every callback, not once per turn o
 
 ## Events
 
+As in Node.js, an error that an event listener throws ends the program with exit code 1, once the code that dispatched the event has run. txiki.js prints the error and goes on. To go on as well, handle the error:
+
+```js
+addEventListener('error', event => {
+    event.preventDefault();
+    console.error(event.error);
+});
+```
+
+Two smaller differences:
+
 - A listener added while an event is dispatched does not get that same event.
 - The `signal` option of `addEventListener()` has to be an `AbortSignal`. For anything else, `null` included, it throws a `TypeError`; txiki.js ignores the option. Leave it out, or pass `undefined`.
 
@@ -144,6 +155,8 @@ Importing an `https:` URL fails if the server redirects to an `http:` URL. A mod
 ## Workers
 
 As in Node.js, `neko.exit()` in a Worker ends only that Worker; in txiki.js it ends the whole program. To end the program, post a message to the main script and call `neko.exit()` there.
+
+An uncaught error, also in an event listener, ends the Worker. If the Worker object has no `error` listener, it is an uncaught error of the script that started the Worker, too, and ends the program with exit code 1. In txiki.js the program goes on.
 
 Messages for a Worker wait while it has no `message` listener, as they do in Node.js. In txiki.js, those that arrive once the module has run, or is at its first top-level `await`, are lost.
 

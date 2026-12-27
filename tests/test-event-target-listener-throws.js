@@ -41,35 +41,3 @@ import assert from 'tjs:assert';
     target.addEventListener('c', e => e.preventDefault());
     assert.eq(target.dispatchEvent(new Event('c', { cancelable: true })), false, 'preventDefault → dispatchEvent returns false');
 }
-
-// Case 3: recursion guard — an 'error' handler that itself throws must not loop
-// forever or crash, and reporting must still work afterwards (guard flag resets).
-{
-    const target = new EventTarget();
-    const throwingOnError = () => {
-        throw new Error('handler boom');
-    };
-
-    globalThis.addEventListener('error', throwingOnError);
-    target.addEventListener('t', () => {
-        throw new Error('inner');
-    });
-    target.dispatchEvent(new Event('t')); // must complete without hanging
-    globalThis.removeEventListener('error', throwingOnError);
-
-    const reported = [];
-    const onError = e => {
-        reported.push(e);
-        e.preventDefault();
-    };
-
-    globalThis.addEventListener('error', onError);
-    target.addEventListener('t2', () => {
-        throw new Error('again');
-    });
-    target.dispatchEvent(new Event('t2'));
-    globalThis.removeEventListener('error', onError);
-
-    assert.eq(reported.length, 1, 'error reporting works again after a reentrant episode');
-    assert.eq(reported[0].message, 'again', 'reports the later exception');
-}

@@ -21,6 +21,9 @@ const server = tjs.serve({
     },
 });
 
+// It would end the program otherwise.
+globalThis.addEventListener('error', e => e.preventDefault());
+
 const es = new EventSource(`http://127.0.0.1:${server.port}/`);
 const gotMessage = Promise.withResolvers();
 let threw = false;
