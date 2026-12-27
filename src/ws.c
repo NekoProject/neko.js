@@ -455,7 +455,9 @@ static JSValue tjs_ws_constructor(JSContext *ctx, JSValue new_target, int argc, 
     cci.host = host_hdr;
     /* cci.origin stays unset, like for fetch: lws would send it as an Origin
      * header, which is for a browser to send. Node sends none either. */
-    cci.ssl_connection = use_ssl ? LCCSCF_USE_SSL : 0;
+    /* A redirect fails the handshake, as the standard has it: lws would follow it
+     * with the caller's headers, to whatever origin it names. */
+    cci.ssl_connection = (use_ssl ? LCCSCF_USE_SSL : 0) | LCCSCF_HTTP_NO_FOLLOW_REDIRECT;
     cci.protocol = protocols;
     /* Classic h1 Upgrade, never ws-over-h2 (RFC 8441): pin the ALPN rather
      * than depend on lws's ws default, which differs between lws versions. */
