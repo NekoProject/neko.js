@@ -19,14 +19,15 @@ import { closingQuicServer } from './closing-quic-server.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// The port is free once the client has closed its socket.
+// The port is free once the client has closed its socket. Until then, Windows
+// answers with EACCES.
 async function inUse(port) {
     try {
         (await neko.listen('udp', '127.0.0.1', port)).close();
 
         return false;
     } catch (e) {
-        if (e.code !== 'EADDRINUSE') {
+        if (e.code !== 'EADDRINUSE' && e.code !== 'EACCES') {
             throw e;
         }
 
