@@ -9,6 +9,7 @@ function defaultAbortReason() {
 // Module-private invoker, captured from inside the class so it can reach the
 // `#signalAbort` private method without exposing it.
 let signalAbort;
+let isAbortSignal;
 
 class AbortSignal extends EventTarget {
     #aborted = false;
@@ -47,6 +48,7 @@ class AbortSignal extends EventTarget {
 
     static {
         signalAbort = (signal, reason, dispatch) => signal.#signalAbort(reason, dispatch);
+        isAbortSignal = value => value !== null && typeof value === 'object' && #aborted in value;
     }
 
     static abort(reason) {
@@ -69,7 +71,16 @@ class AbortSignal extends EventTarget {
         return signal;
     }
 
-    static any(signals) {
+    static any(iterable) {
+        // An iterator can only be read once, and an array may change later.
+        const signals = [ ...iterable ];
+
+        for (const s of signals) {
+            if (!isAbortSignal(s)) {
+                throw new TypeError('AbortSignal.any() takes AbortSignal objects only.');
+            }
+        }
+
         const signal = new AbortSignal();
 
         for (const s of signals) {
