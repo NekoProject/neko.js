@@ -1417,15 +1417,6 @@ JSValue TJS_EvalModuleContent(JSContext *ctx,
         ret = JS_EvalFunction(ctx, ret);
     }
 
-    /* Emit 'load' event. */
-    if (!JS_IsException(ret) && is_main) {
-        static char emit_load[] = "globalThis.dispatchEvent(new Event('load'));";
-        JSValue ret1 = JS_Eval(ctx, emit_load, strlen(emit_load), "<global>", JS_EVAL_TYPE_GLOBAL);
-        if (JS_IsException(ret1)) {
-            tjs_dump_error(ctx);
-        }
-    }
-
     return ret;
 }
 

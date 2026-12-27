@@ -15,6 +15,9 @@ import { Trailer, TpkTrailer, findTrailer } from './trailer.js';
 
 const TJS_HOME = getTjsHome();
 
+// Captured before the program runs, which may replace them.
+const { dispatchEvent, Event } = globalThis;
+
 /**
  * For the CLI and for TPK apps, which are extracted into the home directory
  * anyway. A program made with `neko compile` must not leave files in its user's
@@ -204,7 +207,9 @@ const isBundled = await (async () => {
     await exef.close();
 })();
 
-if (!isBundled) {
+if (isBundled) {
+    dispatchLoad();
+} else {
     setupCookieJar();
 
     const options = getopts(tjs.args.slice(1), {
@@ -321,6 +326,7 @@ if (!isBundled) {
                 await runPreloads(preloads);
                 core.entryName = /^file:\/\//i.test(filename) ? filename : path.resolve(filename);
                 await core.evalFile(core.entryName);
+                dispatchLoad();
             }
         } else if (command === 'serve') {
             const serveOpts = getopts(subargv, {
@@ -431,6 +437,11 @@ if (!isBundled) {
             throw help;
         }
     }
+}
+
+/** For a program that has run to its end, top-level await included. */
+function dispatchLoad() {
+    dispatchEvent(new Event('load'));
 }
 
 async function runPreloads(preloads) {

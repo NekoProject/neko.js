@@ -51,6 +51,8 @@ As in Node.js, `setTimeout()` and `setInterval()` wait for 1 ms if the delay is 
 
 As in Node.js, a program exits with 13 and a warning if it ends while a top-level `await` is still waiting, because the rest of it never ran. txiki.js exits with 0. If such an `await` is there on purpose, call `neko.exit()` instead.
 
+The `load` event fires once the program has run to its end; txiki.js already fires it at the first top-level `await`, and also when the program fails.
+
 ## Workers
 
 As in Node.js, `neko.exit()` in a Worker ends only that Worker; in txiki.js it ends the whole program. To end the program, post a message to the main script and call `neko.exit()` there.
