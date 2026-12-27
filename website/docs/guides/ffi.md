@@ -272,7 +272,8 @@ member. Two of the primitives behave specially and are used constantly:
 never a number, and `'cstring'` encodes a JS string into a buffer of its own and
 stores *its* address, which `unpack` reads back as a string (`null` for a null
 `char *`). Whatever `pack` allocated for a field stays alive for as long as the
-bytes holding its address do, so there is nothing for you to keep a reference to.
+bytes do and hold its address, so there is nothing for you to keep a reference to.
+Packing into the same bytes again lets go of it.
 
 ### Passing and returning a struct by value
 

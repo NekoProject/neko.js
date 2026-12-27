@@ -19,19 +19,22 @@ export default function buildDefineStruct(
     const decoder = new TextDecoder();
     const pointerSize = types.pointer.size;
 
-    // Maps the ArrayBuffer holding packed struct bytes to the JS objects whose
-    // addresses were written into it. A raw address is invisible to the GC, so
-    // without this a cstring field's bytes could be collected while C still
-    // holds the pointer.
+    // Maps the ArrayBuffer holding packed struct bytes to the buffers whose
+    // addresses were written into it, as an object keyed by the offset of the address.
+    // A raw address is invisible to the GC, so without this a cstring field's bytes
+    // could be collected while C still holds the pointer. An address that is
+    // overwritten lets go of its buffer, or a struct that is packed into the same bytes
+    // over and over would keep all of them.
+    //
+    // Not a Map: the hash QuickJS has for integers makes one with 1000 of them 40 times
+    // slower than an object.
     const retainedTargets = new WeakMap();
 
-    function retain(owner, target) {
-        const targets = retainedTargets.get(owner);
+    function release(view, off) {
+        const targets = retainedTargets.get(view.buffer);
 
         if (targets) {
-            targets.push(target);
-        } else {
-            retainedTargets.set(owner, [ target ]);
+            delete targets[view.byteOffset + off];
         }
     }
 
@@ -45,6 +48,26 @@ export default function buildDefineStruct(
         } else {
             view.setUint32(off, Number(BigInt.asUintN(32, addr)), LE);
         }
+    }
+
+    // Point the address at `off` to `target`, a buffer that lives as long as the
+    // address is there.
+    function writeTarget(view, off, target) {
+        const owner = view.buffer;
+        let targets = retainedTargets.get(owner);
+
+        if (!targets) {
+            targets = { __proto__: null };
+            retainedTargets.set(owner, targets);
+        }
+
+        writeAddress(view, off, bufferToPointer(target).value);
+        targets[view.byteOffset + off] = target;
+    }
+
+    function writeNull(view, off) {
+        writeAddress(view, off, 0n);
+        release(view, off);
     }
 
     // A DataView accessor pair per scalar type, keyed by the resolved type
@@ -111,7 +134,7 @@ export default function buildDefineStruct(
         get: (v, o) => createPointer(readAddress(v, o)),
         set: (v, o, p) => {
             if (p === null) {
-                writeAddress(v, o, 0n);
+                writeNull(v, o);
 
                 return;
             }
@@ -121,6 +144,7 @@ export default function buildDefineStruct(
             }
 
             writeAddress(v, o, p.value);
+            release(v, o);
         },
     });
 
@@ -138,15 +162,12 @@ export default function buildDefineStruct(
         },
         set: (v, o, str) => {
             if (str === null) {
-                writeAddress(v, o, 0n);
+                writeNull(v, o);
 
                 return;
             }
 
-            const bytes = encoder.encode(str + '\0');
-
-            writeAddress(v, o, bufferToPointer(bytes).value);
-            retain(v.buffer, bytes);
+            writeTarget(v, o, encoder.encode(str + '\0'));
         },
     };
 
@@ -174,7 +195,7 @@ export default function buildDefineStruct(
             },
             set: (v, o, str) => {
                 if (str === null) {
-                    writeAddress(v, o, 0n);
+                    writeNull(v, o);
                     setLength(v, o + relOffset, 0);
 
                     return;
@@ -182,15 +203,14 @@ export default function buildDefineStruct(
 
                 const bytes = encoder.encode(str + '\0');
 
-                writeAddress(v, o, bufferToPointer(bytes).value);
-                retain(v.buffer, bytes);
+                writeTarget(v, o, bytes);
                 // The terminator is written but not counted: a consumer that goes
                 // by the length sees exactly the string, and one that expects a C
                 // string still finds its NUL.
                 setLength(v, o + relOffset, bytes.length - 1);
             },
             zero: (v, o) => {
-                writeAddress(v, o, 0n);
+                writeNull(v, o);
                 setLength(v, o + relOffset, 0);
             },
         };
@@ -267,7 +287,7 @@ export default function buildDefineStruct(
                 }
 
                 if (count === 0) {
-                    writeAddress(v, o, 0n);
+                    writeNull(v, o);
                     setLength(v, o + relOffset, 0);
 
                     return;
@@ -280,16 +300,14 @@ export default function buildDefineStruct(
                     setElement(elements, i * stride, values[i]);
                 }
 
-                writeAddress(v, o, bufferToPointer(bytes).value);
-                // The element bytes are a JS allocation whose address now lives in
-                // the struct, where the GC cannot see it. An element that is itself
-                // a cstring or an array retained its own target against `bytes`,
-                // and holding `bytes` here keeps that WeakMap entry alive too.
-                retain(v.buffer, bytes);
+                // An element that is itself a cstring or an array retained its own
+                // target against `bytes`, and holding `bytes` keeps that WeakMap entry
+                // alive too.
+                writeTarget(v, o, bytes);
                 setLength(v, o + relOffset, count);
             },
             zero: (v, o) => {
-                writeAddress(v, o, 0n);
+                writeNull(v, o);
                 setLength(v, o + relOffset, 0);
             },
         };
@@ -301,6 +319,7 @@ export default function buildDefineStruct(
     let unpackStructAt;
     let packStructAt;
     let structArrays;
+    let structAddresses;
 
     function nestedAccessors(def) {
         return {
@@ -326,15 +345,12 @@ export default function buildDefineStruct(
             },
             set: (v, o, obj) => {
                 if (obj === null) {
-                    writeAddress(v, o, 0n);
+                    writeNull(v, o);
 
                     return;
                 }
 
-                const bytes = def.pack(obj);
-
-                writeAddress(v, o, bufferToPointer(bytes).value);
-                retain(v.buffer, bytes);
+                writeTarget(v, o, def.pack(obj));
             },
         };
     }
@@ -566,6 +582,17 @@ export default function buildDefineStruct(
         return type instanceof ArrayOf || options.asPointer ? pointerSize : type.size;
     }
 
+    // Where a field holds addresses, as offsets from its own.
+    function fieldAddresses(type, options) {
+        const layout = layoutType(type, options);
+
+        if (layout === types.pointer || layout === types.string) {
+            return [ 0 ];
+        }
+
+        return layout instanceof StructDef ? structAddresses(layout) : [];
+    }
+
     function resolveFieldType(name, type) {
         if (Array.isArray(type)) {
             if (type.length !== 1) {
@@ -608,9 +635,15 @@ export default function buildDefineStruct(
 
     // Zeroing a field is normally a memset of its own bytes; a field paired with a
     // length field also owns bytes outside its extent, so those accessors bring
-    // their own.
-    function zeroFiller(size) {
-        return (view, at) => new Uint8Array(view.buffer, view.byteOffset + at, size).fill(0);
+    // their own. `addresses` are the offsets of those among the bytes.
+    function zeroFiller(size, addresses) {
+        return (view, at) => {
+            new Uint8Array(view.buffer, view.byteOffset + at, size).fill(0);
+
+            for (let i = 0; i < addresses.length; i++) {
+                release(view, at + addresses[i]);
+            }
+        };
     }
 
     // The pack side of a field, resolved once here instead of by looking at the
@@ -720,11 +753,13 @@ export default function buildDefineStruct(
         #fields;
         #layout;
         #arrays;
+        #addresses;
 
         static {
             unpackStructAt = (def, view, offset) => def.#unpackInto(view, offset, {});
             packStructAt = (def, view, offset, obj) => def.#pack(view, offset, obj);
             structArrays = def => def.#arrays;
+            structAddresses = def => def.#addresses;
         }
 
         constructor(fields) {
@@ -798,11 +833,14 @@ export default function buildDefineStruct(
             // while pack/unpack, which read the separate layout, carried on.
             this.#fields = Object.freeze(resolved.map(([ field, type ]) => Object.freeze([ field, type ])));
             this.#arrays = new Map();
+            this.#addresses = resolved.flatMap(([ , type, options ], i) =>
+                fieldAddresses(type, options).map(address => offsets[i] + address));
             this.#layout = resolved.map(([ field, type, options ], i) => {
                 const offset = offsets[i];
                 const storage = fieldStorage(type, options);
                 const counter = counterFor(field, offset);
-                const { get, set, zero = zeroFiller(storage) } = fieldAccessors(field, type, options, counter);
+                const { get, set, zero = zeroFiller(storage, fieldAddresses(type, options)) } =
+                    fieldAccessors(field, type, options, counter);
                 const { unpackTransform } = options;
 
                 if (counter) {
@@ -956,8 +994,7 @@ export default function buildDefineStruct(
                 // A run of no elements has no address worth taking, so the field
                 // stays the null pointer the zeroed bytes already hold.
                 if (count > 0) {
-                    writeAddress(view, array.offset, bufferToPointer(elements).value);
-                    retain(bytes.buffer, elements);
+                    writeTarget(view, array.offset, elements);
                 }
 
                 array.setLength(view, count);
