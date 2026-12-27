@@ -2,7 +2,7 @@ import { defineEventAttribute } from './event-target.js';
 import { extractBody } from './fetch/body.js';
 import { isValidHeaderName, isValidHeaderValue, trimHeaderValue } from './fetch/headers.js';
 import { isForbiddenMethod, isValidMethod, normalizeMethod } from './fetch/method.js';
-import { HttpClient } from './http-client.js';
+import { HttpClient, isHttpUrl } from './http-client.js';
 
 
 // Extract the charset parameter from a MIME type string (e.g. the value of a
@@ -342,6 +342,12 @@ class XMLHttpRequest extends EventTarget {
             throw new DOMException(`'${method}' HTTP method is unsupported.`, 'SecurityError');
         }
 
+        const parsedUrl = URL.parse(url);
+
+        if (parsedUrl === null) {
+            throw new DOMException(`'${url}' is not a valid URL.`, 'SyntaxError');
+        }
+
         if (async === false) {
             throw new TypeError('Synchronous XHR is not supported');
         }
@@ -355,7 +361,7 @@ class XMLHttpRequest extends EventTarget {
         this.#responseBody = new Uint8Array(0);
         this.#contentLength = -1;
         this.#method = normalizeMethod(method);
-        this.#url = url;
+        this.#url = parsedUrl.href;
         this.#hasContentType = false;
         this.#starting = false;
 
@@ -409,7 +415,14 @@ class XMLHttpRequest extends EventTarget {
         this.#starting = true;
         this.dispatchEvent(new Event('loadstart'));
 
-        if (source instanceof Blob) {
+        if (!isHttpUrl(this.#url)) {
+            queueMicrotask(() => {
+                if (this.#client === client) {
+                    this.#starting = false;
+                    client.oncomplete('UNSUPPORTED_SCHEME');
+                }
+            });
+        } else if (source instanceof Blob) {
             source.arrayBuffer().then(buffer => this.#start(client, new Uint8Array(buffer)));
         } else {
             this.#start(client, source);

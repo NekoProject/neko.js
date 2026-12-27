@@ -13,6 +13,12 @@ const kCredentialHeaders = new Set([ 'authorization', 'cookie', 'proxy-authoriza
 // Describe the body, so they go when a redirect drops it.
 const kBodyHeaders = new Set([ 'content-encoding', 'content-language', 'content-location', 'content-type' ]);
 
+// libwebsockets takes any scheme for HTTP, and the path of a URL with another one
+// may have spaces in it even when serialized.
+function isHttpUrl(url) {
+    return /^https?:/.test(url);
+}
+
 class HttpClient {
     #redirectMode = 'follow';
     #redirectCount = 0;
@@ -163,6 +169,7 @@ class HttpClient {
         }
     }
 
+    // The URL has to be a serialized one, for which isHttpUrl() is true.
     open(method, url, body) {
         this.#method = method;
         this.#url = url;
@@ -219,6 +226,12 @@ class HttpClient {
                 target = new URL(location, this.#url);
             } catch {
                 this._oncomplete?.('REDIRECT_FAILED');
+
+                return;
+            }
+
+            if (!isHttpUrl(target.href)) {
+                this._oncomplete?.('REDIRECT_FAILED', `redirected to an unsupported protocol: ${target.protocol}`);
 
                 return;
             }
@@ -356,4 +369,4 @@ class HttpClient {
     }
 }
 
-export { HttpClient };
+export { HttpClient, isHttpUrl };

@@ -4,6 +4,8 @@ import { defineEventAttribute } from './event-target.js';
 
 const WS = core.WebSocket;
 
+const SCHEMES = new Set([ 'ws:', 'wss:', 'http:', 'https:' ]);
+
 const FORBIDDEN_HEADERS = new Set([
     'connection',
     'upgrade',
@@ -85,19 +87,13 @@ class WebSocket extends EventTarget {
     constructor(url, protocolsOrOptions = []) {
         super();
 
-        let urlStr;
+        const parsedUrl = URL.parse(url);
 
-        try {
-            urlStr = new URL(url).toString();
-        } catch (_) {
-            // Ignore, will throw right after.
+        if (parsedUrl === null || !SCHEMES.has(parsedUrl.protocol)) {
+            throw new DOMException(`'${url}' is not a valid WebSocket URL.`, 'SyntaxError');
         }
 
-        if (!urlStr) {
-            throw new Error('Invalid URL');
-        }
-
-        this.#url = urlStr;
+        const urlStr = this.#url = parsedUrl.href;
 
         let protocols;
         let headers;

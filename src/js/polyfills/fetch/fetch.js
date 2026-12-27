@@ -374,48 +374,17 @@ function sendRequest(request, init, opts) {
 }
 
 export function fetch(input, init) {
-    let rawUrl;
-
-    if (input instanceof Request) {
-        rawUrl = input.url;
-    } else {
-        try {
-            // Replaces the input, so that Request doesn't convert it again.
-            rawUrl = input = String(input);
-        } catch (e) {
-            return Promise.reject(e);
-        }
-    }
-
-    let fetchLocal = null;
-
-    if (rawUrl.startsWith('data:')) {
-        fetchLocal = fetchDataURI;
-    } else if (rawUrl.startsWith('file:')) {
-        fetchLocal = fetchFileURI;
-    } else {
-        let tmpUrl;
-
-        try {
-            tmpUrl = new URL(rawUrl);
-        } catch (e) {
-            return Promise.reject(e);
-        }
-
-        const { protocol } = tmpUrl;
-
-        if (protocol !== 'http:' && protocol !== 'https:') {
-            return Promise.reject(new TypeError(`Unsupported protocol: ${protocol}`));
-        }
-    }
-
     return new Promise(function(resolve, reject) {
-        let request;
+        const request = new Request(input, init);
+        const { protocol } = new URL(request.url);
+        let fetchLocal = null;
 
-        try {
-            request = new Request(input, init);
-        } catch (e) {
-            return reject(e);
+        if (protocol === 'data:') {
+            fetchLocal = fetchDataURI;
+        } else if (protocol === 'file:') {
+            fetchLocal = fetchFileURI;
+        } else if (protocol !== 'http:' && protocol !== 'https:') {
+            throw new TypeError(`Unsupported protocol: ${protocol}`);
         }
 
         const { signal } = request;
@@ -438,7 +407,7 @@ export function fetch(input, init) {
         signal?.addEventListener('abort', onEarlyAbort);
 
         if (fetchLocal) {
-            fetchLocal(rawUrl, signal).then(resolve, reject).finally(function() {
+            fetchLocal(request.url, signal).then(resolve, reject).finally(function() {
                 signal?.removeEventListener('abort', onEarlyAbort);
             });
 

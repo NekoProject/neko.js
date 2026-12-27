@@ -13,7 +13,6 @@ export class Request {
                 throw new TypeError('Already read');
             }
 
-            this.url = input.url;
             this.credentials = input.credentials;
             this.redirect = input.redirect;
 
@@ -29,10 +28,9 @@ export class Request {
                 body = takeBodyStream(input);
                 bodySource = input;
             }
-        } else {
-            this.url = String(input);
         }
 
+        this.url = serializeUrl(input instanceof Request ? input.url : String(input));
         this.credentials = options.credentials || this.credentials || 'same-origin';
         this.redirect = options.redirect || this.redirect || 'follow';
 
@@ -94,6 +92,16 @@ export class Request {
 }
 
 mixinBody(Request.prototype);
+
+// What is sent has to be the serialized URL: the string it was parsed from may
+// have spaces and line breaks in it, which would end the request line.
+//
+// The standard throws for an invalid URL. Here it is kept, and fetch() refuses it:
+// neko.serve makes a Request with whatever Host header a client sends, and an
+// error thrown there ends the process if it is a WebSocket upgrade.
+function serializeUrl(url) {
+    return URL.parse(url)?.href ?? url;
+}
 
 function checkMethod(method) {
     method = String(method);
