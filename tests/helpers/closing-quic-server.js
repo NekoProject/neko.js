@@ -6,6 +6,11 @@
 //   '1-rtt'      as a server does whose handshake is done
 //   'never'      it says nothing more at all, and so acknowledges nothing
 //
+// Or level is a function that answers the requests: it is called with the
+// stream of each one once all of it is there, and with write(...streams), which
+// sends the client a packet with the data of some streams, each of them
+// [ id, data, fin ] and all of what goes on that stream.
+//
 // The client gets credit to send 16 MiB, so that with 'never' it is QUIC's
 // congestion window that holds an upload back.
 //
@@ -16,7 +21,7 @@ import key from '../fixtures/server-key.pem' with { type: 'text' };
 
 import {
     HANDSHAKE, INITIAL, INITIAL_SALT, bytes, certificateVerify, cryptoFrame, expand, extension, fromPem, hmac,
-    longHeader, nextSecret, none, open, packetKeys, readVarint, seal, sha256, uint, varint, vec, zeros,
+    longHeader, nextSecret, none, open, packetKeys, parseFrames, readVarint, seal, sha256, uint, varint, vec, zeros,
 } from './quic-crypto.js';
 
 const GROUPS = { 0x0017: { name: 'ECDH', namedCurve: 'P-256' }, 0x001d: { name: 'X25519' } };
@@ -52,8 +57,8 @@ async function openInitial(packet) {
     return { dcid, scid, pn, secret, pieces };
 }
 
-// A 1-RTT packet can follow others in one datagram.
-function has1Rtt(data) {
+// The 1-RTT packet in a datagram, which can follow others, or undefined.
+function find1Rtt(data) {
     let pos = 0;
 
     while (pos < data.length && data[pos] & 0x80) {
@@ -75,7 +80,7 @@ function has1Rtt(data) {
     }
 
     // what is left of a padded datagram is zeros
-    return pos < data.length && (data[pos] & 0x40) !== 0;
+    return data[pos] & 0x40 ? data.slice(pos) : undefined;
 }
 
 function parseClientHello(hello) {
@@ -99,7 +104,8 @@ function parseClientHello(hello) {
 export function closingQuicServer(level, send) {
     const received = []; // pieces of the ClientHello
     const scid = crypto.getRandomValues(new Uint8Array(8));
-    let close;
+    const requests = new Set();
+    let close, clientKeys, write;
 
     async function answer({ dcid, scid: clientId, pn, secret, pieces }) {
         received.push(...pieces);
@@ -149,7 +155,8 @@ export function closingQuicServer(level, send) {
 
         const initialKeys = await packetKeys(await expand(secret, 'server in'));
         const handshakeKeys = await packetKeys(serverSecret);
-        const appKeys = await packetKeys(await secretNow(await nextSecret(handshake, zeros), 's ap traffic'));
+        const master = await nextSecret(handshake, zeros);
+        const appKeys = await packetKeys(await secretNow(master, 's ap traffic'));
         const ack = [ 0x02, pn, 0, 0, pn ];
         const first = bytes(ack, cryptoFrame(0, serverHello), new Uint8Array(1000));
 
@@ -167,11 +174,36 @@ export function closingQuicServer(level, send) {
         close = async () => send(level === 'handshake' ?
             await seal(handshakeKeys, longHeader(HANDSHAKE, clientId, scid, CONNECTION_CLOSE), sent, CONNECTION_CLOSE) :
             await seal(appKeys, bytes(0x41, clientId), 0, CONNECTION_CLOSE));
+
+        let written = 0;
+
+        clientKeys = await packetKeys(await secretNow(master, 'c ap traffic'));
+        write = async (...streams) => send(await seal(appKeys, bytes(0x41, clientId), written++, bytes(
+            0x1e /* HANDSHAKE_DONE */,
+            ...streams.map(([ id, body, fin ]) => bytes(fin ? 0x0b : 0x0a, varint(id), varint(body.length), body)))));
+    }
+
+    async function answerRequests(packet) {
+        const { frames } = await open(clientKeys, packet, 1 + scid.length);
+
+        for (const [ type, id ] of parseFrames(frames)) {
+            const ends = type >= 0x08 && type <= 0x0f && type & 0x01;
+
+            // the other streams are the client's control streams
+            if (ends && id % 4 === 0 && !requests.has(id)) {
+                requests.add(id);
+                await level(id, write);
+            }
+        }
     }
 
     async function receive(data) {
         if (close) {
-            if (level !== 'never' && has1Rtt(data)) {
+            const packet = find1Rtt(data);
+
+            if (packet && typeof level === 'function') {
+                await answerRequests(packet);
+            } else if (packet && level !== 'never') {
                 await close();
             }
         } else if ((data[0] & 0xb0) === 0x80 /* Initial */) {

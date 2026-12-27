@@ -50,6 +50,21 @@ export const data = (sid, text, end = true) => frame(DATA, end ? END_STREAM : 0,
 export const status = (sid, code, end = false) =>
     frame(HEADERS, END_HEADERS | (end ? END_STREAM : 0), sid, new Uint8Array([ 0x08, 3, ...enc.encode(String(code)) ]));
 
+// A header block, as HPACK has it (RFC 7541 §6), without Huffman coding:
+//   literal(name, value)       a new header, which goes into the dynamic table
+//   indexed(i)                 entry i of the table
+//   indexedName(i, value)      the name of entry i with a new value, which goes into the table too
+// The indexes are below 63, or 127 for indexed(), so that they take one byte.
+const string = s => new Uint8Array([ s.length, ...enc.encode(s) ]);
+
+export const literal = (name, value) => [ 0x40, ...string(name), ...string(value) ];
+export const indexed = i => [ 0x80 | i ];
+export const indexedName = (i, value) => [ 0x40 | i, ...string(value) ];
+
+// Headers with the given fields; those of an answer have a :status, trailers have code null.
+export const headers = (sid, fields, end = false, code = 200) => frame(HEADERS, END_HEADERS | (end ? END_STREAM : 0), sid,
+    new Uint8Array([ ...code ? [ 0x08, ...string(String(code)) ] : [], ...fields.flat() ]));
+
 export async function createScriptedH2Server({ onHeaders, onRequest, credit = true }) {
     const server = await neko.listen('tls', '127.0.0.1', 0, { cert, key, alpn: [ 'h2' ] });
     const { readable, localPort } = await server.opened;

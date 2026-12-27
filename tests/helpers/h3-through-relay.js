@@ -3,18 +3,19 @@
 //
 // relay.toServer counts the packets of the client; relay.holdToClient = true
 // drops what the server sends, relay.holdToServer = true what the client does.
+// relay.ports has the UDP port of the client for each connection it made.
 // fetch(path, init) goes over HTTP/3.
 //
 // closeFirst: the first connection does not get to neko.serve, but is closed
-// with its first request on the way, or left without an answer, see
-// closing-quic-server.js for the values.
+// with its first request on the way, or left without an answer, or answered by
+// a function, see closing-quic-server.js for the values.
 
 import cert from '../fixtures/server-cert.pem' with { type: 'text' };
 import key from '../fixtures/server-key.pem' with { type: 'text' };
 import { closingQuicServer } from './closing-quic-server.js';
 
 export async function serveH3ThroughRelay(handler, { closeFirst } = {}) {
-    const relay = { toServer: 0, holdToClient: false, holdToServer: false };
+    const relay = { toServer: 0, holdToClient: false, holdToServer: false, ports: [] };
     const front = await neko.listen('udp', '127.0.0.1', 0);
     const { readable, writable, localPort } = await front.opened;
     const server = neko.serve({ port: 0, listenIp: '127.0.0.1', tls: { cert, key }, http3: true, fetch: handler });
@@ -47,6 +48,10 @@ export async function serveH3ThroughRelay(handler, { closeFirst } = {}) {
 
     (async () => {
         for await (const { data, remoteAddress, remotePort } of readable) {
+            if (!backs.has(remotePort)) {
+                relay.ports.push(remotePort);
+            }
+
             if (closeFirst && !backs.size) {
                 const send = datagram => toClient.write({ data: datagram, remoteAddress, remotePort });
 

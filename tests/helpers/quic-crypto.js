@@ -1,6 +1,6 @@
 // What both ends of a QUIC connection need for the handshake: the packet
 // protection of RFC 9001 and pieces of TLS 1.3 (RFC 8446), for the one cipher
-// suite TLS_AES_128_GCM_SHA256.
+// suite TLS_AES_128_GCM_SHA256; and the frames in a packet.
 
 const VERSION = [ 0, 0, 0, 1 ];
 export const INITIAL = 0;
@@ -127,4 +127,62 @@ export async function certificateVerify(side, key, transcript) {
     const signingKey = await subtle.importKey('pkcs8', fromPem(key), ecdsa, false, [ 'sign' ]);
 
     return bytes(0x04, 0x03, vec(2, derSignature(new Uint8Array(await subtle.sign(ecdsa, signingKey, signed)))));
+}
+
+// How many varints the frames without any other content have.
+const VARINTS = { 0x01: 0, 0x10: 1, 0x11: 2, 0x12: 1, 0x13: 1, 0x14: 1, 0x15: 2, 0x16: 1, 0x17: 1, 0x19: 1, 0x1e: 0 };
+
+// The frames that matter here, as [ type, first field, data ], and for a STREAM also its offset.
+export function* parseFrames(data) {
+    let pos = 0;
+    const next = () => {
+        const [ n, end ] = readVarint(data, pos);
+
+        pos = end;
+
+        return n;
+    };
+    const take = size => data.slice(pos, pos += size);
+
+    while (pos < data.length) {
+        const type = data[pos++];
+
+        if (type === 0x02 || type === 0x03) { // ACK
+            next();
+            next();
+
+            for (let n = 2 * next() + 1 + (type === 0x03 ? 3 : 0); n > 0; n--) {
+                next();
+            }
+        } else if (type === 0x06) { // CRYPTO
+            yield [ type, next(), take(next()) ];
+        } else if (type === 0x04 || type === 0x05) { // RESET_STREAM, STOP_SENDING
+            const id = next();
+
+            yield [ type, id, next() ];
+
+            if (type === 0x04) {
+                next();
+            }
+        } else if (type >= 0x08 && type <= 0x0f) { // STREAM
+            const id = next();
+            const offset = type & 0x04 ? next() : 0;
+
+            yield [ type, id, take(type & 0x02 ? next() : data.length), offset ];
+        } else if (type === 0x18) { // NEW_CONNECTION_ID
+            next();
+            next();
+            take(take(1)[0] + 16);
+        } else if (type === 0x1c || type === 0x1d) { // CONNECTION_CLOSE
+            yield [ type, next(), none ];
+
+            return;
+        } else if (type in VARINTS) {
+            for (let n = VARINTS[type]; n > 0; n--) {
+                next();
+            }
+        } else if (type !== 0) {
+            throw new Error(`unexpected frame ${type}`);
+        }
+    }
 }
