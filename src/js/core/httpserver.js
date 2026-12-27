@@ -155,6 +155,7 @@ class Server {
             // there would run the awaiting code, which may create a new server,
             // re-entrantly inside lws, so resolve on a later event-loop turn.
             onClose: () => setTimeout(resolve, 0),
+            wsEnabled: !!websocket,
             wsOpen: websocket?.open ?? null,
             wsMessage: websocket?.message ?? null,
             wsClose: websocket?.close ?? null,

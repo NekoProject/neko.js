@@ -160,6 +160,7 @@ typedef struct {
     JSValue close_callback;             /* JS onClose, invoked when lws fires PROTOCOL_DESTROY */
     JSValue request_close_callback;     /* JS onRequestClose: an unfinished request's connection closed */
     JSValue ws_callbacks[WS_EVENT_MAX]; /* server-level: open, message, close, error */
+    bool ws_enabled;                    /* the callbacks are all optional, so none of them tells */
     struct lws_vhost *vhost;
     struct lws_vhost *quic_vhost; /* HTTP/3 (QUIC/UDP) vhost, or NULL if h3 off */
     int vhost_count;              /* live vhosts (1, or 2 with h3); s is released on the last PROTOCOL_DESTROY */
@@ -890,8 +891,7 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
          * HTTP callbacks.
          */
         case LWS_CALLBACK_HTTP_CONFIRM_UPGRADE: {
-            /* If no WS message callback registered, reject immediately. */
-            if (JS_IsUndefined(s->ws_callbacks[WS_EVENT_MESSAGE])) {
+            if (!s->ws_enabled) {
                 return -1;
             }
 
@@ -1450,6 +1450,7 @@ static JSValue tjs_httpserver_refuse_upgrade(JSContext *ctx, JSValue this_val, i
  *   port: number
  *   listenIp: string
  *   onRequest: function
+ *   wsEnabled: boolean      (whether to take WebSocket upgrades)
  *   wsOpen: function | null
  *   wsMessage: function | null
  *   wsClose: function | null
@@ -1527,6 +1528,10 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     } else {
         JS_FreeValue(ctx, js_close);
     }
+
+    JSValue js_ws_enabled = JS_GetPropertyStr(ctx, options, "wsEnabled");
+    s->ws_enabled = JS_ToBool(ctx, js_ws_enabled);
+    JS_FreeValue(ctx, js_ws_enabled);
 
     /* WS callbacks (may be null). */
     static const char *ws_prop_names[] = { "wsOpen", "wsMessage", "wsClose", "wsError" };

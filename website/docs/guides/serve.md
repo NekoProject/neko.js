@@ -62,7 +62,7 @@ export default {
 
 ## WebSockets
 
-To accept WebSocket connections, call `server.upgrade(request)` from the `fetch` handler when an upgrade is requested, and provide a `websocket` object with event handlers:
+To accept WebSocket connections, call `server.upgrade(request)` from the `fetch` handler when an upgrade is requested, and provide a `websocket` object with event handlers, all of them optional:
 
 ```js
 // ws-echo-server.js — run with: neko serve ws-echo-server.js
