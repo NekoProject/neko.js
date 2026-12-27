@@ -4,6 +4,9 @@ import { Headers } from './headers.js';
 
 const redirectStatuses = [ 301, 302, 303, 307, 308 ];
 
+// https://fetch.spec.whatwg.org/#null-body-status
+export const nullBodyStatuses = new Set([ 101, 103, 204, 205, 304 ]);
+
 export class Response {
     constructor(bodyInit, options = {}) {
         this.type = 'default';

@@ -6,7 +6,7 @@ import { HttpClient } from '../http-client.js';
 
 import { Headers, entriesToSend } from './headers.js';
 import { Request } from './request.js';
-import { Response } from './response.js';
+import { Response, nullBodyStatuses } from './response.js';
 
 // HTTP/3 is handled entirely inside lws (native Alt-Svc discovery, QUIC-first
 // racing on cold connects, fallback to TCP, and per-origin cooldown), so fetch
@@ -45,7 +45,7 @@ function abortableStream(stream, signal) {
     });
 }
 
-async function fetchFileURI(url, signal) {
+async function fetchFileURI({ method, signal, url }) {
     // Strip file:// prefix and decode. Handles both POSIX (file:///tmp/foo)
     // and Windows (file://C:\foo) paths.
     let filePath = decodeURIComponent(url.slice(7));
@@ -69,14 +69,22 @@ async function fetchFileURI(url, signal) {
         throw signal.reason;
     }
 
-    return new Response(signal ? abortableStream(fh.readable, signal) : fh.readable, {
+    let body = null;
+
+    if (method === 'HEAD') {
+        await fh.close();
+    } else {
+        body = signal ? abortableStream(fh.readable, signal) : fh.readable;
+    }
+
+    return new Response(body, {
         status: 200,
         statusText: 'OK',
         url,
     });
 }
 
-async function fetchDataURI(url) {
+async function fetchDataURI({ method, url }) {
     // Format: data:[<mediatype>][;base64],<data>
     const afterScheme = url.slice(5); // strip "data:"
     const commaIdx = afterScheme.indexOf(',');
@@ -104,7 +112,7 @@ async function fetchDataURI(url) {
         bytes = new TextEncoder().encode(decodeURIComponent(encoded));
     }
 
-    return new Response(bytes, {
+    return new Response(method === 'HEAD' ? null : bytes, {
         status: 200,
         statusText: 'OK',
         headers: { 'content-type': mimeType },
@@ -198,16 +206,6 @@ function sendRequest(request, opts) {
             bodyReader?.cancel(request.signal.reason).catch(() => {});
         }
 
-        // Create ReadableStream for response body
-        const responseBody = new ReadableStream({
-            start(controller) {
-                streamController = controller;
-            },
-            cancel(reason) {
-                abortClient(reason);
-            }
-        });
-
         client.onstatus = function(status) {
             responseStatus = status;
         };
@@ -229,6 +227,22 @@ function sendRequest(request, opts) {
             }
 
             responseResolved = true;
+
+            let responseBody = null;
+
+            // A server may send a body where there is none by definition. It is
+            // received for nobody then, see ondata.
+            // https://fetch.spec.whatwg.org/#concept-main-fetch
+            if (request.method !== 'HEAD' && !nullBodyStatuses.has(responseStatus)) {
+                responseBody = new ReadableStream({
+                    start(controller) {
+                        streamController = controller;
+                    },
+                    cancel(reason) {
+                        abortClient(reason);
+                    }
+                });
+            }
 
             setTimeout(function() {
                 resolve(new Response(responseBody, {
@@ -269,14 +283,6 @@ function sendRequest(request, opts) {
                 }
 
                 if (!responseResolved) {
-                    if (streamController) {
-                        try {
-                            streamController.error(failure);
-                        } catch (_e) { /* already errored/closed */ }
-
-                        streamController = null;
-                    }
-
                     setTimeout(function() {
                         reject(failure);
                     }, 0);
@@ -420,7 +426,7 @@ export function fetch(input, init) {
         signal?.addEventListener('abort', onEarlyAbort);
 
         if (fetchLocal) {
-            fetchLocal(request.url, signal).then(resolve, reject).finally(function() {
+            fetchLocal(request).then(resolve, reject).finally(function() {
                 signal?.removeEventListener('abort', onEarlyAbort);
             });
 
