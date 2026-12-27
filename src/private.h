@@ -202,7 +202,6 @@ struct TJSRuntime {
     struct {
         bool initialized;
         mbedtls_x509_crt cacert;
-        char *ca_bundle_path;
     } tls;
     struct {
         JSValue promise_event_ctor;
@@ -358,6 +357,8 @@ extern const lws_plugin_evlib_t tjs_lws_evlib;
 struct lws_context *tjs__lws_get_context(JSContext *ctx);
 void tjs__lws_setup(void);
 void tjs__lws_init_log_cx(TJSRuntime *qrt);
+/* PEM of the CA certificates to trust by default. *len includes the trailing NUL. */
+const void *tjs__get_ca_certs(TJSRuntime *qrt, unsigned int *len);
 void tjs__lws_keepalive_init(TJSRuntime *qrt);
 #ifdef _WIN32
 void tjs__mbedtls_threading_init(void);

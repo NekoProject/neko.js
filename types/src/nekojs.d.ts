@@ -912,7 +912,10 @@ declare global {
             sni?: string;
             /** ALPN protocol list to negotiate. */
             alpn?: string[];
-            /** PEM-encoded CA certificate(s) to trust. Defaults to the embedded Mozilla CA bundle. */
+            /**
+             * PEM-encoded CA certificate(s) to trust. Defaults to the ones `fetch()` trusts: the embedded
+             * Mozilla CA bundle, unless `--tls-ca` or an environment variable changes that.
+             */
             ca?: string;
             /** PEM-encoded client certificate for mutual TLS. */
             cert?: string;
@@ -1461,7 +1464,10 @@ declare global {
         sni?: string;
         /** ALPN protocol list to negotiate. */
         alpn?: string[];
-        /** PEM-encoded CA certificate(s) to trust. Defaults to the embedded Mozilla CA bundle. */
+        /**
+         * PEM-encoded CA certificate(s) to trust. Defaults to the ones `fetch()` trusts: the embedded
+         * Mozilla CA bundle, unless `--tls-ca` or an environment variable changes that.
+         */
         ca?: string;
         /** PEM-encoded client certificate for mutual TLS. */
         cert?: string;

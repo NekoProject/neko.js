@@ -111,7 +111,7 @@ await client.closed;
 
 ### Client
 
-By default a client trusts the embedded Mozilla CA bundle. Pass a custom `ca` (and optionally disable verification) to talk to a server with a self-signed certificate, and `sni` / `alpn` to control the handshake:
+By default a client trusts the same certificates as `fetch()`: the embedded Mozilla CA bundle, unless `--tls-ca` or an [environment variable](../cli.md#environment-variables) changes that. Pass a custom `ca` (and optionally disable verification) to talk to a server with a self-signed certificate, and `sni` / `alpn` to control the handshake:
 
 ```js
 const ca = new TextDecoder().decode(await neko.readFile('ca.pem'));
@@ -192,7 +192,7 @@ const client = new TLSSocket('localhost', 8443, {
 |--------|------|-------------|
 | `sni` | `string` | Server Name Indication hostname (defaults to `remoteAddress`) |
 | `alpn` | `string[]` | ALPN protocol list to negotiate |
-| `ca` | `string` | PEM CA certificate(s) to trust (defaults to the Mozilla bundle) |
+| `ca` | `string` | PEM CA certificate(s) to trust (defaults to the ones `fetch()` trusts) |
 | `cert` | `string` | PEM client certificate for mutual TLS |
 | `key` | `string` | PEM client private key for mutual TLS |
 | `verifyPeer` | `boolean` | Verify the peer's certificate (default `true` for clients) |

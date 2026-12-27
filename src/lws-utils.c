@@ -350,20 +350,23 @@ static void tjs__load_ca_certs(TJSRuntime *qrt) {
     qrt->lws.ca_certs_len = (unsigned int) pem.size - 1;
 }
 
-static void tjs__set_ca_info(TJSRuntime *qrt, struct lws_context_creation_info *info) {
+const void *tjs__get_ca_certs(TJSRuntime *qrt, unsigned int *len) {
     tjs__load_ca_certs(qrt);
 
-    /* lws's mbedtls backend feeds client_ssl_ca_mem straight to
-     * mbedtls_x509_crt_parse(), which only treats the buffer as PEM when the
-     * length includes the trailing NUL (otherwise it parses as DER and fails
-     * with -0x2180). Both buffers here are NUL-terminated, so pass len + 1. */
+    /* mbedtls_x509_crt_parse() only treats the buffer as PEM when the length
+     * includes the trailing NUL (otherwise it parses as DER and fails with
+     * -0x2180). Both buffers here are NUL-terminated, so return len + 1. */
     if (qrt->lws.ca_certs_data) {
-        info->client_ssl_ca_mem = qrt->lws.ca_certs_data;
-        info->client_ssl_ca_mem_len = qrt->lws.ca_certs_len + 1;
-    } else {
-        info->client_ssl_ca_mem = tjs_cacert_pem;
-        info->client_ssl_ca_mem_len = (unsigned int) tjs_cacert_pem_len + 1;
+        *len = qrt->lws.ca_certs_len + 1;
+        return qrt->lws.ca_certs_data;
     }
+
+    *len = (unsigned int) tjs_cacert_pem_len + 1;
+    return tjs_cacert_pem;
+}
+
+static void tjs__set_ca_info(TJSRuntime *qrt, struct lws_context_creation_info *info) {
+    info->client_ssl_ca_mem = tjs__get_ca_certs(qrt, &info->client_ssl_ca_mem_len);
 }
 
 /*
