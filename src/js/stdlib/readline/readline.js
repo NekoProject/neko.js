@@ -1,3 +1,5 @@
+import { c } from './color.js';
+
 // --- Utility functions ---
 
 function ucsLength(str) {
@@ -341,8 +343,11 @@ class ReadlineInterface {
         const lastCursorPos = this.#lastCursorPos;
 
         if (cmd !== lastCmd) {
+            let written = cmd;
+
             if (!this.#colorize && lastCmd.substring(0, lastCursorPos) === cmd.substring(0, lastCursorPos)) {
-                this.#puts(cmd.substring(lastCursorPos));
+                written = cmd.substring(lastCursorPos);
+                this.#puts(written);
             } else {
                 this.#doMoveCursor(-ucsLength(lastCmd.substring(0, lastCursorPos)));
 
@@ -369,12 +374,7 @@ class ReadlineInterface {
                 }
             }
 
-            this.#termCursorX = (this.#termCursorX + ucsLength(cmd)) % this.#termWidth;
-
-            if (this.#termCursorX === 0) {
-                this.#puts(' \x08');
-            }
-
+            this.#advanceCursor(written);
             this.#puts('\x1b[J');
             this.#lastLine = cmd;
             this.#lastCursorPos = cmd.length;
@@ -389,9 +389,24 @@ class ReadlineInterface {
         this.#lastCursorPos = cursorPos;
     }
 
+    // Follows the terminal, which has just written text.
+    #advanceCursor(text) {
+        if (text === '') {
+            return;
+        }
+
+        this.#termCursorX = (this.#termCursorX + ucsLength(text)) % this.#termWidth;
+
+        // The terminal stays on a full row until it gets the next character.
+        if (this.#termCursorX === 0) {
+            this.#puts(' \x08');
+        }
+    }
+
     #printPrompt() {
         this.#puts(this.#prompt);
-        this.#termCursorX = ucsLength(this.#prompt) % this.#termWidth;
+        this.#termCursorX = 0;
+        this.#advanceCursor(c.strip(this.#prompt).split('\n').at(-1));
         this.#lastLine = '';
         this.#lastCursorPos = 0;
     }
@@ -873,7 +888,7 @@ class ReadlineInterface {
 
         this.clearLine();
         this.#puts(searchPrompt);
-        this.#termCursorX = ucsLength(searchPrompt) % this.#termWidth;
+        this.#advanceCursor(searchPrompt);
         this.#lastLine = '';
         this.#lastCursorPos = 0;
         this.#update();
