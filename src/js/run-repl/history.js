@@ -7,11 +7,28 @@ import path from 'tjs:path';
 const encoder = new TextEncoder();
 const stderrWriter = tjs.stderr.getWriter();
 
+// The database keeps more than this.
+export const HISTORY_SIZE = 1000;
+
 let historyDb;
-let historyLoadIndex = 0;
+let lastEntry = '';
+let unsavedEntries = [];
 
 
-export function saveHistory(rl) {
+/**
+ * Remembers a command for saveHistory(). rl.history can't tell which of its entries are new,
+ * because it drops the oldest ones when it is full.
+ */
+export function recordHistory(line) {
+    const entry = line.trimEnd();
+
+    if (entry && entry !== lastEntry) {
+        unsavedEntries.push(entry);
+        lastEntry = entry;
+    }
+}
+
+export function saveHistory() {
     if (historyDb) {
         try {
             const insert = historyDb.prepare('INSERT INTO history (entry) VALUES(?)');
@@ -21,7 +38,8 @@ export function saveHistory(rl) {
                 }
             });
 
-            insertMany(rl.history.slice(historyLoadIndex));
+            insertMany(unsavedEntries);
+            unsavedEntries = [];
         } catch (e) {
             stderrWriter.write(encoder.encode(`Failed to save history: ${e}\n`));
         }
@@ -62,10 +80,10 @@ export async function loadHistory(rl) {
         return;
     }
 
-    const data = historyDb.prepare('SELECT entry from history').all();
+    const data = historyDb.prepare('SELECT entry FROM history ORDER BY rowid DESC LIMIT ?').all(HISTORY_SIZE);
 
-    rl.history = data.map(row => row.entry);
-    historyLoadIndex = data.length;
+    rl.history = data.map(row => row.entry).reverse();
+    lastEntry = rl.history.at(-1) ?? '';
 }
 
 export function clearHistory(rl) {
@@ -77,5 +95,6 @@ export function clearHistory(rl) {
     }
 
     rl.history = [];
-    historyLoadIndex = 0;
+    lastEntry = '';
+    unsavedEntries = [];
 }

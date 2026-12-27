@@ -35,7 +35,7 @@ import { c, createInterface } from 'tjs:readline';
 import { inspect } from 'tjs:utils';
 
 import { colorizeJs, isWord } from './colorize.js';
-import { clearHistory, loadHistory, saveHistory } from './history.js';
+import { HISTORY_SIZE, clearHistory, loadHistory, recordHistory, saveHistory } from './history.js';
 
 
 const { evalScript, loadScript } = core;
@@ -410,7 +410,7 @@ function load(s) {
 }
 
 function exit(code) {
-    saveHistory(rl);
+    saveHistory();
     rl.close();
     tjs.exit(code);
 }
@@ -587,7 +587,7 @@ rl = createInterface({
     input: tjs.stdin,
     output: tjs.stdout,
     prompt: getPrompt(),
-    historySize: 1000,
+    historySize: HISTORY_SIZE,
     completer: getCompletions,
     colorize: showColors && tjs.stdin.isTerminal ? colorizeLine : null,
     onInterrupt(canceled) {
@@ -620,6 +620,7 @@ while (true) {
     }
 
     quitOnInterrupt = false;
+    recordHistory(line);
     await handleCmd(line);
 }
 
