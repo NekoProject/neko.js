@@ -323,7 +323,7 @@ class Server {
 
                 if (method === 'HEAD') {
                     // Nobody gets the body, which may be endless.
-                    this.#handle.sendResponse(requestId, status, streamHeaders, null);
+                    this.#handle.sendResponse(requestId, status, streamHeaders, null, false);
                     await response.body.cancel();
 
                     return;
@@ -356,7 +356,11 @@ class Server {
                     body = new Uint8Array(buf);
                 }
 
-                this.#handle.sendResponse(requestId, status, responseHeaders, body);
+                // A HEAD or 304 response stands for one that may have a body, so 0 would be a wrong
+                // claim about that, and a 204 must not have a length (RFC 9110 §8.6).
+                const addLength = !!body?.byteLength || (method !== 'HEAD' && status !== 204 && status !== 304);
+
+                this.#handle.sendResponse(requestId, status, responseHeaders, body, addLength);
             }
         } catch {
             try {
@@ -397,7 +401,7 @@ class Server {
 
     #sendError(requestId, status, text) {
         this.#handle.sendResponse(
-            requestId, status, [ [ 'content-type', 'text/plain' ] ], new TextEncoder().encode(text),
+            requestId, status, [ [ 'content-type', 'text/plain' ] ], new TextEncoder().encode(text), true,
         );
     }
 

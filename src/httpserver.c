@@ -1799,7 +1799,7 @@ static const char *tjs_http_add_headers(TJSHttpServer *s,
                                         const TJSHttpHeader *headers,
                                         size_t n_headers,
                                         bool streaming,
-                                        size_t content_length,
+                                        int64_t content_length,
                                         unsigned char **p,
                                         unsigned char *end) {
     struct lws *wsi = req->wsi;
@@ -1858,7 +1858,7 @@ static const char *tjs_http_add_headers(TJSHttpServer *s,
         return "connection";
     }
 
-    if (!streaming && !has_content_length &&
+    if (content_length >= 0 && !has_content_length &&
         lws_add_http_header_content_length(wsi, (lws_filepos_t) content_length, p, end)) {
         return "content-length";
     }
@@ -1870,7 +1870,7 @@ static const char *tjs_http_add_headers(TJSHttpServer *s,
  * Compose the head of a response, of whatever size it is.
  * js_headers: [[name, value], ...]
  * streaming: the body follows in chunks
- * content_length: the length of the body otherwise
+ * content_length: what to say that its length is, or -1 for nothing
  *
  * Returns a js_malloc()ed buffer, the head after LWS_PRE bytes of padding, or
  * NULL with an exception pending. Nothing was sent then, so the request can be
@@ -1882,7 +1882,7 @@ static uint8_t *tjs_http_compose_head(JSContext *ctx,
                                       int status,
                                       JSValue js_headers,
                                       bool streaming,
-                                      size_t content_length,
+                                      int64_t content_length,
                                       size_t *head_len) {
     int64_t n_headers;
     if (JS_GetLength(ctx, js_headers, &n_headers)) {
@@ -2019,10 +2019,11 @@ static void tjs_http_queue_write(TJSHttpRequest *req, TJSHttpPendingWrite *pw) {
 }
 
 /*
- * HttpServer.prototype.sendResponse(requestId, status, headersArray, bodyBuffer)
+ * HttpServer.prototype.sendResponse(requestId, status, headersArray, bodyBuffer, addLength)
  *
  * headersArray: [[name, value], ...]
  * bodyBuffer: ArrayBuffer, TypedArray, or null
+ * addLength: boolean, whether to add a content-length if headersArray has none
  */
 static JSValue tjs_httpserver_send_response(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSHttpServer *s = tjs_httpserver_get(ctx, this_val);
@@ -2047,8 +2048,9 @@ static JSValue tjs_httpserver_send_response(JSContext *ctx, JSValue this_val, in
         return JS_EXCEPTION;
     }
 
+    int64_t content_length = JS_ToBool(ctx, argv[4]) ? (int64_t) body_len : -1;
     size_t head_len;
-    uint8_t *head = tjs_http_compose_head(ctx, s, req, status, argv[2], false, body_len, &head_len);
+    uint8_t *head = tjs_http_compose_head(ctx, s, req, status, argv[2], false, content_length, &head_len);
     if (!head) {
         return JS_EXCEPTION;
     }
@@ -2104,7 +2106,7 @@ static JSValue tjs_httpserver_send_headers(JSContext *ctx, JSValue this_val, int
     }
 
     size_t head_len;
-    uint8_t *head = tjs_http_compose_head(ctx, s, req, status, argv[2], true, 0, &head_len);
+    uint8_t *head = tjs_http_compose_head(ctx, s, req, status, argv[2], true, -1, &head_len);
     if (!head) {
         return JS_EXCEPTION;
     }
@@ -2378,7 +2380,7 @@ static const JSCFunctionListEntry tjs_wsconn_proto_funcs[] = {
 static const JSCFunctionListEntry tjs_httpserver_proto_funcs[] = {
     JS_CGETSET_DEF("port", tjs_httpserver_port_get, NULL),
     TJS_CFUNC_DEF("close", 0, tjs_httpserver_close),
-    TJS_CFUNC_DEF("sendResponse", 4, tjs_httpserver_send_response),
+    TJS_CFUNC_DEF("sendResponse", 5, tjs_httpserver_send_response),
     TJS_CFUNC_DEF("sendHeaders", 3, tjs_httpserver_send_headers),
     TJS_CFUNC_DEF("sendBody", 3, tjs_httpserver_send_body),
     TJS_CFUNC_DEF("failResponse", 1, tjs_httpserver_fail_response),
