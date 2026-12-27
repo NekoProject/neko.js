@@ -172,33 +172,77 @@ static JSValue tjs__set_ca_bundle_path(JSContext *ctx, JSValue this_val, int arg
     return JS_UNDEFINED;
 }
 
+/* NULL-terminated string arrays. */
+static char **tjs__strv_from_js(JSContext *ctx, JSValue array) {
+    int64_t len;
+    if (JS_GetLength(ctx, array, &len) < 0) {
+        return NULL;
+    }
+
+    char **strv = js_mallocz(ctx, (len + 1) * sizeof(char *));
+    CHECK_NOT_NULL(strv);
+
+    for (int64_t i = 0; i < len; i++) {
+        JSValue item = JS_GetPropertyInt64(ctx, array, i);
+        const char *str = JS_ToCString(ctx, item);
+        JS_FreeValue(ctx, item);
+        CHECK_NOT_NULL(str);
+        strv[i] = js_strdup(ctx, str);
+        JS_FreeCString(ctx, str);
+        CHECK_NOT_NULL(strv[i]);
+    }
+
+    return strv;
+}
+
+char **tjs__strv_dup(JSContext *ctx, char **strv) {
+    size_t count = 0;
+    while (strv[count]) {
+        count++;
+    }
+
+    char **copy = js_mallocz(ctx, (count + 1) * sizeof(char *));
+    CHECK_NOT_NULL(copy);
+
+    for (size_t i = 0; i < count; i++) {
+        copy[i] = js_strdup(ctx, strv[i]);
+        CHECK_NOT_NULL(copy[i]);
+    }
+
+    return copy;
+}
+
+void tjs__strv_free(JSContext *ctx, char **strv) {
+    if (!strv) {
+        return;
+    }
+
+    for (char **p = strv; *p; p++) {
+        js_free(ctx, *p);
+    }
+    js_free(ctx, strv);
+}
+
+static JSValue tjs__set_extra_ca_certs(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    CHECK_NOT_NULL(qrt);
+
+    CHECK_EQ(qrt->lws.extra_ca_certs, NULL);
+
+    qrt->lws.extra_ca_certs = tjs__strv_from_js(ctx, argv[0]);
+
+    return qrt->lws.extra_ca_certs ? JS_UNDEFINED : JS_EXCEPTION;
+}
+
 static JSValue tjs__set_preloads(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
 
     CHECK_EQ(qrt->preloads, NULL);
 
-    int64_t len;
-    if (JS_GetLength(ctx, argv[0], &len) < 0) {
-        return JS_EXCEPTION;
-    }
+    qrt->preloads = tjs__strv_from_js(ctx, argv[0]);
 
-    char **preloads = js_mallocz(ctx, (len + 1) * sizeof(char *));
-    CHECK_NOT_NULL(preloads);
-
-    for (int64_t i = 0; i < len; i++) {
-        JSValue item = JS_GetPropertyInt64(ctx, argv[0], i);
-        const char *path = JS_ToCString(ctx, item);
-        JS_FreeValue(ctx, item);
-        CHECK_NOT_NULL(path);
-        preloads[i] = js_strdup(ctx, path);
-        JS_FreeCString(ctx, path);
-        CHECK_NOT_NULL(preloads[i]);
-    }
-
-    qrt->preloads = preloads;
-
-    return JS_UNDEFINED;
+    return qrt->preloads ? JS_UNDEFINED : JS_EXCEPTION;
 }
 
 /* Forward an error to the parent over the worker's message channel (surfaces as
@@ -319,6 +363,11 @@ static void tjs__bootstrap_core(JSContext *ctx, JSValue ns) {
                               ns,
                               "setCABundlePath",
                               JS_NewCFunction(ctx, tjs__set_ca_bundle_path, "setCABundlePath", 1),
+                              JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx,
+                              ns,
+                              "setExtraCACerts",
+                              JS_NewCFunction(ctx, tjs__set_extra_ca_certs, "setExtraCACerts", 1),
                               JS_PROP_C_W_E);
     JS_DefinePropertyValueStr(ctx,
                               ns,
@@ -787,8 +836,10 @@ static void tjs__lws_teardown(TJSRuntime *qrt) {
     qrt->lws.cookie_jar_path = NULL;
     js_free(qrt->ctx, qrt->lws.ca_bundle_path);
     qrt->lws.ca_bundle_path = NULL;
-    js_free(qrt->ctx, qrt->lws.ca_bundle_data);
-    qrt->lws.ca_bundle_data = NULL;
+    tjs__strv_free(qrt->ctx, qrt->lws.extra_ca_certs);
+    qrt->lws.extra_ca_certs = NULL;
+    js_free(qrt->ctx, qrt->lws.ca_certs_data);
+    qrt->lws.ca_certs_data = NULL;
 }
 
 /* Repeat the teardown steps of TJS_FreeRuntime, in the same order, for
@@ -923,12 +974,7 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     /* Destroy shared TLS context. */
     tjs__mod_tls_cleanup(qrt);
 
-    if (qrt->preloads) {
-        for (char **p = qrt->preloads; *p; p++) {
-            js_free(qrt->ctx, *p);
-        }
-        js_free(qrt->ctx, qrt->preloads);
-    }
+    tjs__strv_free(qrt->ctx, qrt->preloads);
 
     /* Destroy the JS engine. */
     tjs__pending_rejections_clear(qrt, qrt->ctx);

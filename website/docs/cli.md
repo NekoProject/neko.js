@@ -166,8 +166,12 @@ For programmatic control over WASI, use the [`neko:wasi`](/docs/api/neko-wasi) m
 | `NEKO_HOME` | Overrides the home/cache directory (default `~/.neko`). Stores the HTTP cookie jar (`cookies.txt`), the cached esbuild binary (`esbuild/<version>/`), the REPL history database (`history.db`), extracted app packages (`tpk_cache/<buildId>/`), and the `localStorage` database (`localStorage.db`). |
 | `NEKO_CA_BUNDLE` | Path to a custom TLS CA bundle PEM file. |
 | `SSL_CERT_FILE` | Fallback path to a custom TLS CA bundle PEM file. |
+| `NODE_EXTRA_CA_CERTS` | Path to a PEM file with certificates to trust in addition to the CA bundle. |
+| `DENO_CERT` | Same as `NODE_EXTRA_CA_CERTS`. When both are set, both files are used. |
 
-The CA bundle is resolved with the precedence `--tls-ca` > `NEKO_CA_BUNDLE` > `SSL_CERT_FILE` > the embedded Mozilla bundle.
+The CA bundle is resolved with the precedence `--tls-ca` > `NEKO_CA_BUNDLE` > `SSL_CERT_FILE` > the embedded Mozilla bundle. If the file cannot be read, or a certificate in it fails to parse, neko.js prints a warning and uses the embedded bundle.
+
+To trust a private CA and keep trusting public servers, set `NODE_EXTRA_CA_CERTS`. It works with any of the bundles above. A certificate in it that fails to parse is skipped with a warning.
 
 `fetch()` upgrades to HTTP/3 automatically when an origin advertises it via an
 `Alt-Svc` response header. The upgrade is transparent: a warm HTTP/1.1 or HTTP/2

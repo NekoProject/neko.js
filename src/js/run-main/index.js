@@ -39,11 +39,25 @@ const MEMORY_COOKIE_JAR = '/dev/null/cookies.txt';
 const TJS_CA_BUNDLE = tjs.env.NEKO_CA_BUNDLE ?? tjs.env.TJS_CA_BUNDLE ?? tjs.env.SSL_CERT_FILE ?? null;
 
 /**
- * Has to run before any user code: lws loads the bundle on the first request.
+ * Files with certificates to trust on top of the bundle. The names are the ones
+ * Node.js and Deno use.
+ */
+const EXTRA_CA_CERTS_VARS = [ 'NODE_EXTRA_CA_CERTS', 'DENO_CERT' ];
+
+/**
+ * Has to run before any user code: lws loads the certificates on the first
+ * request. The paths are resolved here because the program may change the
+ * current directory before that.
  */
 function setupCACerts(caBundlePath) {
     if (caBundlePath) {
         core.setCABundlePath(path.resolve(caBundlePath));
+    }
+
+    const extra = EXTRA_CA_CERTS_VARS.filter(name => tjs.env[name]);
+
+    if (extra.length) {
+        core.setExtraCACerts(extra.flatMap(name => [ name, path.resolve(tjs.env[name]) ]));
     }
 }
 

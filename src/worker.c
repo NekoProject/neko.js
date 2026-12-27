@@ -95,6 +95,7 @@ typedef struct {
     /* Borrowed from the parent runtime; valid until the worker posts sem. */
     const char *cookie_jar_path;
     const char *ca_bundle_path;
+    char **extra_ca_certs;
     char **preloads;
     TJSMailbox *rx; /* worker's receive side */
     TJSMailbox *tx; /* worker's send side */
@@ -217,19 +218,13 @@ static void worker_entry(void *arg) {
         wrt->lws.ca_bundle_path = js_strdup(ctx, wd->ca_bundle_path);
         CHECK_NOT_NULL(wrt->lws.ca_bundle_path);
     }
+    if (wd->extra_ca_certs) {
+        wrt->lws.extra_ca_certs = tjs__strv_dup(ctx, wd->extra_ca_certs);
+    }
 
     /* Inherit the parent's preloads, also for any Worker this one starts. */
     if (wd->preloads) {
-        size_t count = 0;
-        while (wd->preloads[count]) {
-            count++;
-        }
-        wrt->preloads = js_mallocz(ctx, (count + 1) * sizeof(char *));
-        CHECK_NOT_NULL(wrt->preloads);
-        for (size_t i = 0; i < count; i++) {
-            wrt->preloads[i] = js_strdup(ctx, wd->preloads[i]);
-            CHECK_NOT_NULL(wrt->preloads[i]);
-        }
+        wrt->preloads = tjs__strv_dup(ctx, wd->preloads);
     }
 
     /* Wrap the worker's side of the channel and expose it to the bootstrap. */
@@ -434,6 +429,7 @@ static JSValue tjs_worker_constructor(JSContext *ctx, JSValue new_target, int ar
                                   .source = source,
                                   .cookie_jar_path = qrt->lws.cookie_jar_path,
                                   .ca_bundle_path = qrt->lws.ca_bundle_path,
+                                  .extra_ca_certs = qrt->lws.extra_ca_certs,
                                   .preloads = qrt->preloads,
                                   .sem = &sem,
                                   .wrt = NULL,

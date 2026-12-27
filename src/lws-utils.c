@@ -27,6 +27,9 @@
 #include "private.h"
 #include "version.h"
 
+#include <mbedtls/pem.h>
+#include <mbedtls/x509_crt.h>
+#include <stdio.h>
 #include <string.h>
 
 #ifdef _MSC_VER
@@ -205,42 +208,158 @@ void tjs__lws_init_log_cx(TJSRuntime *qrt) {
     qrt->lws.log_cx.lll_flags = 0;
 }
 
-static void tjs__load_ca_bundle(TJSRuntime *qrt) {
-    if (qrt->lws.ca_bundle_data || !qrt->lws.ca_bundle_path) {
-        return;
+#define TJS__PEM_CERT_BEGIN "-----BEGIN CERTIFICATE-----"
+#define TJS__PEM_CERT_END   "-----END CERTIFICATE-----"
+
+/* Returns 0, or a libuv error if the file can't be read. *ret is what
+ * mbedtls_x509_crt_parse() returned.
+ *
+ * That function counts the PEM blocks that failed only when it gets to the end
+ * of the buffer: a block holding nothing but line breaks stops it with an error
+ * code, keeping the certificates before it in the chain and never reading those
+ * after it. So *skipped is the number of PEM headers less what the chain holds. */
+static int tjs__load_certs(JSContext *ctx,
+                           const char *path,
+                           mbedtls_x509_crt *chain,
+                           int *ret,
+                           int *parsed,
+                           int *skipped) {
+    TBuf dbuf;
+    tbuf_init(ctx, &dbuf);
+
+    int r = tjs__load_file(ctx, &dbuf, path);
+    if (r != 0) {
+        tbuf_free(&dbuf);
+        return r;
     }
 
-    TBuf dbuf;
-    tbuf_init(qrt->ctx, &dbuf);
+    /* mbedtls only recognizes PEM when the length includes a trailing NUL. */
+    CHECK_EQ(tbuf_putc(&dbuf, 0), 0);
+    *ret = mbedtls_x509_crt_parse(chain, dbuf.buf, dbuf.size);
 
-    if (tjs__load_file(qrt->ctx, &dbuf, qrt->lws.ca_bundle_path) == 0 && dbuf.size > 0) {
-        /* lws's mbedtls backend parses a mem CA bundle as PEM only when the
-         * buffer is NUL-terminated and the length passed to mbedtls includes
-         * that NUL; otherwise it misdetects DER and fails. Keep ca_bundle_len
-         * as the content length and append a NUL so tjs__set_ca_info can pass
-         * len + 1. */
-        size_t content_len = dbuf.size;
-        if (tbuf_putc(&dbuf, 0) == 0) {
-            qrt->lws.ca_bundle_data = dbuf.buf;
-            qrt->lws.ca_bundle_len = (unsigned int) content_len;
-        } else {
-            tbuf_free(&dbuf);
+    *parsed = 0;
+    for (const mbedtls_x509_crt *c = chain; c; c = c->next) {
+        if (c->raw.len > 0) {
+            (*parsed)++;
         }
-    } else {
-        tbuf_free(&dbuf);
+    }
+
+    int blocks = 0;
+    for (const char *p = strstr((const char *) dbuf.buf, TJS__PEM_CERT_BEGIN); p;
+         p = strstr(p + 1, TJS__PEM_CERT_BEGIN)) {
+        blocks++;
+    }
+    *skipped = blocks > *parsed ? blocks - *parsed : 0;
+
+    tbuf_free(&dbuf);
+
+    return 0;
+}
+
+static void tjs__put_certs(TBuf *pem, const mbedtls_x509_crt *chain) {
+    static const char begin[] = TJS__PEM_CERT_BEGIN "\n";
+    static const char end[] = TJS__PEM_CERT_END "\n";
+
+    for (const mbedtls_x509_crt *c = chain; c; c = c->next) {
+        if (c->raw.len == 0) {
+            continue;
+        }
+
+        size_t len = 0;
+        mbedtls_pem_write_buffer(begin, end, c->raw.p, c->raw.len, NULL, 0, &len);
+        CHECK_EQ(tbuf_claim(pem, len), 0);
+        CHECK_EQ(mbedtls_pem_write_buffer(begin, end, c->raw.p, c->raw.len, pem->buf + pem->size, len, &len), 0);
+        pem->size += len - 1; /* len counts the NUL */
     }
 }
 
+/* lws gives up on a vhost's client TLS when a single certificate in its CA data
+ * fails to parse, and then every HTTPS request fails. A bundle like that is
+ * ignored: the embedded one at least keeps public servers reachable. */
+static bool tjs__put_ca_bundle(TJSRuntime *qrt, TBuf *pem) {
+    const char *path = qrt->lws.ca_bundle_path;
+    char reason[64] = "";
+    int ret, parsed, skipped;
+    mbedtls_x509_crt chain;
+    mbedtls_x509_crt_init(&chain);
+
+    int r = tjs__load_certs(qrt->ctx, path, &chain, &ret, &parsed, &skipped);
+    if (r != 0) {
+        snprintf(reason, sizeof(reason), "%s", uv_strerror(r));
+    } else if (parsed == 0) {
+        snprintf(reason, sizeof(reason), "no certificate in it could be parsed");
+    } else if (ret != 0) {
+        snprintf(reason, sizeof(reason), "%d certificate(s) failed to parse", skipped);
+    }
+
+    bool ok = reason[0] == '\0';
+    if (ok) {
+        tjs__put_certs(pem, &chain);
+    } else {
+        fprintf(stderr, "warning: ignoring CA bundle (%s): %s\n", path, reason);
+    }
+
+    mbedtls_x509_crt_free(&chain);
+
+    return ok;
+}
+
+static void tjs__put_extra_ca_certs(TJSRuntime *qrt, TBuf *pem, const char *name, const char *path) {
+    int ret, parsed, skipped;
+    mbedtls_x509_crt chain;
+    mbedtls_x509_crt_init(&chain);
+
+    int r = tjs__load_certs(qrt->ctx, path, &chain, &ret, &parsed, &skipped);
+    if (r != 0) {
+        fprintf(stderr, "warning: ignoring %s (%s): %s\n", name, path, uv_strerror(r));
+    } else if (parsed == 0) {
+        fprintf(stderr, "warning: ignoring %s (%s): no certificate in it could be parsed\n", name, path);
+    } else {
+        if (skipped > 0) {
+            fprintf(stderr, "warning: %s (%s): skipped %d certificate(s) that failed to parse\n", name, path, skipped);
+        }
+        tjs__put_certs(pem, &chain);
+    }
+
+    mbedtls_x509_crt_free(&chain);
+}
+
+static void tjs__load_ca_certs(TJSRuntime *qrt) {
+    if (qrt->lws.ca_certs_loaded) {
+        return;
+    }
+    qrt->lws.ca_certs_loaded = true;
+
+    if (!qrt->lws.ca_bundle_path && !qrt->lws.extra_ca_certs) {
+        return;
+    }
+
+    TBuf pem;
+    tbuf_init(qrt->ctx, &pem);
+
+    if (!qrt->lws.ca_bundle_path || !tjs__put_ca_bundle(qrt, &pem)) {
+        CHECK_EQ(tbuf_put(&pem, tjs_cacert_pem, tjs_cacert_pem_len), 0);
+    }
+
+    for (char **p = qrt->lws.extra_ca_certs; p && *p; p += 2) {
+        tjs__put_extra_ca_certs(qrt, &pem, p[0], p[1]);
+    }
+
+    CHECK_EQ(tbuf_putc(&pem, 0), 0);
+    qrt->lws.ca_certs_data = pem.buf;
+    qrt->lws.ca_certs_len = (unsigned int) pem.size - 1;
+}
+
 static void tjs__set_ca_info(TJSRuntime *qrt, struct lws_context_creation_info *info) {
-    tjs__load_ca_bundle(qrt);
+    tjs__load_ca_certs(qrt);
 
     /* lws's mbedtls backend feeds client_ssl_ca_mem straight to
      * mbedtls_x509_crt_parse(), which only treats the buffer as PEM when the
      * length includes the trailing NUL (otherwise it parses as DER and fails
      * with -0x2180). Both buffers here are NUL-terminated, so pass len + 1. */
-    if (qrt->lws.ca_bundle_data) {
-        info->client_ssl_ca_mem = qrt->lws.ca_bundle_data;
-        info->client_ssl_ca_mem_len = qrt->lws.ca_bundle_len + 1;
+    if (qrt->lws.ca_certs_data) {
+        info->client_ssl_ca_mem = qrt->lws.ca_certs_data;
+        info->client_ssl_ca_mem_len = qrt->lws.ca_certs_len + 1;
     } else {
         info->client_ssl_ca_mem = tjs_cacert_pem;
         info->client_ssl_ca_mem_len = (unsigned int) tjs_cacert_pem_len + 1;

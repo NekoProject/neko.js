@@ -179,8 +179,14 @@ struct TJSRuntime {
         bool no_proxy_wildcard;
         char *cookie_jar_path;
         char *ca_bundle_path;
-        uint8_t *ca_bundle_data;
-        unsigned int ca_bundle_len;
+        /* Certificates to trust on top of the bundle, NULL-terminated: the name of
+         * the environment variable, then the absolute path it holds, and so on. */
+        char **extra_ca_certs;
+        bool ca_certs_loaded;
+        /* PEM of everything the two above add up to, NUL-terminated. NULL means
+         * the embedded bundle alone. */
+        uint8_t *ca_certs_data;
+        unsigned int ca_certs_len;
         uv_async_t keepalive;
         int active_conns;
         /* Every lws context, vhost and wsi of this runtime binds to it. lws
@@ -326,6 +332,8 @@ void tjs__handle_uncaught(JSContext *ctx);
 const char *tjs__find_public_builtin(const char *name);
 JSModuleDef *tjs__load_builtin(JSContext *ctx, const char *name);
 int tjs__load_file(JSContext *ctx, TBuf *dbuf, const char *filename);
+char **tjs__strv_dup(JSContext *ctx, char **strv);
+void tjs__strv_free(JSContext *ctx, char **strv);
 int tjs_module_attr_checker(JSContext *ctx, void *opaque, JSValueConst attributes);
 JSModuleDef *tjs_module_loader(JSContext *ctx, const char *module_name, void *opaque, JSValueConst attributes);
 char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *name, void *opaque);

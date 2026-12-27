@@ -33,7 +33,7 @@ try {
     const exePath = path.join(tmpDir, navigator.userAgentData.platform === 'Windows' ? 'myapp.exe' : 'myapp');
     const env = { NEKO_HOME: path.join(tmpDir, 'home'), FETCH_URL: `https://127.0.0.1:${server.port}/` };
 
-    for (const name of [ 'NEKO_CA_BUNDLE' ]) {
+    for (const name of [ 'NEKO_CA_BUNDLE', 'NODE_EXTRA_CA_CERTS' ]) {
         const { stdout, stderr } = await runProgram(exePath, { env: { ...env, [name]: caPath } });
 
         assert.eq(stdout, 'hello', `${name} is used: ${stderr}`);

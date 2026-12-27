@@ -20,7 +20,7 @@ try {
     const exePath = await compileHelper('fetch-text', tmpDir);
     const env = { FETCH_URL: `https://127.0.0.1:${server.port}/` };
 
-    for (const name of [ 'NEKO_CA_BUNDLE', 'TJS_CA_BUNDLE', 'SSL_CERT_FILE' ]) {
+    for (const name of [ 'NEKO_CA_BUNDLE', 'TJS_CA_BUNDLE', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS', 'DENO_CERT' ]) {
         const { stdout, stderr } = await runProgram(exePath, { env: { ...env, [name]: caPath } });
 
         assert.eq(stdout, 'hello', `${name} is used: ${stderr}`);
