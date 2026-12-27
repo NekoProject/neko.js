@@ -2,14 +2,38 @@ import core from 'tjs:internal/core';
 
 const CHUNK_SIZE = 16640;
 
+// A stream does not tell its source when a reader is released, and the read that this reader
+// was waiting for would keep the handle reading, and the event loop alive.
+class StdioReader extends ReadableStreamDefaultReader {
+    #stream;
+    #stopRead;
+
+    constructor(stream, stopRead) {
+        super(stream);
+        this.#stream = stream;
+        this.#stopRead = stopRead;
+    }
+
+    releaseLock() {
+        super.releaseLock();
+
+        // This reader may have been released before, and the stream belongs to another one now.
+        if (!this.#stream.locked) {
+            this.#stopRead();
+        }
+    }
+}
+
 class StdioReadableStream extends ReadableStream {
     #handle;
     #type;
     #closedState;
+    #stopRead;
 
     constructor(handle, type) {
         // Shared state object so source callbacks can mark the stream as closed.
         const state = { closed: false };
+        let stopRead;
 
         if (type === 'file') {
             super({
@@ -39,27 +63,28 @@ class StdioReadableStream extends ReadableStream {
         } else {
             let reading = false;
 
+            stopRead = () => {
+                if (reading) {
+                    handle.stopRead();
+                    reading = false;
+                }
+            };
+
             super({
                 start(controller) {
                     handle.onread = (data, error) => {
+                        // Before enqueue(), which pulls again if another read is waiting.
+                        stopRead();
+
                         if (error) {
-                            handle.stopRead();
-                            reading = false;
                             handle.onread = null;
                             controller.error(error);
                         } else if (data === null) {
-                            handle.stopRead();
-                            reading = false;
                             handle.onread = null;
                             state.closed = true;
                             controller.close();
                         } else {
                             controller.enqueue(data);
-
-                            if (controller.desiredSize <= 0) {
-                                handle.stopRead();
-                                reading = false;
-                            }
                         }
                     };
                 },
@@ -70,17 +95,9 @@ class StdioReadableStream extends ReadableStream {
                     }
                 },
                 cancel() {
-                    if (reading) {
-                        handle.stopRead();
-                        reading = false;
-                    }
-
+                    stopRead();
                     handle.onread = null;
                     state.closed = true;
-
-                    // Don't let the handle keep the event loop alive
-                    // now that reading is done.
-                    handle.unref();
                 }
             }, {
                 // Don't eagerly pull: only start native I/O when the
@@ -93,6 +110,16 @@ class StdioReadableStream extends ReadableStream {
         this.#handle = handle;
         this.#type = type;
         this.#closedState = state;
+        this.#stopRead = stopRead;
+    }
+
+    getReader(options) {
+        // A read from a file finishes by itself.
+        if (this.#type === 'file' || options?.mode !== undefined) {
+            return super.getReader(options);
+        }
+
+        return new StdioReader(this, this.#stopRead);
     }
 
     get isClosed() {

@@ -126,7 +126,8 @@ declare module 'neko:readline' {
          * Close the interface.
          *
          * Restores terminal mode, releases stream locks, and resolves any pending
-         * readline with `null`. Ends async iteration.
+         * readline with `null`. Ends async iteration. An input that stays open, such as
+         * a terminal, no longer keeps the process running, and can be read again.
          *
          * Aliased as `Symbol.dispose`, so `using rl = createInterface(...)`
          * closes the interface at scope exit.
