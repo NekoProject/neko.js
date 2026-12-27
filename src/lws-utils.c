@@ -632,8 +632,10 @@ static struct lws_vhost *tjs__create_client_vhost(TJSRuntime *qrt, const char *n
     /* As many HTTP/1.1 connections to a server as there are requests at once,
      * like Node: none waits behind a response that may never end. */
     vinfo.client_h1_parallel = 1;
-    /* Like Node: a server that does not answer is given up after 10 seconds. */
+    /* Like Node: a server that does not answer is given up after 10 seconds, or
+     * if it does, but not to the TLS handshake. */
     vinfo.connect_timeout_secs = 10;
+    vinfo.connect_timeout_tls = 1;
     /* fetch takes any method that is a token. Without this lws knows only eight,
      * and "RAW" and some others have a meaning of their own to it. */
     vinfo.client_any_http_method = 1;

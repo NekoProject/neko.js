@@ -51,7 +51,7 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 
 Over HTTP/1.1 a connection carries one response at a time, so each request made while the others are busy opens another connection. As in Node.js there is no limit on how many: to send many requests to one server, start only so many of them at once.
 
-If a server does not accept a new connection within 10 seconds, the request fails, as in Node.js.
+If a server does not accept a new connection within 10 seconds, the request fails, as in Node.js. That includes the TLS handshake. Behind a proxy, the handshake has 10 seconds from when the proxy has connected to the server.
 
 Each connection takes a file descriptor. When it starts, neko raises the soft limit on them (`ulimit -Sn`) to the hard limit, as Node.js does. Programs started with `neko.spawn()` inherit the raised limit.
 
