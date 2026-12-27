@@ -5,6 +5,7 @@
   ],
   "sqlite": [
     "test-sqlite.js",
+    "test-sqlite-load-extension.js",
     "test-sqlite-open-error-leak.js",
     "test-compile-local-storage.js",
     "test-dispose-database.js",
@@ -18,6 +19,7 @@
     "test-dispose-ffi-dlopen.js",
     "test-native-error-class.js",
     "test-sab-alignment.js",
+    "test-sqlite-load-extension.js",
     "test-worker-ffi-classes.js"
   ]
 }

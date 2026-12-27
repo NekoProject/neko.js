@@ -212,26 +212,6 @@ function testTransactionsNested() {
     assert.eq(data1.length, 2);
 }
 
-function testExtensions(){
-	let sopath = './build/libsqlite-test.so';
-	switch(navigator.userAgentData.platform){
-		case 'Linux':
-			sopath = './build/libsqlite-test.so';
-			break;
-		case 'macOS':
-			sopath = './build/libsqlite-test.dylib';
-			break;
-		case 'Windows':
-			sopath = './build/libsqlite-test.dll';
-		break;
-	}
-
-    const db = new Database();
-    db.loadExtension(sopath, 'sqlite_test_ext_init')
-    assert.eq(db.prepare("SELECT testfn();").all()[0]["testfn()"], 43)
-}
-
 testTransactions();
 testTransactionsError();
 testTransactionsNested();
-testExtensions();

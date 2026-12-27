@@ -133,7 +133,8 @@ async function attempt(n) {
     clearTimeout(timer);
 
     assert.eq(results.join(','), 'a:10,b:/b-body', `attempt ${n}: results`);
-    assert.eq(paths.join(','), '/a,/b', `attempt ${n}: paths`);
+    // Each has its own connection, so either can arrive first.
+    assert.eq(paths.sort().join(','), '/a,/b', `attempt ${n}: paths`);
     assert.eq(connections, 2, `attempt ${n}: a connection for each`);
 
     await server.close();
