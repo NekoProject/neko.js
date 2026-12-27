@@ -7,9 +7,10 @@
 //   'never'      it says nothing more at all, and so acknowledges nothing
 //
 // Or level is a function that answers the requests: it is called with the
-// stream of each one once all of it is there, and with write(...streams), which
+// stream of each one once all of it is there, with write(...streams), which
 // sends the client a packet with the data of some streams, each of them
-// [ id, data, fin ] and all of what goes on that stream.
+// [ id, data, fin ] and all of what goes on that stream, and with the bytes of
+// the request.
 //
 // The client gets credit to send 16 MiB, so that with 'never' it is QUIC's
 // congestion window that holds an upload back.
@@ -104,7 +105,7 @@ function parseClientHello(hello) {
 export function closingQuicServer(level, send) {
     const received = []; // pieces of the ClientHello
     const scid = crypto.getRandomValues(new Uint8Array(8));
-    const requests = new Set();
+    const requests = new Map(); // the pieces of each by its stream, null once it is answered
     let close, clientKeys, write;
 
     async function answer({ dcid, scid: clientId, pn, secret, pieces }) {
@@ -186,13 +187,33 @@ export function closingQuicServer(level, send) {
     async function answerRequests(packet) {
         const { frames } = await open(clientKeys, packet, 1 + scid.length);
 
-        for (const [ type, id ] of parseFrames(frames)) {
-            const ends = type >= 0x08 && type <= 0x0f && type & 0x01;
-
+        for (const [ type, id, data, offset ] of parseFrames(frames)) {
             // the other streams are the client's control streams
-            if (ends && id % 4 === 0 && !requests.has(id)) {
-                requests.add(id);
-                await level(id, write);
+            if (type < 0x08 || type > 0x0f || id % 4 !== 0 || requests.get(id) === null) {
+                continue;
+            }
+
+            const pieces = requests.get(id) ?? [];
+            let request = none;
+            let complete = false;
+
+            pieces.push([ offset, data, type & 0x01 ]);
+            pieces.sort(([ a ], [ b ]) => a - b);
+            requests.set(id, pieces);
+
+            for (const [ start, piece, fin ] of pieces) {
+                if (start > request.length) {
+                    break;
+                }
+
+                // sent again, a piece may be cut differently
+                request = bytes(request, piece.slice(request.length - start));
+                complete ||= !!fin;
+            }
+
+            if (complete) {
+                requests.set(id, null);
+                await level(id, write, request);
             }
         }
     }

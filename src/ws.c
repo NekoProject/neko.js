@@ -23,6 +23,7 @@
  */
 
 #include "list.h"
+#include "mem.h"
 #include "private.h"
 #include "ws-utils.h"
 
@@ -371,25 +372,14 @@ static JSValue tjs_ws_constructor(JSContext *ctx, JSValue new_target, int argc, 
 
     bool use_ssl = !strcmp(uri->scheme, "wss") || !strcmp(uri->scheme, "https");
 
-    /* The request path is at most the URL's remainder plus a leading '/'. */
-    size_t full_path_len = strlen(url) + 2;
-    char *full_path = js_malloc(ctx, full_path_len);
-    if (!full_path) {
-        JS_FreeCString(ctx, url);
-        JS_FreeCString(ctx, protocols);
-        lws_parse_uri_destroy(&uri);
-        js_free(ctx, w);
-        JS_FreeValue(ctx, obj);
-        return JS_EXCEPTION;
-    }
-    tjs__lws_request_path(url, full_path, full_path_len);
+    char *full_path = tjs__lws_request_path(url);
     JS_FreeCString(ctx, url);
 
     struct lws_context *lws_ctx = tjs__lws_get_context(ctx);
     if (!lws_ctx) {
         JS_FreeCString(ctx, protocols);
         lws_parse_uri_destroy(&uri);
-        js_free(ctx, full_path);
+        tjs__free(full_path);
         js_free(ctx, w);
         JS_FreeValue(ctx, obj);
         return JS_ThrowPlainError(ctx, "failed to create lws context");
@@ -426,7 +416,7 @@ static JSValue tjs_ws_constructor(JSContext *ctx, JSValue new_target, int argc, 
 
     JS_FreeCString(ctx, protocols);
     lws_parse_uri_destroy(&uri);
-    js_free(ctx, full_path);
+    tjs__free(full_path);
 
     JS_SetOpaque(obj, w);
 

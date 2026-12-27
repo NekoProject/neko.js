@@ -5,7 +5,8 @@
 //   n         counts the requests over all connections, from 1
 //   conn      { id, send(...frames), close() }; id counts the connections from 1
 //   sid       the stream
-//   block     its header block, as HPACK has it
+//   block     its header block, as HPACK has it, from all its frames
+//   frames    how many frames that took
 //   bodyLen   how many bytes of body came
 // onHeaders(req) is called when only its headers are there.
 // credit: false keeps the server from ever extending the client's send window.
@@ -24,6 +25,7 @@ const SETTINGS = 0x4;
 const MAX_CONCURRENT_STREAMS = 0x3;
 const GOAWAY = 0x7;
 const WINDOW_UPDATE = 0x8;
+const CONTINUATION = 0x9;
 const ACK = 0x1;
 const END_STREAM = 0x1;
 const END_HEADERS = 0x4;
@@ -85,6 +87,7 @@ export async function createScriptedH2Server({ onHeaders, onRequest, credit = tr
         const reader = streams.readable.getReader();
         const writer = streams.writable.getWriter();
         const requests = new Map();
+        let unfinished; // the request whose header block goes on in the next frame
         const conn = {
             id: ++state.connections,
             send: (...frames) => Promise.all(frames.map(f => writer.write(f).catch(() => {}))),
@@ -133,11 +136,27 @@ export async function createScriptedH2Server({ onHeaders, onRequest, credit = tr
 
                 if (type === SETTINGS && !(flags & ACK)) {
                     conn.send(frame(SETTINGS, ACK, 0));
-                } else if (type === HEADERS) {
-                    const req = { n: ++state.requests, conn, sid, block: payload, bodyLen: 0 };
+                } else if (type === HEADERS || type === CONTINUATION) {
+                    if (type === HEADERS) {
+                        unfinished = { sid, conn, block: [], frames: 0, ended: !!(flags & END_STREAM), bodyLen: 0 };
+                    }
+
+                    unfinished.block.push(...payload);
+                    unfinished.frames++;
+
+                    if (!(flags & END_HEADERS)) {
+                        continue;
+                    }
+
+                    const { ended, block, ...rest } = unfinished;
+                    const req = { ...rest, n: ++state.requests, block: new Uint8Array(block) };
 
                     requests.set(sid, req);
                     onHeaders?.(req);
+
+                    if (ended) {
+                        onRequest?.(req);
+                    }
                 } else if (type === DATA) {
                     requests.get(sid).bodyLen += len;
 
@@ -148,7 +167,7 @@ export async function createScriptedH2Server({ onHeaders, onRequest, credit = tr
                     state.resets.push({ sid, error: new DataView(payload.slice().buffer).getUint32(0) });
                 }
 
-                if ((type === HEADERS || type === DATA) && (flags & END_STREAM)) {
+                if (type === DATA && (flags & END_STREAM)) {
                     onRequest?.(requests.get(sid));
                 }
             }

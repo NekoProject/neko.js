@@ -395,7 +395,7 @@ struct lws_vhost *tjs__lws_select_vhost(JSContext *ctx, const char *scheme, cons
 int tjs__lws_load_http(TJSRuntime *qrt, TBuf *dbuf, const char *url);
 lws_parse_uri_t *tjs__lws_parse_url(const char *url);
 void tjs__lws_format_host(char *buf, size_t buflen, const char *scheme, const char *host, int port);
-void tjs__lws_request_path(const char *url, char *buf, size_t buflen);
+char *tjs__lws_request_path(const char *url);
 
 uv_loop_t *TJS_GetLoop(TJSRuntime *qrt);
 /* Stop a worker runtime from another thread, aborting any JS it is running

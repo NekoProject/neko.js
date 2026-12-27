@@ -104,17 +104,28 @@ void tjs__lws_format_host(char *buf, size_t buflen, const char *scheme, const ch
     }
 }
 
-/* Format the origin-form request path of url into buf, without the fragment, which
- * is not for the server. The URL has to be a serialized one. It is derived from the
+/* The origin-form request path of url, however long, without the fragment, which is
+ * not for the server. Free it with tjs__free(). The URL has to be a serialized one. It is derived from the
  * original string because lws_parse_uri_create() strips one leading '/' from
  * the path except when nothing would remain, so its path is ambiguous: "/" can
  * come from "", "/" or "//". The authority ends at the first '/' or '?', the
  * same place lws's host/port scan stops. */
-void tjs__lws_request_path(const char *url, char *buf, size_t buflen) {
+char *tjs__lws_request_path(const char *url) {
     const char *p = tjs__lws_url_authority(url);
     p += strcspn(p, "/?");
 
-    lws_snprintf(buf, buflen, "%s%.*s", *p == '/' ? "" : "/", (int) strcspn(p, "#"), p);
+    size_t len = strcspn(p, "#");
+    char *path = tjs__malloc(len + 2);
+    CHECK_NOT_NULL(path);
+
+    char *dest = path;
+    if (*p != '/') {
+        *dest++ = '/';
+    }
+    memcpy(dest, p, len);
+    dest[len] = '\0';
+
+    return path;
 }
 
 #define TJS_LWS_HTTP_LOAD_PROTOCOL_NAME "tjs-http-load"
@@ -818,9 +829,6 @@ static int tjs__lws_load_http_once(TJSRuntime *qrt, TJSHttpLoadCtx *load_ctx, co
 
     bool use_ssl = !strcmp(uri->scheme, "https");
 
-    char full_path[TJS_PATH_MAX];
-    tjs__lws_request_path(url, full_path, sizeof(full_path));
-
     /* Resolve DNS synchronously.  The lws async DNS resolver is
      * unreliable in a temporary poll-based context. */
     struct addrinfo hints;
@@ -924,6 +932,8 @@ static int tjs__lws_load_http_once(TJSRuntime *qrt, TJSHttpLoadCtx *load_ctx, co
         return -1;
     }
 
+    char *full_path = tjs__lws_request_path(url);
+
     struct lws_client_connect_info cci;
     memset(&cci, 0, sizeof(cci));
 
@@ -983,6 +993,7 @@ static int tjs__lws_load_http_once(TJSRuntime *qrt, TJSHttpLoadCtx *load_ctx, co
     /* Free after the context is destroyed. lws may reference the parsed
      * URI strings during the connection handshake. */
     lws_parse_uri_destroy(&uri);
+    tjs__free(full_path);
 
     return load_ctx->status;
 }

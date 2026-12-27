@@ -266,7 +266,7 @@ int js_module_set_import_meta(JSContext *ctx, JSValue func_val, bool use_realpat
     JSModuleDef *m;
     char buf[TJS_PATH_MAX + 16] = { 0 };
     int r;
-    JSValue meta_obj;
+    JSValue meta_obj, url;
     JSAtom module_name_atom;
     const char *module_name;
     char module_dirname[TJS_PATH_MAX] = { 0 };
@@ -308,17 +308,20 @@ int js_module_set_import_meta(JSContext *ctx, JSValue func_val, bool use_realpat
         const char *p = strrchr(start, TJS__PATHSEP);
         strncpy(module_dirname, start, p - start);
         strcpy(module_basename, p + 1);
+        url = JS_NewString(ctx, buf);
     } else {
-        tjs__pstrcat(buf, sizeof(buf), module_name);
+        /* the URL of an HTTP module can be longer than a path */
+        url = JS_NewString(ctx, module_name);
     }
 
     JS_FreeCString(ctx, module_name);
 
     meta_obj = JS_GetImportMeta(ctx, m);
     if (JS_IsException(meta_obj)) {
+        JS_FreeValue(ctx, url);
         return -1;
     }
-    JS_DefinePropertyValueStr(ctx, meta_obj, "url", JS_NewString(ctx, buf), JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx, meta_obj, "url", url, JS_PROP_C_W_E);
     JS_DefinePropertyValueStr(ctx, meta_obj, "main", JS_NewBool(ctx, is_main), JS_PROP_C_W_E);
     if (use_realpath) {
         JS_DefinePropertyValueStr(ctx, meta_obj, "dirname", JS_NewString(ctx, module_dirname), JS_PROP_C_W_E);

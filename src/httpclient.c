@@ -22,6 +22,7 @@
  * THE SOFTWARE.
  */
 
+#include "mem.h"
 #include "private.h"
 #include "version.h"
 
@@ -1388,8 +1389,7 @@ static int tjs_httpclient_connect(TJSHttpClient *h, char *reason, size_t reason_
 
     bool use_ssl = !strcmp(uri->scheme, "https");
 
-    char full_path[TJS_PATH_MAX];
-    tjs__lws_request_path(h->url_str, full_path, sizeof(full_path));
+    char *full_path = tjs__lws_request_path(h->url_str);
 
     /* lws emits cci.host verbatim as the Host header; include a non-default
      * port so the server sees the correct authority (RFC 7230 §5.4). */
@@ -1408,6 +1408,7 @@ static int tjs_httpclient_connect(TJSHttpClient *h, char *reason, size_t reason_
             uv_fs_close(NULL, &req, fds[0], NULL);
             uv_fs_close(NULL, &req, fds[1], NULL);
         }
+        tjs__free(full_path);
         lws_parse_uri_destroy(&uri);
         return -1;
     }
@@ -1473,6 +1474,7 @@ static int tjs_httpclient_connect(TJSHttpClient *h, char *reason, size_t reason_
 
     struct lws *wsi = lws_client_connect_via_info(&cci);
 
+    tjs__free(full_path);
     lws_parse_uri_destroy(&uri);
 
     if (!wsi) {
