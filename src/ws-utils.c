@@ -79,6 +79,34 @@ uint64_t tjs__ws_queue_bytes(struct list_head *queue) {
     return bytes;
 }
 
+void tjs__ws_close_start(TJSWsClose *close, int code, const char *reason, size_t len) {
+    if (len > sizeof(close->reason)) {
+        len = sizeof(close->reason);
+        /* not in the middle of a character */
+        while ((reason[len] & 0xc0) == 0x80) {
+            len--;
+        }
+    }
+
+    close->started = true;
+    close->code = (uint16_t) code;
+    close->reason_len = (uint8_t) len;
+    memcpy(close->reason, reason, len);
+    replace_lone_surrogates((uint8_t *) close->reason, len);
+}
+
+int tjs__ws_close_send(TJSWsClose *close, struct lws *wsi) {
+    /* lws may say that it is writable again while it waits for the answer. To ask
+     * for the close once more would end the wait. */
+    if (close->sent) {
+        return 0;
+    }
+
+    close->sent = true;
+    lws_close_reason(wsi, (enum lws_close_status) close->code, (unsigned char *) close->reason, close->reason_len);
+    return -1;
+}
+
 void tjs__ws_queue_free(JSRuntime *rt, struct list_head *queue) {
     struct list_head *el, *el1;
     list_for_each_safe(el, el1, queue) {

@@ -45,6 +45,11 @@ for (const names of [ [ 'open' ], [ 'close' ], [ 'error' ], [], Object.keys(hand
         ws.onerror = () => reject(new Error(`no connection with { ${names} }`));
     });
 
+    if (names.includes('open')) {
+        // What comes after close() is dropped.
+        await new Promise(resolve => ws.addEventListener('message', resolve));
+    }
+
     const code = new Promise(resolve => {
         ws.onclose = event => resolve(event.code);
     });

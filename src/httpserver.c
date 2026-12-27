@@ -102,6 +102,10 @@ typedef struct TJSHttpRequest {
     size_t header_len;      /* length of headers portion */
 } TJSHttpRequest;
 
+/* Once close() was called, the client has this long to take the next message, or it
+ * is cut off: one that stopped reading could keep the connection forever. */
+#define TJS_WS_CLOSE_STALL_SECS 15
+
 /*
  * Per-WS-connection state (allocated when server.upgrade() is called).
  */
@@ -116,6 +120,7 @@ typedef struct TJSWsConnection {
     struct list_head pending_writes;
     uint16_t close_code;
     char close_reason[124];
+    TJSWsClose closing;
     char remote_addr[64];
     /* Custom response headers for the 101 upgrade (parallel arrays, consumed in ADD_HEADERS). */
     JSValue header_names;
@@ -750,6 +755,11 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             if (!ws) {
                 return -1;
             }
+            if (ws->closing.started) {
+                /* lws drops what comes once our Close frame is out, so do the same
+                 * while messages still go ahead of it. */
+                return 0;
+            }
 
             bool is_binary = (bool) lws_frame_is_binary(wsi);
             bool is_first = (bool) lws_is_first_fragment(wsi);
@@ -782,16 +792,22 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
 
         case LWS_CALLBACK_SERVER_WRITEABLE: {
             TJSWsConnection *ws = (TJSWsConnection *) lws_wsi_user(wsi);
-            if (!ws || list_empty(&ws->pending_writes)) {
+            if (!ws) {
                 break;
             }
 
-            if (tjs__ws_queue_send(ws->ctx, &ws->pending_writes, wsi)) {
-                return -1;
-            }
-
             if (!list_empty(&ws->pending_writes)) {
-                lws_callback_on_writable(wsi);
+                if (tjs__ws_queue_send(ws->ctx, &ws->pending_writes, wsi)) {
+                    return -1;
+                }
+                if (!list_empty(&ws->pending_writes) || ws->closing.started) {
+                    lws_callback_on_writable(wsi);
+                }
+                if (ws->closing.started) {
+                    lws_set_timeout(wsi, PENDING_TIMEOUT_USER_OK, TJS_WS_CLOSE_STALL_SECS);
+                }
+            } else if (ws->closing.started) {
+                return tjs__ws_close_send(&ws->closing, wsi);
             }
             return 0;
         }
@@ -2264,13 +2280,14 @@ static JSValue tjs_httpserver_port_get(JSContext *ctx, JSValue this_val) {
  * WsConnection methods.
  */
 static JSValue wsconn_queue_write(TJSWsConnection *ws, const uint8_t *data, size_t len, bool is_text) {
+    if (!ws->wsi || ws->closing.started) {
+        return JS_UNDEFINED;
+    }
     if (tjs__ws_queue_add(ws->ctx, &ws->pending_writes, data, len, is_text)) {
         return JS_EXCEPTION;
     }
 
-    if (ws->wsi) {
-        lws_callback_on_writable(ws->wsi);
-    }
+    lws_callback_on_writable(ws->wsi);
     return JS_UNDEFINED;
 }
 
@@ -2328,8 +2345,15 @@ static JSValue tjs_wsconn_close(JSContext *ctx, JSValue this_val, int argc, JSVa
     }
 
     int code = 1000;
-    if (argc > 0 && !JS_IsUndefined(argv[0])) {
-        JS_ToInt32(ctx, &code, argv[0]);
+    if (argc > 0 && !JS_IsUndefined(argv[0]) && JS_ToInt32(ctx, &code, argv[0])) {
+        return JS_EXCEPTION;
+    }
+    if (code == 1005 || code == 1006) {
+        /* The close handler gets these for a peer that sent no code or no Close
+         * frame, and may pass them on to another connection. */
+        code = TJS_WS_CLOSE_NO_CODE;
+    } else if (!((code >= 1000 && code <= 1014 && code != 1004) || (code >= 3000 && code <= 4999))) {
+        return JS_ThrowRangeError(ctx, "invalid close code: %d", code);
     }
 
     const char *reason = "";
@@ -2348,9 +2372,9 @@ static JSValue tjs_wsconn_close(JSContext *ctx, JSValue this_val, int argc, JSVa
         ws->close_reason[copy_len] = '\0';
     }
 
-    if (ws->wsi) {
-        lws_close_reason(ws->wsi, (enum lws_close_status) code, (unsigned char *) reason, rlen);
-        lws_set_timeout(ws->wsi, PENDING_TIMEOUT_USER_OK, 1);
+    if (ws->wsi && !ws->closing.started) {
+        tjs__ws_close_start(&ws->closing, code, reason, rlen);
+        lws_set_timeout(ws->wsi, PENDING_TIMEOUT_USER_OK, TJS_WS_CLOSE_STALL_SECS);
         lws_callback_on_writable(ws->wsi);
     }
 

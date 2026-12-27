@@ -1248,7 +1248,15 @@ declare global {
             sendText(data: string): void;
             /** Send a binary message. */
             sendBinary(data: Uint8Array): void;
-            /** Close the connection. */
+            /**
+             * Close the connection, after the messages sent so far. A client that takes none of
+             * them, or does not answer, for 15 seconds is cut off.
+             *
+             * @param code `1000` by default. Any code that may be sent: `1000` to `1003`, `1007` to
+             * `1014` and `3000` to `4999`. For `1005` and `1006`, which the close handler can get,
+             * the client gets no code.
+             * @param reason Cut to 123 bytes of UTF-8.
+             */
             close(code?: number, reason?: string): void;
         }
 

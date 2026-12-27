@@ -40,4 +40,24 @@ int tjs__ws_queue_send(JSContext *ctx, struct list_head *queue, struct lws *wsi)
 uint64_t tjs__ws_queue_bytes(struct list_head *queue);
 void tjs__ws_queue_free(JSRuntime *rt, struct list_head *queue);
 
+/* What a Close frame without a code stands for. Not a code to send. */
+#define TJS_WS_CLOSE_NO_CODE 1005
+
+#define TJS_WS_CLOSE_REASON_MAX 123
+
+/* The Close frame we send. It goes after all messages in the queue. */
+typedef struct {
+    bool started;
+    bool sent;
+    uint16_t code;
+    uint8_t reason_len;
+    char reason[TJS_WS_CLOSE_REASON_MAX];
+} TJSWsClose;
+
+/* Keeps what the Close frame is to say. A reason that is too long is cut. */
+void tjs__ws_close_start(TJSWsClose *close, int code, const char *reason, size_t len);
+/* Has lws send the frame and wait for the peer's answer. To be called when the
+ * connection is writable, the callback then has to return the result to lws. */
+int tjs__ws_close_send(TJSWsClose *close, struct lws *wsi);
+
 #endif

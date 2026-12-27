@@ -7,6 +7,9 @@ const WS = core.WebSocket;
 
 const SCHEMES = new Set([ 'ws:', 'wss:', 'http:', 'https:' ]);
 
+// Has the Close frame go without a code. Must match src/ws-utils.h.
+const kNoCode = 1005;
+
 const FORBIDDEN_HEADERS = new Set([
     'connection',
     'upgrade',
@@ -111,6 +114,8 @@ class WebSocket extends EventTarget {
     // in the order of the calls. { size, data }, where data is undefined for a Blob
     // that is not read yet.
     #waiting = [];
+    // The arguments of a close() that waits for them.
+    #closeArgs;
 
     constructor(url, protocolsOrOptions) {
         super();
@@ -158,6 +163,10 @@ class WebSocket extends EventTarget {
         };
 
         ws.onmessage = data => {
+            if (this.#readyState !== WebSocket.OPEN) {
+                return;
+            }
+
             let msg = data;
 
             if (typeof data !== 'string' && this.#binaryType === 'blob') {
@@ -268,14 +277,18 @@ class WebSocket extends EventTarget {
         while (this.#waiting.length > 0 && this.#waiting[0].data !== undefined) {
             this.#sendNow(this.#waiting.shift().data);
         }
+
+        if (this.#waiting.length === 0 && this.#closeArgs) {
+            this.#ws.close(...this.#closeArgs);
+        }
     }
 
-    close(code = 1000, reason = '') {
+    close(code, reason = '') {
         if (this.#readyState === WebSocket.CLOSING || this.#readyState === WebSocket.CLOSED) {
             return;
         }
 
-        if (code !== 1000 && !(code >= 3000 && code <= 4999)) {
+        if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) {
             throw new RangeError('Invalid code value');
         }
 
@@ -284,7 +297,14 @@ class WebSocket extends EventTarget {
         }
 
         this.#readyState = WebSocket.CLOSING;
-        this.#ws.close(code, reason);
+
+        const closeArgs = [ code ?? (reason === '' ? kNoCode : 1000), reason ];
+
+        if (this.#waiting.length > 0) {
+            this.#closeArgs = closeArgs;
+        } else {
+            this.#ws.close(...closeArgs);
+        }
     }
 }
 

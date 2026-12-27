@@ -38,7 +38,7 @@ typedef struct {
     JSValue callbacks[WS_CALLBACK_MAX];
     struct lws *wsi;
     bool established;
-    bool closing;
+    TJSWsClose closing;
     TBuf recv_buf;
     bool recv_is_binary;
     struct list_head pending_writes;
@@ -169,7 +169,7 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
         }
 
         case LWS_CALLBACK_CLIENT_FILTER_PRE_ESTABLISH: {
-            if (w->closing) {
+            if (w->closing.started) {
                 return -1;
             }
             /* Capture negotiated protocol and extensions while headers are still available.
@@ -184,7 +184,7 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
         }
 
         case LWS_CALLBACK_CLIENT_ESTABLISHED: {
-            if (w->closing) {
+            if (w->closing.started) {
                 return -1;
             }
             w->established = true;
@@ -221,17 +221,15 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
         }
 
         case LWS_CALLBACK_CLIENT_WRITEABLE: {
-            if (list_empty(&w->pending_writes)) {
-                break;
-            }
-
-            if (tjs__ws_queue_send(w->ctx, &w->pending_writes, wsi)) {
-                return -1;
-            }
-
-            /* If there are more pending writes, request another writable callback. */
             if (!list_empty(&w->pending_writes)) {
-                lws_callback_on_writable(wsi);
+                if (tjs__ws_queue_send(w->ctx, &w->pending_writes, wsi)) {
+                    return -1;
+                }
+                if (!list_empty(&w->pending_writes) || w->closing.started) {
+                    lws_callback_on_writable(wsi);
+                }
+            } else if (w->closing.started) {
+                return tjs__ws_close_send(&w->closing, wsi);
             }
             break;
         }
@@ -516,24 +514,21 @@ static JSValue tjs_ws_close(JSContext *ctx, JSValue this_val, int argc, JSValue 
         return JS_EXCEPTION;
     }
 
-    w->closing = true;
+    if (w->closing.started) {
+        JS_FreeCString(ctx, reason);
+        return JS_UNDEFINED;
+    }
+    tjs__ws_close_start(&w->closing, code, reason, len);
 
-    /* Schedule the wsi for closure. Established connections send a close frame
-     * on the next writable callback; pending handshakes are aborted directly. */
     if (w->wsi) {
         if (w->established) {
             /* Store the close info for use in CLIENT_CLOSED callback. */
-            w->close_code = (uint16_t) code;
-            size_t copy_len = len < sizeof(w->close_reason) ? len : sizeof(w->close_reason) - 1;
-            if (copy_len > 0) {
-                memcpy(w->close_reason, reason, copy_len);
-            }
-            w->close_reason[copy_len] = '\0';
+            w->close_code = w->closing.code;
+            memcpy(w->close_reason, w->closing.reason, w->closing.reason_len);
+            w->close_reason[w->closing.reason_len] = '\0';
 
-            /* A connection can be closed while the HTTP upgrade is still pending.
-             * lws_close_reason only accepts established WebSocket sessions. */
-            lws_close_reason(w->wsi, (enum lws_close_status) code, (unsigned char *) reason, len);
-            lws_set_timeout(w->wsi, PENDING_TIMEOUT_USER_OK, 1);
+            /* Like in Node, no time limit on the messages that go first. Once the
+             * Close frame is out, lws waits 15 seconds for the answer. */
             lws_callback_on_writable(w->wsi);
         } else {
             lws_set_timeout(w->wsi, PENDING_TIMEOUT_USER_OK, LWS_TO_KILL_ASYNC);
