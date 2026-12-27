@@ -1,5 +1,5 @@
 import core from 'tjs:internal/core';
-import { getTjsHome } from 'tjs:internal/home';
+import { ensureTjsHome } from 'tjs:internal/home';
 import path from 'tjs:internal/path';
 
 const sqlite3 = core.sqlite3;
@@ -83,7 +83,7 @@ Object.defineProperty(globalThis, 'sessionStorage', {
 
 
 function initDb() {
-    const localStorageDb = path.join(getTjsHome(), 'localStorage.db');
+    const localStorageDb = path.join(ensureTjsHome(), 'localStorage.db');
     const flags = sqlite3.SQLITE_OPEN_CREATE | sqlite3.SQLITE_OPEN_READWRITE;
 
     let db;

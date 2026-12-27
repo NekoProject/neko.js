@@ -2,31 +2,33 @@
 
 import getopts from 'tjs:getopts';
 import core from 'tjs:internal/core';
-import { getTjsHome } from 'tjs:internal/home';
+import { ensureTjsHome, getTjsHome } from 'tjs:internal/home';
 import path from 'tjs:path';
 
 import { bundle } from './bundle.js';
 import { evalStdin } from './eval-stdin.js';
-import { mkdirSync } from './mkdirSync.js';
 import { runTests } from './run-tests.js';
 import { TpkTrailer, runTpk, appInit, appPack, appCompile } from './tpk.js';
 
 
-/**
- * Before we do anything else, create our "home" directory,
- * so other parts of the code which need it can find it.
- * Also set the cookie jar path, since it's needed when
- * initializing lws.
- */
 const TJS_HOME = getTjsHome();
 
-try {
-    mkdirSync(TJS_HOME, { recursive: true });
-} catch (_) {
-    // Ignore.
+/**
+ * For the CLI and for TPK apps, which are extracted into the home directory
+ * anyway. A program made with `neko compile` must not leave files in its user's
+ * home, so it uses MEMORY_COOKIE_JAR.
+ */
+function setupCookieJar() {
+    core.setCookieJarPath(path.join(ensureTjsHome(), 'cookies.txt'));
 }
 
-core.setCookieJarPath(path.join(TJS_HOME, 'cookies.txt'));
+/**
+ * lws fails every request with credentials when it has no jar path, and it has
+ * no option for a jar in memory. But when it can't open the jar, it keeps the
+ * cookies in memory, so this is a path where no file can be created. On Windows
+ * it is in a directory that doesn't exist.
+ */
+const MEMORY_COOKIE_JAR = '/dev/null/cookies.txt';
 
 /**
  * CA bundle override.
@@ -171,6 +173,7 @@ const isBundled = await (async () => {
     await exef.read(tpkMagicBuf, exeSize - TpkTrailer.MagicSize);
 
     if (decoder.decode(tpkMagicBuf) === TpkTrailer.Magic) {
+        setupCookieJar();
         await runTpk(exef, exeSize);
 
         return true;
@@ -194,6 +197,8 @@ const isBundled = await (async () => {
 
         const bytecode = tjs.engine.deserialize(buf);
 
+        core.setCookieJarPath(MEMORY_COOKIE_JAR);
+
         await tjs.engine.evalBytecode(bytecode);
 
         return true;
@@ -203,6 +208,8 @@ const isBundled = await (async () => {
 })();
 
 if (!isBundled) {
+    setupCookieJar();
+
     const options = getopts(tjs.args.slice(1), {
         alias: {
             eval: 'e',
