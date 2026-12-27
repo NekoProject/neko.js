@@ -2,7 +2,7 @@ import { aesEncrypt, aesDecrypt, aesGenerateKey, aesImportKey, aesExportKey, aes
 import { digest } from './digest.js';
 import { ecGenerateKey, ecdsaSign, ecdsaVerify, ecdhDeriveBits, ecImportKey, ecExportKey } from './ec.js';
 import { ed25519GenerateKey, ed25519Sign, ed25519Verify, ed25519ImportKey, ed25519ExportKey } from './ed.js';
-import { normalizeHashAlgorithm, hashBlockSizes } from './helpers.js';
+import { copyBufferSource, hashBlockSizes, isBufferSource, normalizeHashAlgorithm } from './helpers.js';
 import { hmacSign, hmacVerify, hmacGenerateKey, hmacImportKey, hmacExportKey } from './hmac.js';
 import { kdfImportKey, pbkdf2DeriveBits, hkdfDeriveBits } from './kdf.js';
 import {
@@ -11,36 +11,71 @@ import {
 } from './rsa.js';
 import { x25519GenerateKey, x25519DeriveBits, x25519ImportKey, x25519ExportKey } from './x25519.js';
 
-const canonicalNames = [
-    'AES-CBC', 'AES-CTR', 'AES-GCM', 'AES-KW',
-    'RSA-OAEP', 'RSASSA-PKCS1-v1_5', 'RSA-PSS',
-    'HMAC', 'ECDSA', 'ECDH',
-    'Ed25519', 'X25519',
-    'PBKDF2', 'HKDF',
-    'SHA-1', 'SHA-256', 'SHA-384', 'SHA-512',
-];
-const canonicalNameMap = Object.fromEntries(canonicalNames.map(n => [ n.toUpperCase(), n ]));
+// The parameters of each algorithm, over all operations.
+const algorithmParams = {
+    'AES-CBC': [ 'iv', 'length' ],
+    'AES-CTR': [ 'counter', 'length' ],
+    'AES-GCM': [ 'iv', 'additionalData', 'tagLength', 'length' ],
+    'AES-KW': [ 'length' ],
+    'RSA-OAEP': [ 'label', 'modulusLength', 'publicExponent', 'hash' ],
+    'RSASSA-PKCS1-v1_5': [ 'modulusLength', 'publicExponent', 'hash' ],
+    'RSA-PSS': [ 'saltLength', 'modulusLength', 'publicExponent', 'hash' ],
+    'HMAC': [ 'hash', 'length' ],
+    'ECDSA': [ 'hash', 'namedCurve' ],
+    'ECDH': [ 'public', 'namedCurve' ],
+    'Ed25519': [],
+    'X25519': [ 'public' ],
+    'PBKDF2': [ 'hash', 'salt', 'iterations' ],
+    'HKDF': [ 'hash', 'salt', 'info' ],
+    'SHA-1': [],
+    'SHA-256': [],
+    'SHA-384': [],
+    'SHA-512': [],
+};
+const canonicalNameMap = new Map(Object.keys(algorithmParams).map(n => [ n.toUpperCase(), n ]));
 
+// The methods finish after they have returned, and by then callers may have moved
+// on: bumped the iv for the next message, or put other bytes in the buffer. So
+// each works on copies made while it is being called, this one and those of
+// copyBufferSource(), and never holds on to an object of the caller's.
 function normalizeAlgorithm(algorithm) {
-    const raw = typeof algorithm === 'string' ? algorithm : algorithm?.name;
-    const canonical = raw ? (canonicalNameMap[raw.toUpperCase()] ?? raw) : raw;
+    const params = typeof algorithm === 'string' ? { name: algorithm } : algorithm;
+    const rawName = String(params?.name);
+    const name = canonicalNameMap.get(rawName.toUpperCase());
 
-    if (canonical && typeof algorithm === 'object' && algorithm !== null && algorithm.name !== canonical) {
-        algorithm.name = canonical;
+    if (!name) {
+        return { name: rawName };
     }
 
-    return canonical;
+    const normalized = { name };
+
+    for (const param of algorithmParams[name]) {
+        const value = params[param];
+
+        if (value === undefined) {
+            continue;
+        }
+
+        if (param === 'hash') {
+            normalized.hash = value?.name ?? value;
+        } else {
+            normalized[param] = isBufferSource(value) ? copyBufferSource(value) : value;
+        }
+    }
+
+    return normalized;
 }
 
 export class SubtleCrypto {
-    digest(algorithm, data) {
-        return digest(algorithm, data);
+    async digest(algorithm, data) {
+        return digest(normalizeAlgorithm(algorithm), copyBufferSource(data));
     }
 
-    encrypt(algorithm, key, data) {
-        const name = normalizeAlgorithm(algorithm);
+    async encrypt(algorithm, key, data) {
+        algorithm = normalizeAlgorithm(algorithm);
+        data = copyBufferSource(data);
 
-        switch (name) {
+        switch (algorithm.name) {
             case 'AES-CBC':
             case 'AES-CTR':
             case 'AES-GCM':
@@ -48,14 +83,15 @@ export class SubtleCrypto {
             case 'RSA-OAEP':
                 return rsaOaepEncrypt(algorithm, key, data);
             default:
-                return Promise.reject(new DOMException(`Unrecognized algorithm name: ${name}`, 'NotSupportedError'));
+                throw new DOMException(`Unrecognized algorithm name: ${algorithm.name}`, 'NotSupportedError');
         }
     }
 
-    decrypt(algorithm, key, data) {
-        const name = normalizeAlgorithm(algorithm);
+    async decrypt(algorithm, key, data) {
+        algorithm = normalizeAlgorithm(algorithm);
+        data = copyBufferSource(data);
 
-        switch (name) {
+        switch (algorithm.name) {
             case 'AES-CBC':
             case 'AES-CTR':
             case 'AES-GCM':
@@ -63,14 +99,15 @@ export class SubtleCrypto {
             case 'RSA-OAEP':
                 return rsaOaepDecrypt(algorithm, key, data);
             default:
-                return Promise.reject(new DOMException(`Unrecognized algorithm name: ${name}`, 'NotSupportedError'));
+                throw new DOMException(`Unrecognized algorithm name: ${algorithm.name}`, 'NotSupportedError');
         }
     }
 
-    sign(algorithm, key, data) {
-        const name = normalizeAlgorithm(algorithm);
+    async sign(algorithm, key, data) {
+        algorithm = normalizeAlgorithm(algorithm);
+        data = copyBufferSource(data);
 
-        switch (name) {
+        switch (algorithm.name) {
             case 'HMAC':
                 return hmacSign(algorithm, key, data);
             case 'ECDSA':
@@ -81,14 +118,16 @@ export class SubtleCrypto {
             case 'RSASSA-PKCS1-v1_5':
                 return rsaSign(algorithm, key, data);
             default:
-                return Promise.reject(new DOMException(`Unrecognized algorithm name: ${name}`, 'NotSupportedError'));
+                throw new DOMException(`Unrecognized algorithm name: ${algorithm.name}`, 'NotSupportedError');
         }
     }
 
-    verify(algorithm, key, signature, data) {
-        const name = normalizeAlgorithm(algorithm);
+    async verify(algorithm, key, signature, data) {
+        algorithm = normalizeAlgorithm(algorithm);
+        signature = copyBufferSource(signature);
+        data = copyBufferSource(data);
 
-        switch (name) {
+        switch (algorithm.name) {
             case 'HMAC':
                 return hmacVerify(algorithm, key, signature, data);
             case 'ECDSA':
@@ -99,14 +138,14 @@ export class SubtleCrypto {
             case 'RSASSA-PKCS1-v1_5':
                 return rsaVerify(algorithm, key, signature, data);
             default:
-                return Promise.reject(new DOMException(`Unrecognized algorithm name: ${name}`, 'NotSupportedError'));
+                throw new DOMException(`Unrecognized algorithm name: ${algorithm.name}`, 'NotSupportedError');
         }
     }
 
-    deriveBits(algorithm, baseKey, length) {
-        const name = normalizeAlgorithm(algorithm);
+    async deriveBits(algorithm, baseKey, length) {
+        algorithm = normalizeAlgorithm(algorithm);
 
-        switch (name) {
+        switch (algorithm.name) {
             case 'PBKDF2':
                 return pbkdf2DeriveBits(algorithm, baseKey, length);
             case 'HKDF':
@@ -116,261 +155,228 @@ export class SubtleCrypto {
             case 'X25519':
                 return x25519DeriveBits(algorithm, baseKey, length);
             default:
-                return Promise.reject(new DOMException(`Unrecognized algorithm name: ${name}`, 'NotSupportedError'));
+                throw new DOMException(`Unrecognized algorithm name: ${algorithm.name}`, 'NotSupportedError');
         }
     }
 
-    deriveKey(algorithm, baseKey, derivedKeyType, extractable, keyUsages) {
-        const dktName = normalizeAlgorithm(derivedKeyType);
+    async deriveKey(algorithm, baseKey, derivedKeyType, extractable, keyUsages) {
+        algorithm = normalizeAlgorithm(algorithm);
+        derivedKeyType = normalizeAlgorithm(derivedKeyType);
+        keyUsages = [ ...keyUsages ];
+
         let length;
 
-        try {
-            switch (dktName) {
-                case 'AES-CBC':
-                case 'AES-CTR':
-                case 'AES-GCM':
-                case 'AES-KW':
-                    length = derivedKeyType.length;
-                    break;
-
-                case 'HMAC': {
-                    const hashName = normalizeHashAlgorithm(derivedKeyType.hash);
-
-                    length = derivedKeyType.length || (hashBlockSizes[hashName] * 8);
-                    break;
-                }
-
-                default:
-                    return Promise.reject(
-                        new DOMException(`Unrecognized derived key type: ${dktName}`, 'NotSupportedError'));
-            }
-        } catch (e) {
-            return Promise.reject(e);
-        }
-
-        const algoName = normalizeAlgorithm(algorithm);
-        let bitsPromise;
-
-        switch (algoName) {
-            case 'PBKDF2':
-                bitsPromise = pbkdf2DeriveBits(algorithm, baseKey, length, 'deriveKey');
-                break;
-            case 'HKDF':
-                bitsPromise = hkdfDeriveBits(algorithm, baseKey, length, 'deriveKey');
-                break;
-            case 'ECDH':
-                bitsPromise = ecdhDeriveBits(algorithm, baseKey, length, 'deriveKey');
-                break;
-            case 'X25519':
-                bitsPromise = x25519DeriveBits(algorithm, baseKey, length, 'deriveKey');
-                break;
-            default:
-                return Promise.reject(
-                    new DOMException(`Unrecognized algorithm name: ${algoName}`, 'NotSupportedError'));
-        }
-
-        return bitsPromise
-            .then(bits => this.importKey('raw', bits, derivedKeyType, extractable, keyUsages));
-    }
-
-    generateKey(algorithm, extractable, keyUsages) {
-        const name = normalizeAlgorithm(algorithm);
-
-        try {
-            switch (name) {
-                case 'HMAC':
-                    return Promise.resolve(hmacGenerateKey(algorithm, extractable, keyUsages));
-                case 'AES-CBC':
-                case 'AES-CTR':
-                case 'AES-GCM':
-                case 'AES-KW':
-                    return Promise.resolve(aesGenerateKey(algorithm, extractable, keyUsages));
-                case 'ECDSA':
-                case 'ECDH':
-                    return ecGenerateKey(algorithm, extractable, keyUsages);
-                case 'Ed25519':
-                    return ed25519GenerateKey(algorithm, extractable, keyUsages);
-                case 'X25519':
-                    return x25519GenerateKey(algorithm, extractable, keyUsages);
-                case 'RSA-OAEP':
-                case 'RSA-PSS':
-                case 'RSASSA-PKCS1-v1_5':
-                    return rsaGenerateKey(algorithm, extractable, keyUsages);
-                default:
-                    return Promise.reject(
-                        new DOMException(`Unrecognized algorithm name: ${name}`, 'NotSupportedError'));
-            }
-        } catch (e) {
-            return Promise.reject(e);
-        }
-    }
-
-    importKey(format, keyData, algorithm, extractable, keyUsages) {
-        const name = normalizeAlgorithm(algorithm);
-
-        try {
-            switch (name) {
-                case 'HMAC':
-                    return Promise.resolve(
-                        hmacImportKey(format, keyData, algorithm, extractable, keyUsages));
-                case 'AES-CBC':
-                case 'AES-CTR':
-                case 'AES-GCM':
-                case 'AES-KW':
-                    return Promise.resolve(
-                        aesImportKey(format, keyData, algorithm, extractable, keyUsages));
-                case 'PBKDF2':
-                case 'HKDF':
-                    return Promise.resolve(
-                        kdfImportKey(format, keyData, algorithm, extractable, keyUsages));
-                case 'ECDSA':
-                case 'ECDH':
-                    return Promise.resolve(
-                        ecImportKey(format, keyData, algorithm, extractable, keyUsages));
-                case 'Ed25519':
-                    return Promise.resolve(
-                        ed25519ImportKey(format, keyData, algorithm, extractable, keyUsages));
-                case 'X25519':
-                    return Promise.resolve(
-                        x25519ImportKey(format, keyData, algorithm, extractable, keyUsages));
-                case 'RSA-OAEP':
-                case 'RSA-PSS':
-                case 'RSASSA-PKCS1-v1_5':
-                    return Promise.resolve(
-                        rsaImportKey(format, keyData, algorithm, extractable, keyUsages));
-                default:
-                    return Promise.reject(
-                        new DOMException(`Unrecognized algorithm name: ${name}`, 'NotSupportedError'));
-            }
-        } catch (e) {
-            return Promise.reject(e);
-        }
-    }
-
-    wrapKey(format, key, wrappingKey, wrapAlgorithm) {
-        if (!wrappingKey?.usages?.includes('wrapKey')) {
-            return Promise.reject(
-                new DOMException('Key does not support the "wrapKey" operation', 'InvalidAccessError'));
-        }
-
-        if (!key?.extractable) {
-            return Promise.reject(
-                new DOMException('Key is not extractable', 'InvalidAccessError'));
-        }
-
-        const wrapName = normalizeAlgorithm(wrapAlgorithm);
-
-        if (wrappingKey.algorithm.name !== wrapName) {
-            return Promise.reject(
-                new DOMException('Wrapping key algorithm mismatch', 'InvalidAccessError'));
-        }
-
-        return this.exportKey(format, key).then(exported => {
-            const data = format === 'jwk'
-                ? new TextEncoder().encode(JSON.stringify(exported))
-                : new Uint8Array(exported);
-
-            switch (wrapName) {
-                case 'AES-CBC':
-                case 'AES-CTR':
-                case 'AES-GCM':
-                    return aesEncrypt(wrapAlgorithm, wrappingKey, data, 'wrapKey');
-                case 'AES-KW':
-                    return aesKwWrap(wrappingKey, data);
-                case 'RSA-OAEP':
-                    return rsaOaepEncrypt(wrapAlgorithm, wrappingKey, data, 'wrapKey');
-                default:
-                    throw new DOMException(`Unrecognized algorithm name: ${wrapName}`, 'NotSupportedError');
-            }
-        });
-    }
-
-    unwrapKey(format, wrappedKey, unwrappingKey, unwrapAlgorithm, unwrappedKeyAlgorithm, extractable, keyUsages) {
-        if (!unwrappingKey?.usages?.includes('unwrapKey')) {
-            return Promise.reject(
-                new DOMException('Key does not support the "unwrapKey" operation', 'InvalidAccessError'));
-        }
-
-        const name = normalizeAlgorithm(unwrapAlgorithm);
-
-        if (unwrappingKey.algorithm.name !== name) {
-            return Promise.reject(
-                new DOMException('Unwrapping key algorithm mismatch', 'InvalidAccessError'));
-        }
-
-        let decryptPromise;
-
-        switch (name) {
+        switch (derivedKeyType.name) {
             case 'AES-CBC':
             case 'AES-CTR':
             case 'AES-GCM':
-                decryptPromise = aesDecrypt(unwrapAlgorithm, unwrappingKey, wrappedKey, 'unwrapKey');
-                break;
             case 'AES-KW':
-                decryptPromise = aesKwUnwrap(unwrappingKey, wrappedKey);
+                length = derivedKeyType.length;
                 break;
-            case 'RSA-OAEP':
-                decryptPromise = rsaOaepDecrypt(unwrapAlgorithm, unwrappingKey, wrappedKey, 'unwrapKey');
+
+            case 'HMAC': {
+                const hashName = normalizeHashAlgorithm(derivedKeyType.hash);
+
+                length = derivedKeyType.length || (hashBlockSizes[hashName] * 8);
                 break;
+            }
+
             default:
-                return Promise.reject(
-                    new DOMException(`Unrecognized algorithm name: ${name}`, 'NotSupportedError'));
+                throw new DOMException(`Unrecognized derived key type: ${derivedKeyType.name}`, 'NotSupportedError');
         }
 
-        return decryptPromise.then(decrypted => {
-            let keyData;
+        let bits;
 
-            if (format === 'jwk') {
-                // Trim trailing zero bytes (AES-KW pads to 8-byte boundary)
-                let bytes = new Uint8Array(decrypted);
-                let end = bytes.length;
+        switch (algorithm.name) {
+            case 'PBKDF2':
+                bits = await pbkdf2DeriveBits(algorithm, baseKey, length, 'deriveKey');
+                break;
+            case 'HKDF':
+                bits = await hkdfDeriveBits(algorithm, baseKey, length, 'deriveKey');
+                break;
+            case 'ECDH':
+                bits = await ecdhDeriveBits(algorithm, baseKey, length, 'deriveKey');
+                break;
+            case 'X25519':
+                bits = await x25519DeriveBits(algorithm, baseKey, length, 'deriveKey');
+                break;
+            default:
+                throw new DOMException(`Unrecognized algorithm name: ${algorithm.name}`, 'NotSupportedError');
+        }
 
-                while (end > 0 && bytes[end - 1] === 0) {
-                    end--;
-                }
-
-                keyData = JSON.parse(new TextDecoder().decode(bytes.subarray(0, end)));
-            } else {
-                keyData = decrypted;
-            }
-
-            return this.importKey(format, keyData, unwrappedKeyAlgorithm, extractable, keyUsages);
-        });
+        return this.importKey('raw', bits, derivedKeyType, extractable, keyUsages);
     }
 
-    exportKey(format, key) {
+    async generateKey(algorithm, extractable, keyUsages) {
+        algorithm = normalizeAlgorithm(algorithm);
+        keyUsages = [ ...keyUsages ];
+
+        switch (algorithm.name) {
+            case 'HMAC':
+                return hmacGenerateKey(algorithm, extractable, keyUsages);
+            case 'AES-CBC':
+            case 'AES-CTR':
+            case 'AES-GCM':
+            case 'AES-KW':
+                return aesGenerateKey(algorithm, extractable, keyUsages);
+            case 'ECDSA':
+            case 'ECDH':
+                return ecGenerateKey(algorithm, extractable, keyUsages);
+            case 'Ed25519':
+                return ed25519GenerateKey(algorithm, extractable, keyUsages);
+            case 'X25519':
+                return x25519GenerateKey(algorithm, extractable, keyUsages);
+            case 'RSA-OAEP':
+            case 'RSA-PSS':
+            case 'RSASSA-PKCS1-v1_5':
+                return rsaGenerateKey(algorithm, extractable, keyUsages);
+            default:
+                throw new DOMException(`Unrecognized algorithm name: ${algorithm.name}`, 'NotSupportedError');
+        }
+    }
+
+    async importKey(format, keyData, algorithm, extractable, keyUsages) {
+        algorithm = normalizeAlgorithm(algorithm);
+
+        switch (algorithm.name) {
+            case 'HMAC':
+                return hmacImportKey(format, keyData, algorithm, extractable, keyUsages);
+            case 'AES-CBC':
+            case 'AES-CTR':
+            case 'AES-GCM':
+            case 'AES-KW':
+                return aesImportKey(format, keyData, algorithm, extractable, keyUsages);
+            case 'PBKDF2':
+            case 'HKDF':
+                return kdfImportKey(format, keyData, algorithm, extractable, keyUsages);
+            case 'ECDSA':
+            case 'ECDH':
+                return ecImportKey(format, keyData, algorithm, extractable, keyUsages);
+            case 'Ed25519':
+                return ed25519ImportKey(format, keyData, algorithm, extractable, keyUsages);
+            case 'X25519':
+                return x25519ImportKey(format, keyData, algorithm, extractable, keyUsages);
+            case 'RSA-OAEP':
+            case 'RSA-PSS':
+            case 'RSASSA-PKCS1-v1_5':
+                return rsaImportKey(format, keyData, algorithm, extractable, keyUsages);
+            default:
+                throw new DOMException(`Unrecognized algorithm name: ${algorithm.name}`, 'NotSupportedError');
+        }
+    }
+
+    async wrapKey(format, key, wrappingKey, wrapAlgorithm) {
+        wrapAlgorithm = normalizeAlgorithm(wrapAlgorithm);
+
+        if (!wrappingKey?.usages?.includes('wrapKey')) {
+            throw new DOMException('Key does not support the "wrapKey" operation', 'InvalidAccessError');
+        }
+
+        if (!key?.extractable) {
+            throw new DOMException('Key is not extractable', 'InvalidAccessError');
+        }
+
+        if (wrappingKey.algorithm.name !== wrapAlgorithm.name) {
+            throw new DOMException('Wrapping key algorithm mismatch', 'InvalidAccessError');
+        }
+
+        const exported = await this.exportKey(format, key);
+        const data = format === 'jwk'
+            ? new TextEncoder().encode(JSON.stringify(exported))
+            : new Uint8Array(exported);
+
+        switch (wrapAlgorithm.name) {
+            case 'AES-CBC':
+            case 'AES-CTR':
+            case 'AES-GCM':
+                return aesEncrypt(wrapAlgorithm, wrappingKey, data, 'wrapKey');
+            case 'AES-KW':
+                return aesKwWrap(wrappingKey, data);
+            case 'RSA-OAEP':
+                return rsaOaepEncrypt(wrapAlgorithm, wrappingKey, data, 'wrapKey');
+            default:
+                throw new DOMException(`Unrecognized algorithm name: ${wrapAlgorithm.name}`, 'NotSupportedError');
+        }
+    }
+
+    async unwrapKey(format, wrappedKey, unwrappingKey, unwrapAlgorithm, unwrappedKeyAlgorithm, extractable, keyUsages) {
+        wrappedKey = copyBufferSource(wrappedKey);
+        unwrapAlgorithm = normalizeAlgorithm(unwrapAlgorithm);
+        unwrappedKeyAlgorithm = normalizeAlgorithm(unwrappedKeyAlgorithm);
+        keyUsages = [ ...keyUsages ];
+
+        if (!unwrappingKey?.usages?.includes('unwrapKey')) {
+            throw new DOMException('Key does not support the "unwrapKey" operation', 'InvalidAccessError');
+        }
+
+        if (unwrappingKey.algorithm.name !== unwrapAlgorithm.name) {
+            throw new DOMException('Unwrapping key algorithm mismatch', 'InvalidAccessError');
+        }
+
+        let decrypted;
+
+        switch (unwrapAlgorithm.name) {
+            case 'AES-CBC':
+            case 'AES-CTR':
+            case 'AES-GCM':
+                decrypted = await aesDecrypt(unwrapAlgorithm, unwrappingKey, wrappedKey, 'unwrapKey');
+                break;
+            case 'AES-KW':
+                decrypted = await aesKwUnwrap(unwrappingKey, wrappedKey);
+                break;
+            case 'RSA-OAEP':
+                decrypted = await rsaOaepDecrypt(unwrapAlgorithm, unwrappingKey, wrappedKey, 'unwrapKey');
+                break;
+            default:
+                throw new DOMException(`Unrecognized algorithm name: ${unwrapAlgorithm.name}`, 'NotSupportedError');
+        }
+
+        let keyData;
+
+        if (format === 'jwk') {
+            // Trim trailing zero bytes (AES-KW pads to 8-byte boundary)
+            const bytes = new Uint8Array(decrypted);
+            let end = bytes.length;
+
+            while (end > 0 && bytes[end - 1] === 0) {
+                end--;
+            }
+
+            keyData = JSON.parse(new TextDecoder().decode(bytes.subarray(0, end)));
+        } else {
+            keyData = decrypted;
+        }
+
+        return this.importKey(format, keyData, unwrappedKeyAlgorithm, extractable, keyUsages);
+    }
+
+    async exportKey(format, key) {
         const algoName = key?.algorithm?.name;
 
-        try {
-            switch (algoName) {
-                case 'HMAC':
-                    return Promise.resolve(hmacExportKey(format, key));
-                case 'AES-CBC':
-                case 'AES-CTR':
-                case 'AES-GCM':
-                case 'AES-KW':
-                    return Promise.resolve(aesExportKey(format, key));
-                case 'PBKDF2':
-                case 'HKDF':
-                    return Promise.reject(
-                        new DOMException('KDF keys are not exportable', 'InvalidAccessError'));
-                case 'ECDSA':
-                case 'ECDH':
-                    return Promise.resolve(ecExportKey(format, key));
-                case 'Ed25519':
-                    return Promise.resolve(ed25519ExportKey(format, key));
-                case 'X25519':
-                    return Promise.resolve(x25519ExportKey(format, key));
-                case 'RSA-OAEP':
-                case 'RSA-PSS':
-                case 'RSASSA-PKCS1-v1_5':
-                    return Promise.resolve(rsaExportKey(format, key));
-                default:
-                    return Promise.reject(
-                        new DOMException(`Unrecognized algorithm name: ${algoName}`, 'NotSupportedError'));
-            }
-        } catch (e) {
-            return Promise.reject(e);
+        switch (algoName) {
+            case 'HMAC':
+                return hmacExportKey(format, key);
+            case 'AES-CBC':
+            case 'AES-CTR':
+            case 'AES-GCM':
+            case 'AES-KW':
+                return aesExportKey(format, key);
+            case 'PBKDF2':
+            case 'HKDF':
+                throw new DOMException('KDF keys are not exportable', 'InvalidAccessError');
+            case 'ECDSA':
+            case 'ECDH':
+                return ecExportKey(format, key);
+            case 'Ed25519':
+                return ed25519ExportKey(format, key);
+            case 'X25519':
+                return x25519ExportKey(format, key);
+            case 'RSA-OAEP':
+            case 'RSA-PSS':
+            case 'RSASSA-PKCS1-v1_5':
+                return rsaExportKey(format, key);
+            default:
+                throw new DOMException(`Unrecognized algorithm name: ${algoName}`, 'NotSupportedError');
         }
     }
 }

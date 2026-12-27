@@ -59,6 +59,14 @@ export function toUint8Array(data) {
     throw new TypeError('data must be a BufferSource');
 }
 
+export function isBufferSource(value) {
+    return ArrayBuffer.isView(value) || value instanceof ArrayBuffer;
+}
+
+export function copyBufferSource(data) {
+    return toUint8Array(data).slice();
+}
+
 export const curveAlgorithms = {
     'P-256': nativeEcGenerateKey.CURVE_P256,
     'P-384': nativeEcGenerateKey.CURVE_P384,
