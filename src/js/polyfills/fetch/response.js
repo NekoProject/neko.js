@@ -65,12 +65,20 @@ export class Response {
         });
     }
 
-    static redirect(url, status) {
-        if (redirectStatuses.indexOf(status) === -1) {
-            throw new RangeError('Invalid status code');
+    static redirect(url, status = 302) {
+        const location = URL.parse(url);
+
+        if (!location) {
+            throw new TypeError(`Failed to parse URL from ${url}`);
         }
 
-        return new Response(null, { status: status, headers: { location: url } });
+        const response = new Response(null, { status, headers: { location: location.href } });
+
+        if (!redirectStatuses.includes(response.status)) {
+            throw new RangeError(`The status provided (${status}) is not one of a redirect`);
+        }
+
+        return response;
     }
 
     get redirected() {
