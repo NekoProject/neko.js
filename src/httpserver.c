@@ -433,11 +433,12 @@ static JSValue tjs_http_collect_headers(JSContext *ctx, struct lws *wsi) {
         if (tn_len == 0 || tn[tn_len - 1] != ':') {
             continue;
         }
-        int total_len = lws_hdr_total_length(wsi, n);
-        if (total_len <= 0) {
+        /* The length can't tell an empty header from none. */
+        char first[1];
+        if (lws_hdr_copy_fragment(wsi, first, sizeof(first), n, 0) == -1) {
             continue;
         }
-        size_t buf_size = (size_t) total_len + 1;
+        size_t buf_size = (size_t) lws_hdr_total_length(wsi, n) + 1;
         char *val = js_malloc(ctx, buf_size);
         if (!val) {
             continue;
