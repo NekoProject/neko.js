@@ -26,6 +26,7 @@
 #include "list.h"
 #include "private.h"
 #include "utils.h"
+#include "ws-utils.h"
 
 #include <string.h>
 
@@ -100,16 +101,6 @@ typedef struct TJSHttpRequest {
     size_t response_offset; /* current send offset (relative to start of headers, i.e. LWS_PRE) */
     size_t header_len;      /* length of headers portion */
 } TJSHttpRequest;
-
-/*
- * Pending write for WS server connections.
- */
-typedef struct {
-    struct list_head link;
-    uint8_t *data;
-    size_t len;
-    bool is_text;
-} TJSWsServerPendingWrite;
 
 /*
  * Per-WS-connection state (allocated when server.upgrade() is called).
@@ -240,14 +231,7 @@ static void tjs_wsconn_finalizer(JSRuntime *rt, JSValue val) {
         JS_FreeValueRT(rt, ws->header_names);
         JS_FreeValueRT(rt, ws->header_values);
 
-        struct list_head *el, *el1;
-        list_for_each_safe(el, el1, &ws->pending_writes) {
-            TJSWsServerPendingWrite *pw = list_entry(el, TJSWsServerPendingWrite, link);
-            list_del(&pw->link);
-            js_free_rt(rt, pw->data);
-            js_free_rt(rt, pw);
-        }
-
+        tjs__ws_queue_free(rt, &ws->pending_writes);
         tbuf_free(&ws->recv_buf);
         js_free_rt(rt, ws);
     }
@@ -802,25 +786,9 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                 break;
             }
 
-            TJSWsServerPendingWrite *pw = list_entry(ws->pending_writes.next, TJSWsServerPendingWrite, link);
-
-            uint8_t *buf = js_malloc(ws->ctx, LWS_PRE + pw->len);
-            if (!buf) {
-                break;
-            }
-            memcpy(buf + LWS_PRE, pw->data, pw->len);
-
-            enum lws_write_protocol wp = pw->is_text ? LWS_WRITE_TEXT : LWS_WRITE_BINARY;
-            int n = lws_write(wsi, buf + LWS_PRE, pw->len, wp);
-            js_free(ws->ctx, buf);
-
-            if (n < 0) {
+            if (tjs__ws_queue_send(ws->ctx, &ws->pending_writes, wsi)) {
                 return -1;
             }
-
-            list_del(&pw->link);
-            js_free(ws->ctx, pw->data);
-            js_free(ws->ctx, pw);
 
             if (!list_empty(&ws->pending_writes)) {
                 lws_callback_on_writable(wsi);
@@ -2295,24 +2263,15 @@ static JSValue tjs_httpserver_port_get(JSContext *ctx, JSValue this_val) {
 /*
  * WsConnection methods.
  */
-static void wsconn_queue_write(TJSWsConnection *ws, const uint8_t *data, size_t len, bool is_text) {
-    TJSWsServerPendingWrite *pw = js_malloc(ws->ctx, sizeof(*pw));
-    if (!pw) {
-        return;
+static JSValue wsconn_queue_write(TJSWsConnection *ws, const uint8_t *data, size_t len, bool is_text) {
+    if (tjs__ws_queue_add(ws->ctx, &ws->pending_writes, data, len, is_text)) {
+        return JS_EXCEPTION;
     }
-    pw->data = js_malloc(ws->ctx, len);
-    if (!pw->data) {
-        js_free(ws->ctx, pw);
-        return;
-    }
-    memcpy(pw->data, data, len);
-    pw->len = len;
-    pw->is_text = is_text;
-    list_add_tail(&pw->link, &ws->pending_writes);
 
     if (ws->wsi) {
         lws_callback_on_writable(ws->wsi);
     }
+    return JS_UNDEFINED;
 }
 
 static JSValue tjs_wsconn_send_text(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -2327,10 +2286,10 @@ static JSValue tjs_wsconn_send_text(JSContext *ctx, JSValue this_val, int argc, 
         return JS_EXCEPTION;
     }
 
-    wsconn_queue_write(ws, (const uint8_t *) text, len, true);
+    JSValue ret = wsconn_queue_write(ws, (const uint8_t *) text, len, true);
 
     JS_FreeCString(ctx, text);
-    return JS_UNDEFINED;
+    return ret;
 }
 
 static JSValue tjs_wsconn_send_binary(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -2359,8 +2318,7 @@ static JSValue tjs_wsconn_send_binary(JSContext *ctx, JSValue this_val, int argc
         }
     }
 
-    wsconn_queue_write(ws, buf + off, size, false);
-    return JS_UNDEFINED;
+    return wsconn_queue_write(ws, buf + off, size, false);
 }
 
 static JSValue tjs_wsconn_close(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -2434,13 +2392,7 @@ static JSValue tjs_wsconn_bufferedamount_get(JSContext *ctx, JSValue this_val) {
     if (!ws) {
         return JS_EXCEPTION;
     }
-    uint64_t amount = 0;
-    struct list_head *el;
-    list_for_each(el, &ws->pending_writes) {
-        TJSWsServerPendingWrite *pw = list_entry(el, TJSWsServerPendingWrite, link);
-        amount += pw->len;
-    }
-    return JS_NewInt64(ctx, amount);
+    return JS_NewInt64(ctx, (int64_t) tjs__ws_queue_bytes(&ws->pending_writes));
 }
 
 static const JSCFunctionListEntry tjs_wsconn_proto_funcs[] = {

@@ -1,0 +1,89 @@
+/*
+ * txiki.js
+ *
+ * Copyright (c) 2026-present Saúl Ibarra Corretgé <s@saghul.net>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+
+#include "ws-utils.h"
+
+#include <string.h>
+
+typedef struct {
+    struct list_head link;
+    size_t len;
+    bool is_text;
+    uint8_t data[]; /* LWS_PRE bytes for lws to put the frame header in, then the payload */
+} TJSWsMessage;
+
+/* QuickJS encodes a lone surrogate as if it were a character, in 3 bytes. That is
+ * not UTF-8, and a peer has to fail the connection over it. As in a USVString, put
+ * U+FFFD there, which takes 3 bytes as well. */
+static void replace_lone_surrogates(uint8_t *text, size_t len) {
+    for (size_t i = 0; i + 2 < len; i++) {
+        if (text[i] == 0xed && text[i + 1] >= 0xa0) {
+            memcpy(text + i, "\xef\xbf\xbd", 3);
+            i += 2;
+        }
+    }
+}
+
+int tjs__ws_queue_add(JSContext *ctx, struct list_head *queue, const uint8_t *data, size_t len, bool is_text) {
+    TJSWsMessage *msg = js_malloc(ctx, sizeof(*msg) + LWS_PRE + len);
+    if (!msg) {
+        return -1;
+    }
+
+    memcpy(msg->data + LWS_PRE, data, len);
+    msg->len = len;
+    msg->is_text = is_text;
+    if (is_text) {
+        replace_lone_surrogates(msg->data + LWS_PRE, len);
+    }
+    list_add_tail(&msg->link, queue);
+    return 0;
+}
+
+int tjs__ws_queue_send(JSContext *ctx, struct list_head *queue, struct lws *wsi) {
+    TJSWsMessage *msg = list_entry(queue->next, TJSWsMessage, link);
+    int n = lws_write(wsi, msg->data + LWS_PRE, msg->len, msg->is_text ? LWS_WRITE_TEXT : LWS_WRITE_BINARY);
+
+    list_del(&msg->link);
+    js_free(ctx, msg);
+    return n < 0 ? -1 : 0;
+}
+
+uint64_t tjs__ws_queue_bytes(struct list_head *queue) {
+    uint64_t bytes = 0;
+    struct list_head *el;
+    list_for_each(el, queue) {
+        bytes += list_entry(el, TJSWsMessage, link)->len;
+    }
+    return bytes;
+}
+
+void tjs__ws_queue_free(JSRuntime *rt, struct list_head *queue) {
+    struct list_head *el, *el1;
+    list_for_each_safe(el, el1, queue) {
+        TJSWsMessage *msg = list_entry(el, TJSWsMessage, link);
+        list_del(&msg->link);
+        js_free_rt(rt, msg);
+    }
+}

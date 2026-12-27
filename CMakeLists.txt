@@ -145,6 +145,7 @@ add_library(tjs STATIC
     src/vm.c
     src/worker.c
     src/ws.c
+    src/ws-utils.c
     src/httpclient.c
     src/httpserver.c
     src/mod_channel.c

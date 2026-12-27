@@ -24,19 +24,13 @@
 
 #include "list.h"
 #include "private.h"
+#include "ws-utils.h"
 
 #include <string.h>
 
 enum { WS_CALLBACK_CLOSE = 0, WS_CALLBACK_ERROR, WS_CALLBACK_MESSAGE, WS_CALLBACK_OPEN, WS_CALLBACK_MAX };
 
 #define TJS_LWS_PROTOCOL_NAME "tjs-ws"
-
-typedef struct {
-    struct list_head link;
-    uint8_t *data;
-    size_t len;
-    bool is_text;
-} TJSWsPendingWrite;
 
 typedef struct {
     TJSHandlePin pin;
@@ -67,13 +61,7 @@ static void tjs_ws_finalizer(JSRuntime *rt, JSValue val) {
         for (int i = 0; i < WS_CALLBACK_MAX; i++) {
             JS_FreeValueRT(rt, w->callbacks[i]);
         }
-        struct list_head *el, *el1;
-        list_for_each_safe(el, el1, &w->pending_writes) {
-            TJSWsPendingWrite *pw = list_entry(el, TJSWsPendingWrite, link);
-            list_del(&pw->link);
-            js_free_rt(rt, pw->data);
-            js_free_rt(rt, pw);
-        }
+        tjs__ws_queue_free(rt, &w->pending_writes);
         tbuf_free(&w->recv_buf);
         JS_FreeValueRT(rt, w->header_names);
         JS_FreeValueRT(rt, w->header_values);
@@ -237,28 +225,9 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
                 break;
             }
 
-            TJSWsPendingWrite *pw = list_entry(w->pending_writes.next, TJSWsPendingWrite, link);
-
-            /* Allocate buffer with LWS_PRE padding. */
-            uint8_t *buf = js_malloc(w->ctx, LWS_PRE + pw->len);
-            if (!buf) {
-                break;
-            }
-            memcpy(buf + LWS_PRE, pw->data, pw->len);
-
-            enum lws_write_protocol wp = pw->is_text ? LWS_WRITE_TEXT : LWS_WRITE_BINARY;
-            int n = lws_write(wsi, buf + LWS_PRE, pw->len, wp);
-            js_free(w->ctx, buf);
-
-            if (n < 0) {
-                /* Connection failed. */
+            if (tjs__ws_queue_send(w->ctx, &w->pending_writes, wsi)) {
                 return -1;
             }
-
-            /* Remove the sent item from the queue. */
-            list_del(&pw->link);
-            js_free(w->ctx, pw->data);
-            js_free(w->ctx, pw);
 
             /* If there are more pending writes, request another writable callback. */
             if (!list_empty(&w->pending_writes)) {
@@ -522,17 +491,15 @@ static JSValue tjs_ws_callback_set(JSContext *ctx, JSValue this_val, JSValue val
     return JS_UNDEFINED;
 }
 
-static void ws_queue_write(TJSWs *w, const uint8_t *data, size_t len, bool is_text) {
-    TJSWsPendingWrite *pw = js_malloc(w->ctx, sizeof(*pw));
-    pw->data = js_malloc(w->ctx, len);
-    memcpy(pw->data, data, len);
-    pw->len = len;
-    pw->is_text = is_text;
-    list_add_tail(&pw->link, &w->pending_writes);
+static JSValue ws_queue_write(TJSWs *w, const uint8_t *data, size_t len, bool is_text) {
+    if (tjs__ws_queue_add(w->ctx, &w->pending_writes, data, len, is_text)) {
+        return JS_EXCEPTION;
+    }
 
     if (w->wsi) {
         lws_callback_on_writable(w->wsi);
     }
+    return JS_UNDEFINED;
 }
 
 static JSValue tjs_ws_close(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -604,9 +571,7 @@ static JSValue tjs_ws_sendBinary(JSContext *ctx, JSValue this_val, int argc, JSV
         }
     }
 
-    ws_queue_write(w, buf + off, blen, false);
-
-    return JS_UNDEFINED;
+    return ws_queue_write(w, buf + off, blen, false);
 }
 
 static JSValue tjs_ws_sendText(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -621,11 +586,11 @@ static JSValue tjs_ws_sendText(JSContext *ctx, JSValue this_val, int argc, JSVal
         return JS_EXCEPTION;
     }
 
-    ws_queue_write(w, (const uint8_t *) text, len, true);
+    JSValue ret = ws_queue_write(w, (const uint8_t *) text, len, true);
 
     JS_FreeCString(ctx, text);
 
-    return JS_UNDEFINED;
+    return ret;
 }
 
 static JSValue tjs_ws_bufferedamount_get(JSContext *ctx, JSValue this_val) {
@@ -633,13 +598,7 @@ static JSValue tjs_ws_bufferedamount_get(JSContext *ctx, JSValue this_val) {
     if (!w) {
         return JS_EXCEPTION;
     }
-    uint64_t amount = 0;
-    struct list_head *el;
-    list_for_each(el, &w->pending_writes) {
-        TJSWsPendingWrite *pw = list_entry(el, TJSWsPendingWrite, link);
-        amount += pw->len;
-    }
-    return JS_NewInt64(ctx, amount);
+    return JS_NewInt64(ctx, (int64_t) tjs__ws_queue_bytes(&w->pending_writes));
 }
 
 static JSValue tjs_ws_extensions_get(JSContext *ctx, JSValue this_val) {

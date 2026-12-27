@@ -210,6 +210,16 @@ class WebSocket extends EventTarget {
     }
 
     send(data) {
+        if (arguments.length === 0) {
+            throw new TypeError('WebSocket.send: 1 argument required');
+        }
+
+        const isBinary = data instanceof ArrayBuffer || ArrayBuffer.isView(data);
+
+        if (!isBinary && !(data instanceof Blob)) {
+            data = `${data}`;
+        }
+
         if (this.#readyState === WebSocket.CONNECTING) {
             throw new DOMException('WebSocket is not open', 'InvalidStateError');
         }
@@ -226,7 +236,7 @@ class WebSocket extends EventTarget {
             });
         } else if (data instanceof ArrayBuffer) {
             this.#ws.sendBinary(data);
-        } else if (ArrayBuffer.isView(data)) {
+        } else {
             this.#ws.sendBinary(data.buffer, data.byteOffset, data.byteLength);
         }
     }
