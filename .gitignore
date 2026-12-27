@@ -5,6 +5,9 @@
 
 build/
 build-*/
+.direnv/
+/result
+/result-*
 src/bundles/js/
 src/js/core.js
 src/js/std.js

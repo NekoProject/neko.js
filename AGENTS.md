@@ -85,6 +85,20 @@ Set `TJS_GC_STRESS=1` when running the test suite against a GC-stress build: a f
 
 GC stress is orthogonal to the allocator and the sanitizers; it just changes the GC trigger threshold. It makes execution drastically slower (a full GC per allocation), so the CI job runs it on Linux only.
 
+### Nix
+
+```bash
+nix develop ./.nix            # Devshell with everything the commands above need (direnv loads it too)
+nix build                     # Package from the root flake. Output: result/bin/tjs
+scripts/sync-nix-deps.sh      # Run after bumping a deps/ submodule, then commit flake.nix and flake.lock
+```
+
+The devshell (`.nix/`) and the package (repo root) are separate flakes with separate locks, on
+purpose: update each with its own `nix flake update nixpkgs --flake <dir>`.
+
+The package compiles the committed `src/bundles/c/`, so run `make js` before `nix build` after
+editing `src/js/`. Flakes only see files git tracks; `git add` new ones first.
+
 ## Running Tests
 
 ```bash

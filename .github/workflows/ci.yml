@@ -48,6 +48,8 @@ jobs:
       - name: Install dependencies
         run: |
           pnpm install --frozen-lockfile
+      - name: Check that flake.nix pins the submodule revisions
+        run: scripts/sync-nix-deps.sh --check
       - name: Build it
         run: |
           make js
