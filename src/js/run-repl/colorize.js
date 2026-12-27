@@ -1,15 +1,26 @@
-function isAlpha(ch) {
-    return typeof ch === 'string' &&
-        ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'));
-}
-
 function isDigit(ch) {
     return typeof ch === 'string' && (ch >= '0' && ch <= '9');
 }
 
-export function isWord(ch) {
-    return typeof ch === 'string' &&
-        (isAlpha(ch) || isDigit(ch) || ch === '_' || ch === '$');
+// Not literals, because the bytecode in the executable would contain every range of \p{} then.
+const wordCharacter = '[\\p{ID_Continue}$\\u200c\\u200d]';
+const wordAtPosition = new RegExp(`${wordCharacter}+`, 'uy');
+const wordAtEnd = new RegExp(`${wordCharacter}*$`, 'u');
+
+/**
+ * Returns the end of the identifier, keyword or number that starts at pos, or pos if none does.
+ */
+function skipWord(str, pos) {
+    wordAtPosition.lastIndex = pos;
+
+    return wordAtPosition.test(str) ? wordAtPosition.lastIndex : pos;
+}
+
+/**
+ * Returns the word that ends at end, which is empty if none does.
+ */
+export function getWordBefore(str, end) {
+    return wordAtEnd.exec(str.slice(0, end))[0];
 }
 
 function isBalanced(a, b) {
@@ -130,19 +141,12 @@ export function colorizeJs(str) {
             if (ch === '[') {
                 pushState('[');
 
-                if (str[i] === '[' || str[i] === ']') {
-                    i++;
-                }
-
                 continue;
             }
 
             if (ch === '/') {
                 popState();
-
-                while (i < n && isWord(str[i])) {
-                    i++;
-                }
+                i = skipWord(str, i);
 
                 break;
             }
@@ -152,8 +156,10 @@ export function colorizeJs(str) {
     function parseNumber() {
         style = 'number';
 
-        while (i < n && (isWord(str[i]) || (str[i] === '.' && (i === n - 1 || str[i + 1] !== '.')))) {
-            i++;
+        i = skipWord(str, i);
+
+        while (str[i] === '.' && str[i + 1] !== '.') {
+            i = skipWord(str, i + 1);
         }
     }
 
@@ -172,10 +178,7 @@ export function colorizeJs(str) {
 
     function parseIdentifier() {
         canRegex = 1;
-
-        while (i < n && isWord(str[i])) {
-            i++;
-        }
+        i = skipWord(str, start);
 
         const s = str.substring(start, i);
         const w = '|' + s + '|';
@@ -306,7 +309,7 @@ export function colorizeJs(str) {
                     break;
                 }
 
-                if (isWord(ch)) {
+                if (skipWord(str, start) > start) {
                     parseIdentifier();
 
                     break;

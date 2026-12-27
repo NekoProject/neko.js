@@ -34,8 +34,9 @@ import path from 'tjs:path';
 import { c, createInterface } from 'tjs:readline';
 import { inspect } from 'tjs:utils';
 
-import { colorizeJs, isWord } from './colorize.js';
+import { colorizeJs, getWordBefore } from './colorize.js';
 import { HISTORY_SIZE, clearHistory, loadHistory, recordHistory, saveHistory } from './history.js';
+import { isIncomplete } from './incomplete.js';
 
 
 const { evalScript, loadScript } = core;
@@ -165,27 +166,13 @@ function isBlank(ch) {
 }
 
 function isNamedProperty(line, end) {
-    let pos = end;
-
-    while (pos > 0 && isWord(line[pos - 1])) {
-        pos--;
-    }
+    let pos = end - getWordBefore(line, end).length;
 
     while (pos > 0 && isBlank(line[pos - 1])) {
         pos--;
     }
 
     return pos > 0 && line[pos - 1] === '.';
-}
-
-function getContextWord(line, end) {
-    let pos = end;
-
-    while (pos > 0 && isWord(line[pos - 1])) {
-        pos--;
-    }
-
-    return line.slice(pos, end);
 }
 
 function getContextObject(line, pos) {
@@ -216,9 +203,11 @@ function getContextObject(line, pos) {
                 return [];
             case '/':
                 return / /;
-            default:
-                if (isWord(ch)) {
-                    const base = getContextWord(line, pos);
+
+            default: {
+                const base = getWordBefore(line, pos);
+
+                if (base) {
                     const basePos = pos - base.length;
 
                     if (base === 'true' || base === 'false') {
@@ -251,8 +240,7 @@ function getContextObject(line, pos) {
                         return RegExp();
                     }
                 }
-
-                break;
+            }
         }
 
         return {};
@@ -284,7 +272,7 @@ function symcmp(a, b) {
 }
 
 function getCompletions(line, pos) {
-    const s = getContextWord(line, pos);
+    const s = getWordBefore(line, pos);
     const ctxObj = getContextObject(line, pos - s.length);
     const r = [];
 
@@ -518,29 +506,21 @@ async function evalAndPrint(expr) {
 }
 
 async function handleCmd(expr) {
-    if (!expr) {
+    if (mexpr) {
+        expr = mexpr + '\n' + expr;
+    } else if (!expr || handleDirective(expr)) {
         return;
     }
 
-    if (mexpr) {
-        expr = mexpr + '\n' + expr;
-    } else {
-        if (handleDirective(expr)) {
-            return;
-        }
-    }
-
-    const colorstate = colorizeJs(expr);
-
-    pstate = colorstate[0];
-
-    if (pstate) {
+    if (isIncomplete(expr)) {
         mexpr = expr;
+        pstate = colorizeJs(expr)[0];
 
         return;
     }
 
     mexpr = '';
+    pstate = '';
 
     await evalAndPrint(expr);
 

@@ -72,6 +72,24 @@ static JSValue tjs_evalScript(JSContext *ctx, JSValue this_val, int argc, JSValu
     return ret;
 }
 
+/* Throws the SyntaxError that tjs_evalScript would throw, without running the script. */
+static JSValue tjs_checkScript(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    const char *str;
+    size_t len;
+    JSValue ret;
+    str = JS_ToCStringLen(ctx, &len, argv[0]);
+    if (!str) {
+        return JS_EXCEPTION;
+    }
+    ret = JS_Eval(ctx, str, len, "<evalScript>", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY);
+    JS_FreeCString(ctx, str);
+    if (JS_IsException(ret)) {
+        return JS_EXCEPTION;
+    }
+    JS_FreeValue(ctx, ret);
+    return JS_UNDEFINED;
+}
+
 static JSValue tjs_print(JSContext *ctx, JSValue this_val, int argc, JSValue *argv, int magic) {
     const char *str;
     size_t len;
@@ -187,6 +205,7 @@ static JSValue tjs_randomUUID(JSContext *ctx, JSValue this_val, int argc, JSValu
 static const JSCFunctionListEntry tjs_sys_funcs[] = {
     TJS_CFUNC_DEF("evalFile", 1, tjs_evalFile),
     TJS_CFUNC_DEF("evalScript", 1, tjs_evalScript),
+    TJS_CFUNC_DEF("checkScript", 1, tjs_checkScript),
     TJS_CFUNC_DEF("loadScript", 1, tjs_loadScript),
     TJS_CFUNC_DEF("randomUUID", 0, tjs_randomUUID),
     TJS_CFUNC_DEF("runRepl", 0, tjs_runRepl),
