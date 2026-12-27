@@ -1301,11 +1301,14 @@ declare global {
             close(): Promise<void>;
             /**
             * Upgrade an HTTP request to a WebSocket connection. Must be called
-            * synchronously inside the fetch handler.
+            * synchronously inside the fetch handler. If it isn't, the client gets
+            * the `Response` of the handler as for any other request.
             *
             * @param request The incoming request with an `Upgrade: websocket` header.
             * @param options Options for the WebSocket connection.
-            * @returns `true` if the upgrade was successful, `false` otherwise.
+            * @returns `true` if the client gets its WebSocket. `false` if there can't
+            * be one: the client didn't ask for it, the server has no `websocket`
+            * option, or it's too late.
             */
             upgrade(request: Request, options?: UpgradeOptions): boolean;
         }

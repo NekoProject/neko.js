@@ -100,7 +100,9 @@ export default {
 };
 ```
 
-`server.upgrade()` must be called synchronously inside `fetch`, and the handler should return without a `Response` once it does. If the handler throws instead, the client gets a `500` response, and the error is printed with `console.error()`. An error after `server.upgrade()` is only printed: the client is connected.
+`server.upgrade()` must be called synchronously inside `fetch`, and the handler should return without a `Response` once it does. An error after that is only printed: the client is connected.
+
+If the handler doesn't call it, the client gets its `Response` like for any other request, for example a `401`. `server.upgrade()` returns `false` if there can't be a WebSocket: the client didn't ask for one, the server has no `websocket` option, or it's too late.
 
 The connection object passed to the handlers exposes:
 

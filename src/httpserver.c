@@ -41,8 +41,8 @@
 #define TJS_HTTP_WRITE_CHUNK_SIZE 16384
 
 /*
- * A piece of a response: a chunk of a streaming body, all of a buffered one, or
- * the head of a response with a buffered one.
+ * A piece of a response: its head, a chunk of a streaming body, or all of a
+ * buffered one.
  */
 typedef struct {
     struct list_head link;
@@ -95,10 +95,12 @@ typedef struct TJSHttpRequest {
     bool dispatched;       /* JS handler has been invoked for this request */
     bool request_received; /* tjs_http_request_received() has run for this request */
     bool chunked;          /* body is streamed to JS: it came without a Content-Length */
+    bool can_upgrade;      /* it may become a WebSocket: we are in LWS_CALLBACK_HTTP_CONFIRM_UPGRADE */
+    bool upgraded;         /* the handler took it for a WebSocket */
 
     /* Response state. */
     bool h10_keep_alive; /* an HTTP/1.0 client asked to keep the connection */
-    bool responded;      /* the head of the response was written */
+    bool responded;      /* the head of the response is queued, or out */
     bool failed;         /* tjs_http_response_failed() has run for this request */
     bool streaming;
     bool chunked_response; /* streaming response framed with Transfer-Encoding: chunked */
@@ -131,18 +133,6 @@ typedef struct TJSWsConnection {
 enum { WS_EVENT_OPEN = 0, WS_EVENT_MESSAGE, WS_EVENT_CLOSE, WS_EVENT_ERROR, WS_EVENT_MAX };
 
 /*
- * Per-upgrade context, lives from HTTP_CONFIRM_UPGRADE until _acceptUpgrade
- * consumes it (or until the end of the synchronous JS call if not consumed).
- */
-typedef struct {
-    uint64_t id;
-    struct lws *wsi;
-    UT_hash_handle hh;
-    char remote_addr[64];
-    int refuse_status; /* set by refuseUpgrade, 0 to close the connection without an answer */
-} TJSUpgradeCtx;
-
-/*
  * Per-server state.
  */
 typedef struct {
@@ -164,9 +154,7 @@ typedef struct {
     int port;
     bool closed;
     uint64_t next_req_id;
-    uint64_t next_upgrade_id;
     TJSHttpRequest *active_requests;   /* uthash table keyed by id */
-    TJSUpgradeCtx *upgrade_contexts;   /* uthash table keyed by id */
     TJSWsConnection *pending_upgrades; /* uthash table keyed by wsi */
     /* Mutable protocol name buffer.  During a WS upgrade the name is
      * temporarily swapped to the negotiated subprotocol so that lws's own
@@ -306,13 +294,6 @@ static void tjs_httpserver_finalizer(JSRuntime *rt, JSValue val) {
         HASH_ITER(hh, s->active_requests, req, tmp) {
             HASH_DEL(s->active_requests, req);
             tjs_http_req_free(rt, req);
-        }
-
-        /* Release any unconsumed upgrade contexts. */
-        TJSUpgradeCtx *uctx, *uctx_tmp;
-        HASH_ITER(hh, s->upgrade_contexts, uctx, uctx_tmp) {
-            HASH_DEL(s->upgrade_contexts, uctx);
-            js_free_rt(rt, uctx);
         }
 
         /* Release any pending WS upgrades that never completed. */
@@ -557,7 +538,7 @@ static void tjs_http_invoke_handler(TJSHttpServer *s, TJSHttpRequest *req) {
         args[4] = JS_NULL;
     }
     args[5] = JS_NewString(ctx, req->remote_addr);
-    args[6] = JS_FALSE; /* not a WS upgrade */
+    args[6] = JS_NewBool(ctx, req->can_upgrade);
     args[7] = JS_NewBool(ctx, req->chunked);
     args[8] = JS_NewString(ctx, tjs_http_version_name(req->http_version));
 
@@ -682,6 +663,19 @@ static int tjs_http_write_next(JSContext *ctx, TJSHttpRequest *req) {
             return -1;
         }
 
+        if (req->failed) {
+            lws_http_answer_failed(wsi);
+            return 0;
+        }
+
+        if (req->streaming && req->body_complete) {
+            tjs_http_mark_stream_idle_ok(req);
+        }
+
+        if (list_empty(&req->pending_writes)) {
+            return 0;
+        }
+
         /* Go on with the body: a client that gets none can send its next request
          * now. If that came before the transaction is completed, lws would count
          * it as pipelined, and it closes a connection after 64 of these. */
@@ -732,6 +726,46 @@ static int tjs_http_write_next(JSContext *ctx, TJSHttpRequest *req) {
     }
 
     return is_final;
+}
+
+/* Set up the state of the request lws has just got the headers of. Returns NULL if
+ * there can't be one, and the connection has to close. */
+static TJSHttpRequest *tjs_http_new_request(TJSHttpServer *s, struct lws *wsi) {
+    char *uri_ptr = NULL;
+    int uri_len = 0;
+    int method_idx = lws_http_get_uri_and_method(wsi, &uri_ptr, &uri_len);
+    JSValue method = tjs_http_get_method(s->ctx, wsi, method_idx);
+    if (JS_IsUndefined(method)) {
+        lws_return_http_status(wsi, HTTP_STATUS_BAD_REQUEST, NULL);
+        return NULL;
+    }
+
+    TJSHttpRequest *req = js_mallocz(s->ctx, sizeof(*req));
+    if (!req) {
+        JS_FreeValue(s->ctx, method);
+        return NULL;
+    }
+
+    lws_set_wsi_user(wsi, req);
+    init_list_head(&req->pending_writes);
+    req->wsi = wsi;
+    req->id = s->next_req_id++;
+    req->method = method;
+    req->url = JS_NewStringLen(s->ctx, uri_ptr, uri_len);
+    req->headers_arr = tjs_http_collect_headers(s->ctx, wsi);
+    req->http_version = tjs_http_get_version(s, wsi);
+    tbuf_init(s->ctx, &req->body_buf);
+    lws_get_peer_simple(wsi, req->remote_addr, sizeof(req->remote_addr));
+
+    if (req->http_version == TJS_HTTP_1_0) {
+        char connection[20];
+
+        req->h10_keep_alive = lws_hdr_copy(wsi, connection, sizeof(connection), WSI_TOKEN_CONNECTION) > 0 &&
+                              !strcasecmp(connection, "keep-alive");
+    }
+
+    HASH_ADD(hh, s->active_requests, id, sizeof(req->id), req);
+    return req;
 }
 
 /*
@@ -957,137 +991,54 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
          * HTTP callbacks.
          */
         case LWS_CALLBACK_HTTP_CONFIRM_UPGRADE: {
-            if (!s->ws_enabled) {
-                return -1;
+            /* More than 0 has lws go on with LWS_CALLBACK_HTTP, as if there was no
+             * Upgrade header. It asks for "h2c" too, which the handler must not
+             * get to accept: that is another HTTP connection, past whatever a
+             * proxy in front of us would have to say to its requests. */
+            if (!s->ws_enabled || strcasecmp((const char *) in, "websocket")) {
+                return 1;
             }
 
             /* Reset the protocol name before each upgrade attempt, in case a
              * previous upgrade failed after the name was swapped. */
             strncpy(s->ws_protocol_name, TJS_HTTP_PROTOCOL_NAME, sizeof(s->ws_protocol_name));
 
-            JSContext *ctx = s->ctx;
-
-            char *uri_ptr = NULL;
-            int uri_len = 0;
-            int method_idx = lws_http_get_uri_and_method(wsi, &uri_ptr, &uri_len);
-            JSValue method = tjs_http_get_method(ctx, wsi, method_idx);
-            if (JS_IsUndefined(method)) {
-                lws_return_http_status(wsi, HTTP_STATUS_BAD_REQUEST, NULL);
+            TJSHttpRequest *req = tjs_http_new_request(s, wsi);
+            if (!req) {
                 return -1;
             }
 
-            /* Collect headers (ah still attached). */
-            JSValue headers_arr = tjs_http_collect_headers(ctx, wsi);
+            /* lws has no upgrade with a body. */
+            req->body_complete = true;
+            req->can_upgrade = true;
+            tjs_http_invoke_handler(s, req);
+            req->can_upgrade = false;
 
-            /* Create upgrade context and add to hash table. */
-            TJSUpgradeCtx *uctx = js_mallocz(ctx, sizeof(*uctx));
-            if (!uctx) {
-                JS_FreeValue(ctx, method);
-                JS_FreeValue(ctx, headers_arr);
-                return -1;
-            }
-            uctx->id = s->next_upgrade_id++;
-            uctx->wsi = wsi;
-            lws_get_peer_simple(wsi, uctx->remote_addr, sizeof(uctx->remote_addr));
-            HASH_ADD(hh, s->upgrade_contexts, id, sizeof(uint64_t), uctx);
-
-            uint64_t upgrade_id = uctx->id;
-
-            /* Call JS onRequest synchronously with upgrade ID and WS marker. */
-            JSValue args[9];
-            args[0] = JS_NewInt64(ctx, (int64_t) upgrade_id);
-            args[1] = method;
-            args[2] = JS_NewStringLen(ctx, uri_ptr, uri_len);
-            args[3] = headers_arr;
-            args[4] = JS_NULL;
-            args[5] = JS_NewString(ctx, uctx->remote_addr);
-            args[6] = JS_TRUE;  /* marker: this is a WS upgrade request */
-            args[7] = JS_FALSE; /* no body to stream */
-            args[8] = JS_NewString(ctx, tjs_http_version_name(tjs_http_get_version(s, wsi)));
-            tjs_call_handler(ctx, s->callback, countof(args), args);
-            for (size_t i = 0; i < countof(args); i++) {
-                JS_FreeValue(ctx, args[i]);
+            if (!req->upgraded) {
+                return 1;
             }
 
-            /* Check if acceptUpgrade added this wsi to pending_upgrades. */
-            TJSWsConnection *pending = NULL;
-            HASH_FIND_PTR(s->pending_upgrades, &wsi, pending);
-
-            /* Clean up upgrade context if acceptUpgrade didn't consume it. */
-            TJSUpgradeCtx *remaining = NULL;
-            int refuse_status = 0;
-            HASH_FIND(hh, s->upgrade_contexts, &upgrade_id, sizeof(uint64_t), remaining);
-            if (remaining) {
-                refuse_status = remaining->refuse_status;
-                HASH_DEL(s->upgrade_contexts, remaining);
-                js_free(ctx, remaining);
-            }
-
-            if (pending) {
-                return 0; /* allow upgrade → lws sends 101 */
-            }
-            if (refuse_status) {
-                lws_return_http_status(wsi, (unsigned int) refuse_status, NULL);
-            }
-            return -1; /* reject */
+            tjs_http_req_remove(s, req);
+            return 0; /* lws sends the 101 */
         }
 
         case LWS_CALLBACK_HTTP: {
-            /* Over HTTP/2 a POST drives LWS_CALLBACK_HTTP twice (the
-             * bind-for-post step and the action step). If we already created
-             * per-request state for this stream, this is that duplicate —
-             * ignore it so we neither allocate a second request nor dispatch
-             * the handler twice. (wsi user is cleared when a request completes,
+            /* The handler has it already if it was about an upgrade that the
+             * handler did not take, or if this is the second time: over HTTP/2 a
+             * POST drives LWS_CALLBACK_HTTP twice (the bind-for-post step and
+             * the action step). (wsi user is cleared when a request completes,
              * so a genuine new request on a kept-alive connection still starts
              * with no user pointer and is handled normally.) */
-            if (lws_wsi_user(wsi)) {
+            TJSHttpRequest *req = (TJSHttpRequest *) lws_wsi_user(wsi);
+            if (req) {
+                tjs_http_request_received(wsi, req);
                 return 0;
             }
 
-            /* Detect method and URI. */
-            char *uri_ptr = NULL;
-            int uri_len = 0;
-            int method_idx = lws_http_get_uri_and_method(wsi, &uri_ptr, &uri_len);
-            JSValue method = tjs_http_get_method(s->ctx, wsi, method_idx);
-            if (JS_IsUndefined(method)) {
-                lws_return_http_status(wsi, HTTP_STATUS_BAD_REQUEST, NULL);
-                return -1;
-            }
-
-            /* Allocate per-request state. */
-            TJSHttpRequest *req = js_mallocz(s->ctx, sizeof(*req));
+            req = tjs_http_new_request(s, wsi);
             if (!req) {
-                JS_FreeValue(s->ctx, method);
                 return -1;
             }
-
-            lws_set_wsi_user(wsi, req);
-            init_list_head(&req->pending_writes);
-            req->wsi = wsi;
-            req->id = s->next_req_id++;
-            req->method = method;
-            req->url = JS_NewStringLen(s->ctx, uri_ptr, uri_len);
-            tbuf_init(s->ctx, &req->body_buf);
-
-            /* Collect headers. */
-            req->headers_arr = tjs_http_collect_headers(s->ctx, wsi);
-
-            /* Get remote address. */
-            lws_get_peer_simple(wsi, req->remote_addr, sizeof(req->remote_addr));
-
-            /* Record the version, so the handler can report the protocol and
-             * the response takes the mux write path. */
-            req->http_version = tjs_http_get_version(s, wsi);
-
-            if (req->http_version == TJS_HTTP_1_0) {
-                char connection[20];
-
-                req->h10_keep_alive = lws_hdr_copy(wsi, connection, sizeof(connection), WSI_TOKEN_CONNECTION) > 0 &&
-                                      !strcasecmp(connection, "keep-alive");
-            }
-
-            /* Add to active requests hash table. */
-            HASH_ADD(hh, s->active_requests, id, sizeof(req->id), req);
 
             int has_te = lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_TRANSFER_ENCODING);
 
@@ -1238,10 +1189,19 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
 }
 
 /*
- * HttpServer.prototype._acceptUpgrade(upgradeId, data, headerNames, headerValues)
+ * Find a request by ID in the server's active requests hash table.
+ */
+static TJSHttpRequest *tjs_http_find_request(TJSHttpServer *s, uint64_t req_id) {
+    TJSHttpRequest *req = NULL;
+    HASH_FIND(hh, s->active_requests, &req_id, sizeof(req_id), req);
+    return req;
+}
+
+/*
+ * HttpServer.prototype.acceptUpgrade(requestId, data, headerNames, headerValues)
  *
- * Called from JS server.upgrade(). Looks up the upgrade context by ID,
- * allocates a TJSWsConnection, and adds it to the pending_upgrades hash.
+ * Called from JS server.upgrade(). Allocates a TJSWsConnection for the request, and
+ * adds it to the pending_upgrades hash.
  */
 static JSValue tjs_httpserver_accept_upgrade(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSHttpServer *s = tjs_httpserver_get(ctx, this_val);
@@ -1249,23 +1209,13 @@ static JSValue tjs_httpserver_accept_upgrade(JSContext *ctx, JSValue this_val, i
         return JS_FALSE;
     }
 
-    /* Look up the upgrade context by ID. */
-    int64_t id_val;
-    if (JS_ToInt64(ctx, &id_val, argv[0])) {
+    int64_t req_id;
+    if (JS_ToInt64(ctx, &req_id, argv[0])) {
         return JS_EXCEPTION;
     }
-    uint64_t upgrade_id = (uint64_t) id_val;
 
-    TJSUpgradeCtx *uctx = NULL;
-    HASH_FIND(hh, s->upgrade_contexts, &upgrade_id, sizeof(uint64_t), uctx);
-    if (!uctx) {
-        return JS_FALSE;
-    }
-
-    /* Check this wsi isn't already pending (double upgrade() call). */
-    TJSWsConnection *existing = NULL;
-    HASH_FIND_PTR(s->pending_upgrades, &uctx->wsi, existing);
-    if (existing) {
+    TJSHttpRequest *req = tjs_http_find_request(s, req_id);
+    if (!req || !req->can_upgrade) {
         return JS_FALSE;
     }
 
@@ -1276,7 +1226,7 @@ static JSValue tjs_httpserver_accept_upgrade(JSContext *ctx, JSValue this_val, i
 
     ws->ctx = ctx;
     ws->this_val = JS_UNDEFINED;
-    ws->wsi = uctx->wsi;
+    ws->wsi = req->wsi;
     ws->data = JS_DupValue(ctx, argv[1]);
     ws->header_names = JS_UNDEFINED;
     ws->header_values = JS_UNDEFINED;
@@ -1322,43 +1272,14 @@ static JSValue tjs_httpserver_accept_upgrade(JSContext *ctx, JSValue this_val, i
     JS_SetOpaque(ws_obj, ws);
     ws->this_val = JS_DupValue(ctx, ws_obj);
 
-    /* Copy remote_addr from upgrade context. */
-    lws_strncpy(ws->remote_addr, uctx->remote_addr, sizeof(ws->remote_addr));
+    lws_strncpy(ws->remote_addr, req->remote_addr, sizeof(ws->remote_addr));
 
-    /* Consume the upgrade context. */
-    HASH_DEL(s->upgrade_contexts, uctx);
-    js_free(ctx, uctx);
+    req->can_upgrade = false;
+    req->upgraded = true;
 
     HASH_ADD_PTR(s->pending_upgrades, wsi, ws);
     JS_FreeValue(ctx, ws_obj);
     return JS_TRUE;
-}
-
-/*
- * HttpServer.prototype.refuseUpgrade(upgradeId, status)
- *
- * Has an upgrade that is not accepted answered with an HTTP status. Does nothing
- * for one that was accepted, or whose onRequest call has returned.
- */
-static JSValue tjs_httpserver_refuse_upgrade(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSHttpServer *s = tjs_httpserver_get(ctx, this_val);
-    if (!s) {
-        return JS_EXCEPTION;
-    }
-
-    int64_t id_val;
-    int status;
-    if (JS_ToInt64(ctx, &id_val, argv[0]) || JS_ToInt32(ctx, &status, argv[1])) {
-        return JS_EXCEPTION;
-    }
-    uint64_t upgrade_id = (uint64_t) id_val;
-
-    TJSUpgradeCtx *uctx = NULL;
-    HASH_FIND(hh, s->upgrade_contexts, &upgrade_id, sizeof(uint64_t), uctx);
-    if (uctx) {
-        uctx->refuse_status = status;
-    }
-    return JS_UNDEFINED;
 }
 
 /*
@@ -1569,6 +1490,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     /* Decoded, a "%26" or "%23" could not be told from the '&' or '#' that takes
      * a URL apart. */
     vhost_info.server_raw_uri = 1;
+    vhost_info.server_upgrade_optional = 1;
     vhost_info.no_extended_connect = 1;
 
     /* Configure TLS if cert/key were provided. */
@@ -1740,15 +1662,6 @@ static JSValue tjs_httpserver_close(JSContext *ctx, JSValue this_val, int argc, 
     }
 
     return JS_UNDEFINED;
-}
-
-/*
- * Find a request by ID in the server's active requests hash table.
- */
-static TJSHttpRequest *tjs_http_find_request(TJSHttpServer *s, uint64_t req_id) {
-    TJSHttpRequest *req = NULL;
-    HASH_FIND(hh, s->active_requests, &req_id, sizeof(req_id), req);
-    return req;
 }
 
 /* Advertise HTTP/3 to h1/h2 (TCP) clients via Alt-Svc so they can discover and
@@ -1946,9 +1859,24 @@ done:
  * what it has got for all of it: over HTTP/1.1 the connection closes without the
  * last chunk, over HTTP/2 and HTTP/3 the stream is reset. */
 static void tjs_http_response_failed(JSContext *ctx, TJSHttpRequest *req) {
+    TJSHttpPendingWrite *head = NULL;
+    if (!list_empty(&req->pending_writes)) {
+        TJSHttpPendingWrite *pw = list_entry(req->pending_writes.next, TJSHttpPendingWrite, link);
+        if (pw->is_head) {
+            head = pw;
+            list_del(&head->link);
+        }
+    }
+
     req->failed = true;
     tjs_http_free_pending_writes(JS_GetRuntime(ctx), req);
-    lws_http_answer_failed(req->wsi);
+
+    if (head) {
+        /* It is still to go, tjs_http_write_next() does the rest. */
+        list_add_tail(&head->link, &req->pending_writes);
+    } else {
+        lws_http_answer_failed(req->wsi);
+    }
 }
 
 /* Get the bytes of an ArrayBuffer or a typed array, valid while it is not
@@ -2101,19 +2029,17 @@ static JSValue tjs_httpserver_send_headers(JSContext *ctx, JSValue this_val, int
         return JS_EXCEPTION;
     }
 
+    TJSHttpPendingWrite *pw = tjs_http_new_write(ctx, head, head_len);
+    if (!pw) {
+        js_free(ctx, head);
+        return JS_EXCEPTION;
+    }
+
+    pw->is_head = true;
     req->responded = true;
     req->streaming = true;
     req->chunked_response = req->http_version == TJS_HTTP_1_1;
-    int r = tjs_http_write_head(req, head, head_len);
-    js_free(ctx, head);
-    if (r) {
-        tjs_http_response_failed(ctx, req);
-        return JS_FALSE;
-    }
-
-    if (req->body_complete) {
-        tjs_http_mark_stream_idle_ok(req);
-    }
+    tjs_http_queue_write(req, pw);
 
     return JS_TRUE;
 }
@@ -2377,7 +2303,6 @@ static const JSCFunctionListEntry tjs_httpserver_proto_funcs[] = {
     TJS_CFUNC_DEF("sendBody", 3, tjs_httpserver_send_body),
     TJS_CFUNC_DEF("failResponse", 1, tjs_httpserver_fail_response),
     TJS_CFUNC_DEF("acceptUpgrade", 4, tjs_httpserver_accept_upgrade),
-    TJS_CFUNC_DEF("refuseUpgrade", 2, tjs_httpserver_refuse_upgrade),
 };
 
 void tjs__mod_httpserver_init(JSContext *ctx, JSValue ns) {

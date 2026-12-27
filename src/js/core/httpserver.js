@@ -18,7 +18,7 @@ const kConnectionHeaders = new Set([
 // the host, or of the query from the path.
 const kAuthority = /^(?:[\w.~!$&'()*+,;=%-]+|\[[\da-f:.]+\])(?::\d*)?$/i;
 
-// Pending WebSocket upgrade IDs are attached to the Request handed to the user.
+// The request ID of each Request handed to the user that can still become a WebSocket.
 // Request is a foreign class we don't own, so a WeakMap is used rather than a
 // `#private` field on a wrapper.
 const wsUpgrades = new WeakMap();
@@ -116,18 +116,6 @@ class Server {
 
         this.#isTLS = !!tls;
 
-        const onRequest = (
-            requestId, method, url, headersArr, bodyBuffer, remoteAddr, isWsUpgrade, isStreaming, httpVersion,
-        ) => {
-            if (isWsUpgrade) {
-                this.#handleWsUpgrade(requestId, method, url, headersArr, remoteAddr, httpVersion);
-            } else {
-                this.#handleRequest(
-                    requestId, method, url, headersArr, bodyBuffer, remoteAddr, isStreaming, httpVersion,
-                );
-            }
-        };
-
         const onBodyChunk = (requestId, chunk, aborted) => {
             const controller = this.#streamControllers.get(requestId);
 
@@ -151,7 +139,7 @@ class Server {
         this.#handle = createHandle({
             port,
             listenIp,
-            onRequest,
+            onRequest: this.#handleRequest.bind(this),
             onBodyChunk,
             // Runs inside an lws close callback, so the body's cancel() (user code)
             // is deferred to a later event-loop turn.
@@ -212,10 +200,9 @@ class Server {
     }
 
     upgrade(request, options) {
-        const upgradeId = wsUpgrades.get(request);
+        const requestId = wsUpgrades.get(request);
 
-        // eslint-disable-next-line eqeqeq
-        if (upgradeId == null) {
+        if (requestId === undefined) {
             return false;
         }
 
@@ -242,34 +229,21 @@ class Server {
             }
         }
 
-        return this.#handle.acceptUpgrade(upgradeId, data, headerNames, headerValues);
-    }
+        // It can't if the handler went on to something else before it asked.
+        const accepted = this.#handle.acceptUpgrade(requestId, data, headerNames, headerValues);
 
-    // The handshake is over once this has returned and the microtasks have run: a
-    // handler that calls server.upgrade(req) or throws later comes too late to
-    // change how it went.
-    async #handleWsUpgrade(upgradeId, method, url, headersArr, remoteAddr, httpVersion) {
-        const request = this.#createRequest(method, url, headersArr);
-
-        if (!request) {
-            this.#handle.refuseUpgrade(upgradeId, 400);
-
-            return;
+        if (accepted) {
+            wsUpgrades.delete(request);
         }
 
-        wsUpgrades.set(request, upgradeId);
-
-        try {
-            await this.#handler(request, { server: this, remoteAddress: remoteAddr, httpVersion });
-        } catch (error) {
-            // Often the only trace of it: nobody waits for an answer any more once the
-            // upgrade was accepted or the connection closed.
-            console.error(error);
-            this.#handle.refuseUpgrade(upgradeId, 500);
-        }
+        return accepted;
     }
 
-    async #handleRequest(requestId, method, url, headersArr, bodyBuffer, remoteAddr, isStreaming, httpVersion) {
+    async #handleRequest(
+        requestId, method, url, headersArr, bodyBuffer, remoteAddr, canUpgrade, isStreaming, httpVersion,
+    ) {
+        const isMux = httpVersion === '2' || httpVersion === '3';
+
         try {
             let body = null;
 
@@ -297,11 +271,20 @@ class Server {
                 return;
             }
 
+            if (canUpgrade) {
+                wsUpgrades.set(request, requestId);
+            }
+
             // Call user handler.
             let response = this.#handler(request, { server: this, remoteAddress: remoteAddr, httpVersion });
 
             if (response instanceof Promise) {
                 response = await response;
+            }
+
+            if (canUpgrade && !wsUpgrades.has(request)) {
+                // It's a WebSocket now.
+                return;
             }
 
             if (!(response instanceof Response)) {
@@ -310,7 +293,6 @@ class Server {
 
             // Extract response data.
             const status = response.status;
-            const isMux = httpVersion === '2' || httpVersion === '3';
             // Clients take what comes behind the headers of these for the next response (RFC 9112 §6.3).
             const isBodiless = method === 'HEAD' || status === 204 || status === 304;
             // They stand for a response that may have a body, and tell the length of that.
@@ -374,7 +356,7 @@ class Server {
             // Nobody else hears of it.
             console.error(error);
 
-            // Does nothing if the client is gone.
+            // Does nothing if the client is gone, or has its WebSocket.
             try {
                 this.#sendError(requestId, 500, 'Internal Server Error');
             } catch {
@@ -423,7 +405,7 @@ class Server {
 
     // Returns null for a request that no Request can be made of, which is up to the
     // client: lws checks neither the Host nor that every header name is a token.
-    #createRequest(method, url, headersArr, body = null) {
+    #createRequest(method, target, headersArr, body = null) {
         let request;
 
         try {
@@ -431,12 +413,11 @@ class Server {
             const host = headers.get('host') || 'localhost';
             const scheme = this.#isTLS ? 'https' : 'http';
 
-            // An upgrade gets here with any target.
-            if (!kAuthority.test(host) || !url.startsWith('/')) {
+            if (!kAuthority.test(host) || !target.startsWith('/')) {
                 return null;
             }
 
-            request = new Request(`${scheme}://${host}${url}`, {
+            request = new Request(`${scheme}://${host}${target}`, {
                 method: body ? 'POST' : 'GET',
                 headers,
                 body,
