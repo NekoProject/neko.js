@@ -74,6 +74,7 @@ static TJSSqlite3Handle *tjs_sqlite3_get(JSContext *ctx, JSValue obj) {
 
 typedef struct {
     sqlite3_stmt *stmt;
+    bool read_big_ints;
 } TJSSqlite3Stmt;
 
 static void tjs_sqlite3_stmt_finalizer(JSRuntime *rt, JSValue val) {
@@ -92,7 +93,7 @@ static JSClassDef tjs_sqlite3_stmt_class = {
     .finalizer = tjs_sqlite3_stmt_finalizer,
 };
 
-static JSValue tjs_new_sqlite3_stmt(JSContext *ctx, sqlite3_stmt *stmt) {
+static JSValue tjs_new_sqlite3_stmt(JSContext *ctx, sqlite3_stmt *stmt, bool read_big_ints) {
     TJSSqlite3Stmt *h;
     JSValue obj;
 
@@ -108,6 +109,7 @@ static JSValue tjs_new_sqlite3_stmt(JSContext *ctx, sqlite3_stmt *stmt) {
     }
 
     h->stmt = stmt;
+    h->read_big_ints = read_big_ints;
 
     JS_SetOpaque(obj, h);
     return obj;
@@ -268,7 +270,7 @@ static JSValue tjs_sqlite3_prepare(JSContext *ctx, JSValue this_val, int argc, J
         return tjs_throw_sqlite3_errno(ctx, r);
     }
 
-    JSValue obj = tjs_new_sqlite3_stmt(ctx, stmt);
+    JSValue obj = tjs_new_sqlite3_stmt(ctx, stmt, JS_ToBool(ctx, argv[2]));
     if (JS_IsException(obj)) {
         sqlite3_finalize(stmt);
     }
@@ -322,6 +324,37 @@ static JSValue tjs_sqlite3_stmt_expand(JSContext *ctx, JSValue this_val, int arg
     return JS_NewString(ctx, sql);
 }
 
+static JSValue tjs_sqlite3_stmt_set_read_big_ints(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSSqlite3Stmt *h = tjs_sqlite3_stmt_get(ctx, argv[0]);
+
+    if (!h) {
+        return JS_EXCEPTION;
+    }
+
+    if (!h->stmt) {
+        return JS_ThrowPlainError(ctx, "Statement has been finalized");
+    }
+
+    h->read_big_ints = JS_ToBool(ctx, argv[1]);
+
+    return JS_UNDEFINED;
+}
+
+static JSValue tjs__read_integer(JSContext *ctx, TJSSqlite3Stmt *h, int column) {
+    const int64_t max_safe_integer = (INT64_C(1) << 53) - 1;
+    int64_t value = sqlite3_column_int64(h->stmt, column);
+
+    if (h->read_big_ints) {
+        return JS_NewBigInt64(ctx, value);
+    }
+
+    if (value > max_safe_integer || value < -max_safe_integer) {
+        return JS_ThrowRangeError(ctx, "Value is too large to be represented as a JavaScript number: %" PRId64, value);
+    }
+
+    return JS_NewInt64(ctx, value);
+}
+
 static JSValue tjs__stmt2obj(JSContext *ctx, TJSSqlite3Stmt *h) {
     JSValue obj = JS_NewObjectProto(ctx, JS_NULL);
     if (JS_IsException(obj)) {
@@ -336,7 +369,7 @@ static JSValue tjs__stmt2obj(JSContext *ctx, TJSSqlite3Stmt *h) {
 
         switch (sqlite3_column_type(h->stmt, i)) {
             case SQLITE_INTEGER: {
-                value = JS_NewInt64(ctx, sqlite3_column_int64(h->stmt, i));
+                value = tjs__read_integer(ctx, h, i);
                 break;
             }
             case SQLITE_FLOAT: {
@@ -610,10 +643,11 @@ static const JSCFunctionListEntry tjs_sqlite3_funcs[] = {
     TJS_CFUNC_DEF("load_extension", 3, tjs_sqlite3_load_extension),
     TJS_CFUNC_DEF("close", 1, tjs_sqlite3_close),
     TJS_CFUNC_DEF("exec", 2, tjs_sqlite3_exec),
-    TJS_CFUNC_DEF("prepare", 2, tjs_sqlite3_prepare),
+    TJS_CFUNC_DEF("prepare", 3, tjs_sqlite3_prepare),
     TJS_CFUNC_DEF("in_transaction", 1, tjs_sqlite3_in_transaction),
     TJS_CFUNC_DEF("stmt_finalize", 1, tjs_sqlite3_stmt_finalize),
     TJS_CFUNC_DEF("stmt_expand", 1, tjs_sqlite3_stmt_expand),
+    TJS_CFUNC_DEF("stmt_set_read_big_ints", 2, tjs_sqlite3_stmt_set_read_big_ints),
     TJS_CFUNC_DEF("stmt_all", 2, tjs_sqlite3_stmt_all),
     TJS_CFUNC_DEF("stmt_run", 2, tjs_sqlite3_stmt_run),
     TJS_CONST(SQLITE_OPEN_CREATE),

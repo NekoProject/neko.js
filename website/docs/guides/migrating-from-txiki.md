@@ -5,7 +5,7 @@ title: Migrating from txiki.js
 
 # Migrating from txiki.js
 
-neko.js is a fork of [txiki.js](https://github.com/saghul/txiki.js). Programs written for txiki.js run unmodified: the `tjs` global and the `tjs:*` modules still work. What changes is the name of the executable, the data directory and the User-Agent.
+neko.js is a fork of [txiki.js](https://github.com/saghul/txiki.js). Programs written for txiki.js run unmodified, with [one exception in SQLite](#sqlite): the `tjs` global and the `tjs:*` modules still work. What changes is the name of the executable, the data directory and the User-Agent.
 
 ## What was renamed
 
@@ -38,6 +38,10 @@ If you already set `TJS_HOME` for txiki.js, neko.js uses that directory too. Set
 ## CA bundle
 
 The CA bundle comes from the first of these that is set: `--tls-ca`, `NEKO_CA_BUNDLE`, `TJS_CA_BUNDLE`, `SSL_CERT_FILE`. Otherwise neko.js uses the embedded Mozilla bundle.
+
+## SQLite
+
+A query that reads an integer above 2<sup>53</sup> - 1, or below the negative of that, throws a `RangeError`: a `number` can't hold it exactly, and txiki.js returns a different value without saying so. Read such values as `bigint` with the [`readBigInts`](/docs/api/neko-sqlite) option.
 
 ## Bundling
 

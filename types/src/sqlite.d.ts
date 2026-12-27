@@ -34,9 +34,38 @@ declare module 'neko:sqlite'{
          * Runs the SQL statement, returning an array of objects with the name of the
          * columns and matching values.
          *
+         * | SQLite type | JavaScript type |
+         * |---|---|
+         * | `NULL` | `null` |
+         * | `INTEGER` | `number`, or `bigint` with {@link setReadBigInts} |
+         * | `REAL` | `number` |
+         * | `TEXT` | `string` |
+         * | `BLOB` | `Uint8Array` |
+         *
+         * An `INTEGER` that a `number` can't hold exactly, one outside of
+         * `Number.MIN_SAFE_INTEGER` to `Number.MAX_SAFE_INTEGER`, throws a
+         * `RangeError`. Read such values as `bigint`.
+         *
          * @param args The bound parameters for the statement.
          */
         all(...args: any[]): any[];
+
+        /**
+         * Whether `INTEGER` values are read as `bigint` instead of `number`. This
+         * applies to all of them, not only to those a `number` can't hold.
+         *
+         * ```js
+         * const stmt = db.prepare('SELECT 9007199254740993 AS id');
+         * stmt.setReadBigInts(true);
+         * console.log(stmt.all()); // [{ id: 9007199254740993n }]
+         * ```
+         *
+         * To set this for a whole database or when preparing the statement, see
+         * {@link IDatabaseOptions.readBigInts} and {@link IPrepareOptions.readBigInts}.
+         *
+         * @param enabled Whether to read `INTEGER` values as `bigint`.
+         */
+        setReadBigInts(enabled: boolean): void;
 
         /**
          * Free all resources associated with this statement. No other function
@@ -65,6 +94,22 @@ declare module 'neko:sqlite'{
          * Defaults to `false`.
          */
         readOnly?: boolean;
+
+        /**
+         * Whether statements of this database read `INTEGER` values as `bigint`,
+         * see {@link IStatement.setReadBigInts}.
+         * Defaults to `false`.
+         */
+        readBigInts?: boolean;
+    }
+
+    export interface IPrepareOptions {
+        /**
+         * Whether the statement reads `INTEGER` values as `bigint`, see
+         * {@link IStatement.setReadBigInts}.
+         * Defaults to the option of the same name of the database.
+         */
+        readBigInts?: boolean;
     }
 
     export interface ITransaction extends Function {
@@ -94,8 +139,9 @@ declare module 'neko:sqlite'{
          * Create a prepared statement, to run SQL queries.
          *
          * @param sql - The SQL query that will run.
+         * @param options - Options for the statement.
          */
-        prepare(sql: string): IStatement;
+        prepare(sql: string, options?: IPrepareOptions): IStatement;
 
         /**
          * Wrap the given function so it runs in a [transaction](https://sqlite.org/lang_transaction.html).

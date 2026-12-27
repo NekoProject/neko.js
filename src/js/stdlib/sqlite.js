@@ -3,11 +3,23 @@ const sqlite3 = core.sqlite3;
 
 let controllers;
 
+function checkReadBigInts(value) {
+    if (typeof value !== 'boolean') {
+        throw new TypeError('readBigInts must be a boolean');
+    }
+
+    return value;
+}
+
 class Database {
     #handle;
+    #readBigInts;
 
     constructor(dbName = ':memory:', options = { create: true, readOnly: false }) {
+        const { readBigInts = false } = options;
         let flags = 0;
+
+        this.#readBigInts = checkReadBigInts(readBigInts);
 
         if (options.create) {
             flags |= sqlite3.SQLITE_OPEN_CREATE;
@@ -41,12 +53,12 @@ class Database {
         sqlite3.exec(this.#handle, sql);
     }
 
-    prepare(sql) {
+    prepare(sql, { readBigInts = this.#readBigInts } = {}) {
         if (!this.#handle) {
             throw new Error('Invalid DB');
         }
 
-        return new Statement(sqlite3.prepare(this.#handle, sql));
+        return new Statement(sqlite3.prepare(this.#handle, sql, checkReadBigInts(readBigInts)));
     }
 
     // Code for transactions is largely copied from better-sqlite3 and Bun
@@ -170,6 +182,10 @@ class Statement {
 
     toString() {
         return sqlite3.stmt_expand(this.#stmt);
+    }
+
+    setReadBigInts(enabled) {
+        sqlite3.stmt_set_read_big_ints(this.#stmt, checkReadBigInts(enabled));
     }
 
     all(...args) {
