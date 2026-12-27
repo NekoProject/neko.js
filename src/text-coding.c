@@ -48,7 +48,7 @@ typedef struct {
 #pragma region "UTF8 Coder"
 
 #define TJS_UTF8_DECODER_FLAG_DO_NOT_FLUSH (1 << 0)
-#define TJS_UTF8_DECODER_FLAG_BOM_SEEN     (1 << 1)
+#define TJS_UTF8_DECODER_FLAG_BOM_SEEN     (1 << 1)  // the stream is past its first character, BOM or not
 
 typedef struct {
     JSContext *ctx;
@@ -186,11 +186,14 @@ static inline int tjs_utf8_decoder_process_item(JSContext *ctx,
             return 1;  // finished
             break;
         case TJS_TEXT_CODING_RESULT_CODEPOINT:
-            if (!((opts & TJS_TEXT_CODING_OPTION_IGNORE_BOM) == 0 &&
-                  d->code_point == 0xFEFF)) {  // do not add BOM, if ignoreBOM is set
-                if (string_buffer_putc(s, d->code_point)) {
-                    return -2;
+            if (!(d->flags & TJS_UTF8_DECODER_FLAG_BOM_SEEN)) {
+                d->flags |= TJS_UTF8_DECODER_FLAG_BOM_SEEN;
+                if (d->code_point == 0xFEFF && !(opts & TJS_TEXT_CODING_OPTION_IGNORE_BOM)) {
+                    return 0;  // continue
                 }
+            }
+            if (string_buffer_putc(s, d->code_point)) {
+                return -2;
             }
             return 0;  // continue
             break;
@@ -198,6 +201,8 @@ static inline int tjs_utf8_decoder_process_item(JSContext *ctx,
             if (opts & TJS_TEXT_CODING_OPTION_FATAL) {
                 return -1;
             } else {
+                // The replacement character counts as the first one of the stream, so a U+FEFF after it is text.
+                d->flags |= TJS_UTF8_DECODER_FLAG_BOM_SEEN;
                 if (string_buffer_putc(s, 0xfffd)) {  // TODO check if this is correct (was string_buffer_putc16 before)
                     return -2;
                 }
