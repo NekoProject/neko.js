@@ -5,8 +5,8 @@
 #   scripts/smoke-test.sh [--no-ffi] <path to neko>
 #
 # Pass --no-ffi for the static Linux executables, which have no neko:ffi. This is a quick check for
-# executables built on another machine; `neko test tests/` covers much more, but needs the libraries
-# that `make` puts into build/.
+# executables built on another machine; `neko test tests/` covers much more, but needs libffi-test and
+# libsqlite-test in build/.
 
 set -euo pipefail
 
