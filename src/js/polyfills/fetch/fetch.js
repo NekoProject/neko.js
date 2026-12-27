@@ -65,12 +65,14 @@ function fetchDataURI(url) {
     }));
 }
 
-// A failing request body stream aborts the client too. The signal has no reason
-// then, and rejecting with undefined would hide the failure.
-function abortError(signal) {
-    const reason = signal?.reason;
+// What a request fails with when its body stream failed. An AbortError stays
+// one: https://fetch.spec.whatwg.org/#http-network-fetch
+function requestBodyError(error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+        return error;
+    }
 
-    return reason === undefined ? new DOMException('Aborted', 'AbortError') : reason;
+    return new TypeError('Network request failed: the request body stream failed', { cause: error });
 }
 
 // Keep strong references to active clients to prevent premature GC
@@ -93,10 +95,16 @@ function sendRequest(request, init, opts) {
         let responseResolved = false;
         let streamController = null;
         let responseStatus, responseUrl;
+        let abortReason;
         const responseHeaders = new Headers();
 
-        function abortClient() {
+        function abortClient(reason) {
+            abortReason = reason;
             client.abort();
+        }
+
+        function onSignalAbort() {
+            abortClient(request.signal.reason);
         }
 
         // Create ReadableStream for response body
@@ -104,8 +112,8 @@ function sendRequest(request, init, opts) {
             start(controller) {
                 streamController = controller;
             },
-            cancel() {
-                client.abort();
+            cancel(reason) {
+                abortClient(reason);
             }
         });
 
@@ -153,14 +161,14 @@ function sendRequest(request, init, opts) {
             activeClients.delete(client);
 
             if (request.signal) {
-                request.signal.removeEventListener('abort', abortClient);
+                request.signal.removeEventListener('abort', onSignalAbort);
             }
 
             if (error) {
                 let failure;
 
                 if (error === 'ABORTED') {
-                    failure = abortError(request.signal);
+                    failure = abortReason;
                 } else if (reason) {
                     failure = new TypeError(`Network request failed: ${reason}`);
                 } else if (error === 'TIMED_OUT') {
@@ -220,12 +228,12 @@ function sendRequest(request, init, opts) {
         }
 
         if (request.signal) {
-            request.signal.addEventListener('abort', abortClient);
+            request.signal.addEventListener('abort', onSignalAbort);
 
             if (request.signal.aborted) {
-                request.signal.removeEventListener('abort', abortClient);
+                request.signal.removeEventListener('abort', onSignalAbort);
                 activeClients.delete(client);
-                reject(abortError(request.signal));
+                reject(request.signal.reason);
 
                 return;
             }
@@ -238,22 +246,29 @@ function sendRequest(request, init, opts) {
 
             const reader = request.body.getReader();
 
+            // After a redirect dropped the body, the client is the next
+            // request's, which must not fail with it.
+            function failBody(error) {
+                if (client.streaming) {
+                    abortClient(error);
+                }
+            }
+
             client.ondrain = function() {
                 reader.read().then(function({ value, done }) {
                     if (done) {
                         client.sendData(null);
                     } else {
                         if (!(value instanceof Uint8Array)) {
-                            client.abort();
-                            reject(new TypeError('ReadableStream body chunks must be Uint8Array'));
+                            failBody(new TypeError('ReadableStream body chunks must be Uint8Array'));
 
                             return;
                         }
 
                         client.sendData(value);
                     }
-                }).catch(function() {
-                    client.abort();
+                }).catch(function(error) {
+                    failBody(requestBodyError(error));
                 });
             };
 
@@ -303,7 +318,7 @@ export function fetch(input, init) {
         const { signal } = request;
 
         if (signal && signal.aborted) {
-            return reject(abortError(signal));
+            return reject(signal.reason);
         }
 
         // The body is read asynchronously before the request is handed to
@@ -311,7 +326,7 @@ export function fetch(input, init) {
         // tick as fetch()) must be caught here; sendRequest() only starts
         // listening right before opening the connection.
         function onEarlyAbort() {
-            reject(abortError(signal));
+            reject(signal.reason);
         }
 
         signal?.addEventListener('abort', onEarlyAbort);
@@ -326,13 +341,11 @@ export function fetch(input, init) {
             signal?.removeEventListener('abort', onEarlyAbort);
 
             if (signal?.aborted) {
-                const error = abortError(signal);
-
                 if (streaming) {
-                    request.body.cancel(error).catch(() => {});
+                    request.body.cancel(signal.reason).catch(() => {});
                 }
 
-                reject(error);
+                reject(signal.reason);
 
                 return;
             }
