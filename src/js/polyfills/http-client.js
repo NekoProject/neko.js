@@ -3,6 +3,9 @@ const NativeHttpClient = core.HttpClient;
 
 const kMaxRedirects = 20;
 
+// https://fetch.spec.whatwg.org/#redirect-status
+const kRedirectStatuses = new Set([ 301, 302, 303, 307, 308 ]);
+
 // The Fetch standard names only Authorization, because a web page can't set the
 // other two. Callers can here, and they are credentials just the same.
 const kCredentialHeaders = new Set([ 'authorization', 'cookie', 'proxy-authorization' ]);
@@ -173,6 +176,71 @@ class HttpClient {
         };
     }
 
+    // Send the next request once the redirect response has ended.
+    #followRedirect(client, status, location) {
+        this.#redirectCount++;
+
+        if (this.#redirectCount > kMaxRedirects) {
+            this.#failResponse(client, 'TOO_MANY_REDIRECTS');
+
+            return;
+        }
+
+        // The stream is already being read and can't be sent again. The
+        // standard makes this an error for POST with 301 and 302 too, although
+        // those would drop the body.
+        if (this._streaming && status !== 303) {
+            this.#failResponse(client, 'REDIRECT_FAILED',
+                'a ReadableStream body cannot be sent again after a redirect');
+
+            return;
+        }
+
+        client.ondata = null;
+
+        client.oncomplete = error => {
+            if (error) {
+                this._oncomplete?.(error);
+
+                return;
+            }
+
+            let target;
+
+            // Resolve relative URLs.
+            try {
+                target = new URL(location, this.#url);
+            } catch {
+                this._oncomplete?.('REDIRECT_FAILED');
+
+                return;
+            }
+
+            // Removed for good, not just for this hop: a later redirect back to
+            // the original origin must not get it either.
+            // https://fetch.spec.whatwg.org/#http-redirect-fetch
+            if (target.origin !== new URL(this.#url).origin) {
+                this.#removeHeaders(kCredentialHeaders);
+            }
+
+            this.#url = target.href;
+
+            const becomesGet = status === 303
+                ? this.#method !== 'GET' && this.#method !== 'HEAD'
+                : (status === 301 || status === 302) && this.#method === 'POST';
+
+            if (becomesGet) {
+                this.#method = 'GET';
+                this.#body = null;
+                this._streaming = false;
+                this.#removeHeaders(kBodyHeaders);
+            }
+
+            // Reconnect to the new URL.
+            this.#connect();
+        };
+    }
+
     #removeHeaders(names) {
         this.#headers = this.#headers.filter(([ name ]) => !names.has(name.toLowerCase()));
     }
@@ -204,106 +272,52 @@ class HttpClient {
         }
 
         client.onstatus = status => {
-            // Check for redirect.
-            if (status >= 300 && status < 400) {
-                if (this.#redirectMode === 'error') {
-                    this.#failResponse(client, 'REDIRECT_ERROR');
+            if (this.#redirectMode === 'manual' || !kRedirectStatuses.has(status)) {
+                this._onstatus?.(status);
 
-                    return;
-                }
-
-                if (this.#redirectMode === 'follow') {
-                    this.#redirectCount++;
-
-                    if (this.#redirectCount > kMaxRedirects) {
-                        this.#failResponse(client, 'TOO_MANY_REDIRECTS');
-
-                        return;
-                    }
-
-                    // The stream is already being read and can't be sent again.
-                    // The standard makes this an error for POST with 301 and 302
-                    // too, although those would drop the body.
-                    if (this._streaming && status !== 303) {
-                        this.#failResponse(client, 'REDIRECT_FAILED',
-                            'a ReadableStream body cannot be sent again after a redirect');
-
-                        return;
-                    }
-
-                    // Collect the Location header from the redirect response.
-                    let location = null;
-
-                    client.onheader = (name, value) => {
-                        if (name.toLowerCase() === 'location') {
-                            location = value;
-                        }
-                    };
-
-                    client.onheadersend = () => {
-                        // Swallow the redirect response headers.
-                    };
-
-                    client.ondata = () => {
-                        // Swallow redirect body.
-                    };
-
-                    client.oncomplete = error => {
-                        if (error) {
-                            this._oncomplete?.(error);
-
-                            return;
-                        }
-
-                        if (!location) {
-                            // No Location header, shouldn't happen but treat as error.
-                            this._oncomplete?.('REDIRECT_FAILED');
-
-                            return;
-                        }
-
-                        let target;
-
-                        // Resolve relative URLs.
-                        try {
-                            target = new URL(location, this.#url);
-                        } catch {
-                            this._oncomplete?.('REDIRECT_FAILED');
-
-                            return;
-                        }
-
-                        // Removed for good, not just for this hop: a later redirect
-                        // back to the original origin must not get it either.
-                        // https://fetch.spec.whatwg.org/#http-redirect-fetch
-                        if (target.origin !== new URL(this.#url).origin) {
-                            this.#removeHeaders(kCredentialHeaders);
-                        }
-
-                        this.#url = target.href;
-
-                        const becomesGet = status === 303
-                            ? this.#method !== 'GET' && this.#method !== 'HEAD'
-                            : (status === 301 || status === 302) && this.#method === 'POST';
-
-                        if (becomesGet) {
-                            this.#method = 'GET';
-                            this.#body = null;
-                            this._streaming = false;
-                            this.#removeHeaders(kBodyHeaders);
-                        }
-
-                        // Reconnect to the new URL.
-                        this.#connect();
-                    };
-
-                    return;
-                }
-
-                // "manual" mode: fall through, deliver the 3xx response as-is.
+                return;
             }
 
-            this._onstatus?.(status);
+            if (this.#redirectMode === 'error') {
+                this.#failResponse(client, 'REDIRECT_ERROR');
+
+                return;
+            }
+
+            // Without a Location the caller gets this response, so hold it back
+            // until all the headers are in.
+            const headers = [];
+            let location = null;
+            let responseUrl;
+
+            client.onurl = url => {
+                responseUrl = url;
+            };
+
+            client.onheader = (name, value) => {
+                headers.push([ name, value ]);
+
+                if (name.toLowerCase() === 'location') {
+                    location = value;
+                }
+            };
+
+            client.onheadersend = () => {
+                if (location !== null) {
+                    this.#followRedirect(client, status, location);
+
+                    return;
+                }
+
+                this._onstatus?.(status);
+                this._onurl?.(responseUrl);
+
+                for (const [ name, value ] of headers) {
+                    this._onheader?.(name, value);
+                }
+
+                this._onheadersend?.();
+            };
         };
 
         client.onurl = url => {
