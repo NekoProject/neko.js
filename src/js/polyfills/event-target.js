@@ -604,14 +604,9 @@ class EventTarget {
         // Set the current target.
         data.currentTarget = self;
 
-        // If listeners aren't registered, terminate.
         const listeners = getListeners(self);
         const eventName = event.type;
         let node = listeners.get(eventName);
-
-        if (!node) {
-            return true;
-        }
 
         // Listeners added from here on wait for the next dispatch. Their nodes come
         // last in the list and have a higher id.
