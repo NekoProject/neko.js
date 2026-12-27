@@ -391,9 +391,13 @@ int ffi_type_to_buffer(JSContext *ctx, JSValue val, ffi_type *type, uint8_t *buf
                 return sizeof(int64_t);
                 break;
             case FFI_TYPE_POINTER:
-                if (JS_IsNull(val)) {
+                if (JS_IsNull(val) || JS_IsUndefined(val)) {
                     *(void **) buf = NULL;
                     return sizeof(void *);
+                }
+                if (!JS_IS_PTR(ctx, val)) {
+                    JS_ThrowTypeError(ctx, "expected a native pointer or null");
+                    return -1;
                 }
                 JS_TO_UINTPTR_T(ctx, (void *) buf, val);
                 return sizeof(void *);
@@ -739,7 +743,8 @@ static JSValue js_ffi_cif_call(JSContext *ctx, JSValue this_val, int argc, JSVal
  *   - integer/float scalars: converted directly from JS numbers
  *   - FFI_TYPE_POINTER: accepts NativePointer (opaque), null, or Uint8Array (buffer)
  *   - string args: marked by a flags bitmask (bit i set = arg i is string)
- *     JS string -> JS_ToCString, pointer to that cstring is passed, freed after call
+ *     NativePointer or null as above, anything else -> JS_ToCString, pointer to that
+ *     cstring is passed, freed after call
  *   - buffer args: Uint8Array -> pointer to underlying data
  *   - callback args: JSCallback -> the address of its native closure
  *
@@ -817,6 +822,15 @@ static JSValue js_ffi_cif_fast_call(JSContext *ctx, JSValue this_val, int argc, 
         aval[i] = &arg_storage[i];
 
         if (string_mask & (1u << i)) {
+            if (JS_IsNull(val) || JS_IsUndefined(val)) {
+                arg_storage[i].p = NULL;
+                continue;
+            }
+            void *p = JS_GetOpaque(val, tjs__class_id(ctx, TJS_CLASS_FFI_POINTER));
+            if (p) {
+                arg_storage[i].p = p;
+                continue;
+            }
             const char *s = JS_ToCString(ctx, val);
             if (!s) {
                 goto fail;
@@ -914,7 +928,7 @@ static JSValue js_ffi_cif_fast_call(JSContext *ctx, JSValue this_val, int argc, 
             }
 #endif
             case FFI_TYPE_POINTER:
-                if (JS_IsNull(val)) {
+                if (JS_IsNull(val) || JS_IsUndefined(val)) {
                     arg_storage[i].p = NULL;
                 } else {
                     void *p = JS_GetOpaque(val, tjs__class_id(ctx, TJS_CLASS_FFI_POINTER));

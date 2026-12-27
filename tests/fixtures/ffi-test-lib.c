@@ -146,6 +146,55 @@ FFI_TEST_EXPORT char* sprint_str_test(struct str_test* t){
 	return str;
 }
 
+FFI_TEST_EXPORT char* sprint_str_byval_test(struct str_test t){
+	return sprint_str_test(&t);
+}
+
+FFI_TEST_EXPORT struct str_test return_str_test(int n){
+	struct str_test t = { n ? "static text" : NULL, n };
+	return t;
+}
+
+FFI_TEST_EXPORT int string_length(const char* s){
+	return s ? (int)strlen(s) : -1;
+}
+
+FFI_TEST_EXPORT int string_length_if(const char* s, uint32_t flag){
+	return flag ? string_length(s) : -2;
+}
+
+FFI_TEST_EXPORT int first_byte(const unsigned char* data, uint32_t flag){
+	return data && flag ? data[0] : -1;
+}
+
+struct names{
+	char* list[3];
+	int count;
+};
+
+FFI_TEST_EXPORT char* join_names(struct names* n){
+	static char str[255];
+	str[0] = '\0';
+	for(int i = 0; i < n->count; i++){
+		strcat(str, n->list[i] ? n->list[i] : "(null)");
+		strcat(str, ";");
+	}
+	return str;
+}
+
+FFI_TEST_EXPORT int call_with_pointer(int (*fun)(void*), void* p){
+	return fun(p);
+}
+
+FFI_TEST_EXPORT int call_string_callback(const char* (*fun)(void)){
+	return string_length(fun());
+}
+
+FFI_TEST_EXPORT int call_struct_callback(struct str_test (*fun)(void)){
+	struct str_test t = fun();
+	return string_length(t.s) + t.n;
+}
+
 /* The `{ T* data; size_t len }` shape: a pointer to a run of elements plus its
  * count, which is what defineStruct's [ elementType ] fields pack into. */
 struct byte_span{

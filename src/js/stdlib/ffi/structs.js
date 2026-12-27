@@ -8,35 +8,19 @@
 // offsets, the size and the alignment here, instead of a JS loop assuming
 // `align == size` on a little-endian machine.
 
+import { copyBytes, release, retain } from './targets.js';
+
 // Whether this machine is little-endian, probed rather than assumed: DataView
 // reads big-endian by default, so a 1 that reads back as 1 means a big-endian
 // host.
 const LE = new DataView(new Uint16Array([ 1 ]).buffer).getUint16(0) !== 1;
 
 export default function buildDefineStruct(
-    { AdvancedType, ArrayType, StructType, types, resolveType, typeName, createPointer, bufferToPointer, isPointer }) {
+    { AdvancedType, ArrayType, StructType, elementType, types, resolveType, typeName, createPointer, bufferToPointer,
+        isPointer }) {
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     const pointerSize = types.pointer.size;
-
-    // Maps the ArrayBuffer holding packed struct bytes to the buffers whose
-    // addresses were written into it, as an object keyed by the offset of the address.
-    // A raw address is invisible to the GC, so without this a cstring field's bytes
-    // could be collected while C still holds the pointer. An address that is
-    // overwritten lets go of its buffer, or a struct that is packed into the same bytes
-    // over and over would keep all of them.
-    //
-    // Not a Map: the hash QuickJS has for integers makes one with 1000 of them 40 times
-    // slower than an object.
-    const retainedTargets = new WeakMap();
-
-    function release(view, off) {
-        const targets = retainedTargets.get(view.buffer);
-
-        if (targets) {
-            delete targets[view.byteOffset + off];
-        }
-    }
 
     function readAddress(view, off) {
         return pointerSize === 8 ? view.getBigUint64(off, LE) : BigInt(view.getUint32(off, LE));
@@ -53,21 +37,13 @@ export default function buildDefineStruct(
     // Point the address at `off` to `target`, a buffer that lives as long as the
     // address is there.
     function writeTarget(view, off, target) {
-        const owner = view.buffer;
-        let targets = retainedTargets.get(owner);
-
-        if (!targets) {
-            targets = { __proto__: null };
-            retainedTargets.set(owner, targets);
-        }
-
         writeAddress(view, off, bufferToPointer(target).value);
-        targets[view.byteOffset + off] = target;
+        retain(view.buffer, view.byteOffset + off, target);
     }
 
     function writeNull(view, off) {
         writeAddress(view, off, 0n);
-        release(view, off);
+        release(view.buffer, view.byteOffset + off);
     }
 
     // A DataView accessor pair per scalar type, keyed by the resolved type
@@ -152,7 +128,7 @@ export default function buildDefineStruct(
             }
 
             writeAddress(v, o, p.value);
-            release(v, o);
+            release(v.buffer, v.byteOffset + o);
         },
     });
 
@@ -373,11 +349,15 @@ export default function buildDefineStruct(
     // of the struct bytes.
     function inlineArrayAccessors(type) {
         const size = type.size;
+        const addresses = addressesIn(type);
 
         return {
             get: (v, o) => type.fromBuffer(new Uint8Array(v.buffer, v.byteOffset + o, size)),
             set: (v, o, value) => {
-                new Uint8Array(v.buffer, v.byteOffset + o, size).set(type.toBuffer(value));
+                const bytes = type.toBuffer(value);
+
+                releaseAll(v, o, addresses);
+                copyBytes(new Uint8Array(v.buffer, v.byteOffset + o, size), 0, bytes);
             },
         };
     }
@@ -604,15 +584,31 @@ export default function buildDefineStruct(
         return type instanceof ArrayOf || options.asPointer ? pointerSize : type.size;
     }
 
-    // Where a field holds addresses, as offsets from its own.
-    function fieldAddresses(type, options) {
-        const layout = layoutType(type, options);
-
-        if (layout === types.pointer || layout === types.string) {
-            return [ 0 ];
+    // Where a value of a type holds addresses, as offsets from its start.
+    function addressesIn(type) {
+        if (type instanceof StructDef) {
+            return structAddresses(type);
         }
 
-        return layout instanceof StructDef ? structAddresses(layout) : [];
+        if (type instanceof StructType) {
+            return type.fields.flatMap(([ , t ], i) => addressesIn(t).map(at => type.ffiType.offsets[i] + at));
+        }
+
+        if (type instanceof ArrayType) {
+            const element = elementType(type);
+            const addresses = addressesIn(element);
+
+            return addresses.length === 0 ? [] : Array.from({ length: type.length }, (_, i) =>
+                addresses.map(at => i * element.size + at)).flat();
+        }
+
+        return (type.ffiType ?? type) === types.pointer ? [ 0 ] : [];
+    }
+
+    function releaseAll(view, off, addresses) {
+        for (let i = 0; i < addresses.length; i++) {
+            release(view.buffer, view.byteOffset + off + addresses[i]);
+        }
     }
 
     function resolveFieldType(name, type) {
@@ -661,10 +657,7 @@ export default function buildDefineStruct(
     function zeroFiller(size, addresses) {
         return (view, at) => {
             new Uint8Array(view.buffer, view.byteOffset + at, size).fill(0);
-
-            for (let i = 0; i < addresses.length; i++) {
-                release(view, at + addresses[i]);
-            }
+            releaseAll(view, at, addresses);
         };
     }
 
@@ -868,12 +861,12 @@ export default function buildDefineStruct(
             this.#fields = Object.freeze(resolved.map(([ field, type ]) => Object.freeze([ field, type ])));
             this.#arrays = new Map();
             this.#addresses = resolved.flatMap(([ , type, options ], i) =>
-                fieldAddresses(type, options).map(address => offsets[i] + address));
+                addressesIn(layoutType(type, options)).map(at => offsets[i] + at));
             this.#layout = resolved.map(([ field, type, options ], i) => {
                 const offset = offsets[i];
                 const storage = fieldStorage(type, options);
                 const counter = counterFor(field, offset);
-                const { get, set, zero = zeroFiller(storage, fieldAddresses(type, options)) } =
+                const { get, set, zero = zeroFiller(storage, addressesIn(layoutType(type, options))) } =
                     fieldAccessors(field, type, options, counter);
                 const { unpackTransform } = options;
 

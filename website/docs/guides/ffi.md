@@ -94,7 +94,9 @@ marshal a JS boolean, and anything nonzero reads back as `true`. A
 
 `'string'` arguments are transparently converted from a JS string to a
 NUL-terminated `char *`, and `'string'` return values are read back into a JS
-string. For raw memory, pass a `Uint8Array` as a `'buffer'`:
+string. A NULL pointer is `null` in both directions, and a
+[`NativePointer`](#pointers) is passed as it is. For raw memory, pass a
+`Uint8Array` as a `'buffer'`:
 
 ```javascript
 import { dlopen, bufferToString } from 'neko:ffi';
@@ -706,8 +708,8 @@ marshal plain objects just as well —
 
 For a struct you describe yourself, reach for `defineStruct`: it takes the field
 list rather than a type object per field, gives you `pack` / `unpack` on their
-own, and covers the shapes `StructType` has no notion of — strings, enums,
-counted arrays, defaults, optional fields.
+own, and covers the shapes `StructType` has no notion of — enums, counted strings
+and arrays, defaults, optional fields.
 
 ## Callbacks
 
@@ -732,6 +734,16 @@ close();
 
 For a callback that returns nothing, pass `types.void` as the first argument.
 Whatever the function returns is then ignored.
+
+A callback can return a pointer, but not a JS string or a `Uint8Array`: C may use
+the memory at any time after the callback returned, and nothing would keep it
+alive for that long. Return a pointer to memory that you hold on to instead. The
+same goes for the strings in a struct that a callback returns.
+
+```javascript
+const name = stringToBuffer('neko\0'); // has to outlive every use in C
+const getName = new JSCallback(types.pointer, [], () => bufferToPointer(name));
+```
 
 Keep the `JSCallback` alive for as long as C might call it; if it is garbage
 collected, the function pointer becomes dangling.
@@ -1020,9 +1032,9 @@ close();
 ```
 
 A struct from that map is a [`StructType`](#where-structtype-still-fits): it
-marshals plain objects as an argument or a return value, but it knows nothing of
-the string, enum and counted-array shapes [`defineStruct`](#structs) adds.
-Describe the struct with `defineStruct` too when you want those.
+marshals plain objects as an argument or a return value, strings included, but it
+knows nothing of the enum and counted-array shapes [`defineStruct`](#structs)
+adds. Describe the struct with `defineStruct` too when you want those.
 
 ## Error handling
 

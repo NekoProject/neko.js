@@ -3,6 +3,7 @@ const ffiInt = core.ffi_load_native();
 
 import buildAstToSymbols, { parseCProto } from './ffiutils.js';
 import buildDefineStruct from './structs.js';
+import { copyBytes, pointsIntoJS, retain } from './targets.js';
 
 const suffixMap = { macOS: 'dylib', Windows: 'dll' };
 
@@ -102,6 +103,16 @@ export class AdvancedType {
     }
 }
 
+// The address of an argument that is memory already, or null. The caller holds on to it
+// during the call. As in fast_call, a Uint8Array will do for any pointer.
+function argumentAddress(type, value) {
+    if (value instanceof Uint8Array && (type === types.pointer || type === types.buffer)) {
+        return ffiInt.getArrayBufPtr(value);
+    }
+
+    return value instanceof Pointer && type instanceof PointerType ? value.addr : null;
+}
+
 class CFunction {
     // Holding the DlSymbol keeps the library it came from loaded (see kLib).
     #symbol;
@@ -129,8 +140,10 @@ class CFunction {
         const args = [];
 
         for (const i in argsJs) {
+            const type = this.#argtypes[i];
+
             ctx[i] = {};
-            args[i] = this.#argtypes[i].toBuffer(argsJs[i], ctx[i]);
+            args[i] = argumentAddress(type, argsJs[i]) ?? type.toBuffer(argsJs[i], ctx[i]);
         }
 
         const ret = this.#cif.call(nativeSymbol(this.#symbol), ...args);
@@ -139,6 +152,17 @@ class CFunction {
 
         return this.#rtype.fromBuffer(ret, ctx['ret']);
     }
+}
+
+const encoder = new TextEncoder();
+
+// The bytes of an address, which keep what it points at alive.
+function addressBytes(pointer, target) {
+    const bytes = ffiInt.type_pointer.toBuffer(pointer);
+
+    retain(bytes.buffer, bytes.byteOffset, target);
+
+    return bytes;
 }
 
 // A single shared instance: dlopen()'s fast-path check compares argument types
@@ -150,7 +174,7 @@ const jscallbackType = new AdvancedType(ffiInt.type_pointer, {
             throw new Error('not a JSCallback');
         }
 
-        return jsc.addr;
+        return addressBytes(jsc.addr, jsc);
     },
     fromBuffer: () =>{
         throw new Error('JSCallback as a return is not supported!');
@@ -187,25 +211,26 @@ export const types = {
     ssize: ffiInt.type_ssize,
 
     string: new AdvancedType(ffiInt.type_pointer, {
-        toBuffer: (str, ctx)=>{
-            ctx.buf = (new TextEncoder()).encode(str+'\0');
+        // What fast_call does with a string argument, see js_ffi_cif_fast_call.
+        toBuffer: value => {
+            if (value === null || value === undefined || ffiInt.isPointer(value)) {
+                return ffiInt.type_pointer.toBuffer(value);
+            }
 
-            // cstrings are pointers char*, the pointer itself is the argument, and since ffi expects pointers
-            // to the argument data, so we effectively need a char**.
-            // If we return the ptr to the buffer, the C code will handle the allocation for us.
-            return ffiInt.getArrayBufPtr(ctx.buf);
+            const chars = encoder.encode(value + '\0');
+
+            return addressBytes(ffiInt.getArrayBufPtr(chars), chars);
         },
-        fromBuffer: buf=>{
-            const ptr = ffiInt.type_pointer.fromBuffer(buf); // char*
-            const str = ffiInt.getCString(ptr); // string
+        fromBuffer: buf => {
+            const ptr = ffiInt.type_pointer.fromBuffer(buf);
 
-            return str;
+            return ptr === null ? null : ffiInt.getCString(ptr);
         },
         name: 'string'
     }),
 
     buffer: new AdvancedType(ffiInt.type_pointer, {
-        toBuffer: buf => ffiInt.getArrayBufPtr(buf),
+        toBuffer: buf => addressBytes(ffiInt.getArrayBufPtr(buf), buf),
         fromBuffer: () =>{
             throw new Error('type buffer cannot be used as a return type, since the size is not known!');
         },
@@ -380,7 +405,7 @@ export class PointerType extends AdvancedType {
     }
     toBuffer(data, ctx = {}) {
         if (data instanceof Pointer) {
-            return types.pointer.toBuffer(data.addr, ctx);
+            return addressBytes(data.addr, data);
         }
 
         // Only a native pointer (NativePointer) or null can be marshalled as a
@@ -423,9 +448,14 @@ export class StructType extends AdvancedType {
 
                     // eslint-disable-next-line no-prototype-builtins
                     if (obj.hasOwnProperty(field)) {
-                        let sbuf = type.toBuffer(obj[field], ctx);
+                        const bytes = type.toBuffer(obj[field], ctx);
 
-                        buf.set(sbuf, offsets[i]);
+                        // The types of libffi itself have nothing to keep alive.
+                        if (type instanceof AdvancedType) {
+                            copyBytes(buf, offsets[i], bytes);
+                        } else {
+                            buf.set(bytes, offsets[i]);
+                        }
                     }
                 }
 
@@ -453,13 +483,21 @@ export class StructType extends AdvancedType {
     }
 }
 
+// Module-private accessor for the type of the elements, for structs.js.
+let elementType;
+
 export class ArrayType extends AdvancedType {
     #element;
     #length;
     #ffiStruct;
 
+    static {
+        elementType = arrayType => arrayType.#element;
+    }
+
     constructor(type, length, name) {
         const ffisz = type.size;
+        const isAdvanced = type instanceof AdvancedType;
 
         super(type.ffiType ?? type, {
             toBuffer: (arr, ctx)=>{
@@ -470,9 +508,13 @@ export class ArrayType extends AdvancedType {
                 const buf = new Uint8Array(ffisz*length);
 
                 for (let i=0; i<arr.length; i++) {
-                    let sbuf = type.toBuffer(arr[i], ctx);
+                    const bytes = type.toBuffer(arr[i], ctx);
 
-                    buf.set(sbuf, i*ffisz);
+                    if (isAdvanced) {
+                        copyBytes(buf, i*ffisz, bytes);
+                    } else {
+                        buf.set(bytes, i*ffisz);
+                    }
                 }
 
                 return buf;
@@ -554,9 +596,22 @@ export class JSCallback {
             const ret = func(...arr);
 
             // As in C, there is no result to convert, whatever the function returned.
-            if (ffiReturnType !== types.void) {
-                return rtype.toBuffer(ret);
+            if (ffiReturnType === types.void) {
+                return;
             }
+
+            const bytes = rtype.toBuffer(ret);
+
+            // Memory that belongs to a Pointer or a JSCallback is the caller's to keep, as
+            // for an argument. Nobody can keep the characters of a string: C may use them
+            // at any time after this returns.
+            if (pointsIntoJS(bytes.buffer)) {
+                throw new TypeError(
+                    'a JSCallback cannot return a string or a buffer, because nothing would keep its memory alive; ' +
+                    'return a native pointer to memory that you keep, or null');
+            }
+
+            return bytes;
         };
 
         this.#cif = new ffiInt.FfiCif(ffiReturnType, ...argtypes.map(t => t.ffiType ?? t));
@@ -576,13 +631,15 @@ export class JSCallback {
 // reads back as an address, since what it points at may just as well be a C function.
 const functionPointer = new AdvancedType(types.pointer, {
     toBuffer: value => {
-        const addr = value instanceof JSCallback ? value.addr : value;
+        if (value instanceof JSCallback) {
+            return jscallbackType.toBuffer(value);
+        }
 
-        if (addr !== null && !ffiInt.isPointer(addr)) {
+        if (value !== null && !ffiInt.isPointer(value)) {
             throw new TypeError('a function pointer takes a JSCallback, a native pointer, or null');
         }
 
-        return types.pointer.toBuffer(addr);
+        return types.pointer.toBuffer(value);
     },
     name: 'function*',
 });
@@ -658,6 +715,7 @@ export const { defineStruct, defineEnum, allocStruct } = buildDefineStruct({
     AdvancedType,
     ArrayType,
     StructType,
+    elementType,
     types,
     resolveType,
     typeName,

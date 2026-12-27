@@ -176,7 +176,8 @@ declare module 'neko:ffi'{
         size: SimpleType<number>,
         ssize: SimpleType<number>,
 
-        string: SimpleType<string>,
+        /** A `char *`. A NULL pointer marshals to and from `null`. */
+        string: SimpleType<string | null>,
 
         buffer: SimpleType<Uint8Array>,
 
@@ -550,6 +551,14 @@ declare module 'neko:ffi'{
     export function errno(): number;
     export function strerror(err?: number): string;
     export class JSCallback<RT = unknown, AT extends unknown[] = unknown[]>{
+        /**
+         * @param rtype - What the function returns to C. With a pointer type,
+         *     return a {@link NativePointer} to memory that you keep, or `null`:
+         *     a string or a `Uint8Array` is a `TypeError`, since nothing would
+         *     keep it alive.
+         * @param argtypes - The types of the arguments that C passes.
+         * @param func - Called with the converted arguments.
+         */
         constructor(rtype: SimpleType<RT>, argtypes: { [key in keyof AT]: SimpleType<AT[key]> }, func: (...args: AT) => RT);
         readonly addr: NativePointer;
     }
