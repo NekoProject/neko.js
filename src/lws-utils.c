@@ -692,10 +692,8 @@ static void tjs__lws_init(TJSRuntime *qrt) {
 void tjs__lws_keepalive_init(TJSRuntime *qrt) {
     /* Stays unrefed when idle so the loop can exit, gets refed while client
      * connections are in flight to prevent the loop from exiting during async
-     * DNS resolution. Owned by the runtime rather than the lazily (re)created
-     * lws context: JS running during the teardown drain can re-create the
-     * context while a previous close of this handle is still pending, and
-     * re-initializing a closing handle corrupts the loop's handle queue. */
+     * DNS resolution. Owned by the runtime, which closes it at teardown, rather
+     * than by the lazily created lws context. */
     CHECK_EQ(uv_async_init(&qrt->loop, &qrt->lws.keepalive, tjs__lws_keepalive_cb), 0);
     uv_unref((uv_handle_t *) &qrt->lws.keepalive);
     qrt->lws.active_conns = 0;

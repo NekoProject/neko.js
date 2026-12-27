@@ -1,5 +1,5 @@
 // Middle worker: terminates a leaf worker whose digest is still running, so the
-// leaf runtime is torn down (and its JS run) on this worker's thread.
+// leaf runtime is torn down on this worker's thread.
 import path from 'tjs:path';
 
 self.onmessage = async () => {

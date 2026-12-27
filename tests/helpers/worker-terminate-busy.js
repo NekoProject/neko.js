@@ -1,7 +1,7 @@
 // Terminates (or, with "parent-throw", abandons via an uncaught error) a worker
 // that is stuck in a synchronous busy loop. The mode picks where the loop runs.
-// The "drain-*" modes stop the worker while a threadpool digest is in flight,
-// so the busy loop runs in its continuation, during the teardown drain.
+// The "drain-*" modes stop the worker while a threadpool digest is in flight whose
+// continuation would be the busy loop.
 const mode = tjs.args.at(-1);
 
 const prelude = 'self.onerror = e => console.error(\'worker onerror\', e.message);'

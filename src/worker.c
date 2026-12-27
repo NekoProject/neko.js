@@ -271,12 +271,6 @@ static void worker_reap(TJSWorker *w) {
         /* Aborts JS that never returns to the worker's loop (a busy loop). */
         tjs__runtime_terminate(w->wrt);
         CHECK_EQ(uv_thread_join(&w->tid), 0);
-        /* TJS_FreeRuntime drains the worker's loop on this (the parent's) thread,
-         * and the drain runs JS (e.g. the continuation of a threadpool request
-         * that was in flight). Keep the interrupt handler installed: `terminating`
-         * is set on every path here, so that JS is aborted at its next interrupt
-         * poll instead of possibly hanging this thread. The handler only reads the
-         * atomic flag, so it is safe to call from here. */
         TJS_FreeRuntime(w->wrt);
         w->wrt = NULL;
     }
@@ -476,6 +470,7 @@ static JSValue tjs_worker_terminate(JSContext *ctx, JSValue this_val, int argc, 
 static JSValue tjs_worker_self_close(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
+    qrt->closing = true;
     TJS_Stop(qrt);
     return JS_UNDEFINED;
 }

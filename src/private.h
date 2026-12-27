@@ -76,12 +76,11 @@ typedef struct {
  * pin on TJSRuntime.handle_pins so teardown can drop it. `obj` is JS_UNDEFINED
  * (and the pin unlinked) when idle.
  *
- * `detach` quiesces the handle at the start of teardown so it stops running JS
- * during shutdown without a global flag. It must not touch the pin itself. Its
- * job depends on who owns the handle's close: lws-backed handles clear their JS
- * callbacks (lws closes them later, via lws_context_destroy), while libuv-backed
- * handles begin closing (maybe_close), so their close does not depend on the GC
- * collecting the wrapper. See tjs__detach_handles in vm.c. */
+ * `detach` quiesces the handle at the start of teardown. It must not touch the
+ * pin itself. Its job depends on who owns the handle's close: lws-backed handles
+ * clear their JS callbacks (lws closes them later, via lws_context_destroy),
+ * while libuv-backed handles begin closing (maybe_close), so their close does not
+ * depend on the GC collecting the wrapper. See tjs__detach_handles in vm.c. */
 typedef struct TJSHandlePin {
     struct list_head link;
     JSValue obj;
@@ -153,8 +152,11 @@ struct TJSRuntime {
     /* Set by the parent thread when it reaps the worker; read by the worker's
      * interrupt handler to abort JS that never yields to the loop. */
     atomic_bool terminating;
+    /* Set by self.close(): the callback that called it still finishes. */
+    bool closing;
+    /* Set once TJS_FreeRuntime has begun. */
+    bool tearing_down;
     bool draining_microtasks;
-    bool microtasks_stopped;
     /* How many callbacks and microtask runs are on the stack. A native that JS calls
      * can call a handler before it returns (e.g. when aborting a fetch closes its
      * connection), and the JS around it may still handle a promise that is rejected
@@ -164,9 +166,7 @@ struct TJSRuntime {
      * returns. JS_UNINITIALIZED when there is none, since JS can throw undefined.
      * It can't stay QuickJS's pending exception: the next `catch` would take it.
      *
-     * TJS_Stop only takes effect on the next loop iteration, so callbacks that are
-     * already due still fire. While this is set they must not call into JS, which
-     * could even hide the error by calling tjs.exit(0). */
+     * JS could hide it by calling tjs.exit(0): see tjs__can_run_js. */
     JSValue uncaught_error;
 #ifdef TJS_HAVE_WASM
     struct {
@@ -229,6 +229,20 @@ struct TJSRuntime {
 
 static inline bool tjs__has_uncaught_error(TJSRuntime *qrt) {
     return !JS_IsUninitialized(qrt->uncaught_error);
+}
+
+/* False once the runtime has stopped. Native code still gets called back after that:
+ * TJS_Stop only takes effect on the next loop iteration, and TJS_FreeRuntime waits for
+ * the requests in flight. As in Node.js, none of it may run JS any more. */
+static inline bool tjs__can_run_js(TJSRuntime *qrt) {
+    return !qrt->tearing_down && !tjs__has_uncaught_error(qrt) && !atomic_load(&qrt->terminating);
+}
+
+/* Whether a callback may call into JS. Every one that does must check this first;
+ * tjs_call_handler does it. After self.close() only the callback that is already
+ * running goes on, with the handlers nested in it and its microtasks. */
+static inline bool tjs__can_run_callback(TJSRuntime *qrt) {
+    return tjs__can_run_js(qrt) && !(qrt->closing && qrt->callback_depth == 0);
 }
 
 static inline JSClassID tjs__class_id(JSContext *ctx, TJSClass c) {

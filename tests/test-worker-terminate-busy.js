@@ -1,8 +1,8 @@
 // terminate() aborts a worker stuck in synchronous JS instead of blocking the
 // parent forever, and the abort is silent: no error event and nothing on stderr.
-// An uncaught error in the parent tears a busy worker down the same way. JS that
-// the teardown drain runs (on the parent thread) is aborted too, whether the
-// worker was terminated or closed itself.
+// An uncaught error in the parent tears a busy worker down the same way. A digest in
+// flight doesn't block the parent either, although the code awaiting it never returns,
+// whether the worker was terminated or closed itself.
 import assert from 'tjs:assert';
 import path from 'tjs:path';
 

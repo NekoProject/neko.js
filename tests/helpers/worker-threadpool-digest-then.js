@@ -1,8 +1,8 @@
-// Leaf worker: its digest continuation only runs during the teardown drain,
-// which happens on the thread of the worker that terminates us.
+// Leaf worker: still has a digest in flight when it is terminated, so the code
+// awaiting that must not run.
 self.onmessage = () => {
     crypto.subtle.digest('SHA-512', new Uint8Array(8 * 1024 * 1024)).then(() => {
-        console.log('DRAIN-JS-RAN');
+        console.log('digest continuation ran');
     });
     self.postMessage('started');
 };

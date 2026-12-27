@@ -185,7 +185,7 @@ void tjs_dump_error1(JSContext *ctx, JSValue exception_val) {
 void tjs_call_handler(JSContext *ctx, JSValue func, int argc, JSValue *argv) {
     JSValue ret, func1;
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
-    if (tjs__has_uncaught_error(qrt)) {
+    if (!tjs__can_run_callback(qrt)) {
         return;
     }
     qrt->callback_depth++;
@@ -218,9 +218,12 @@ void TJS_ClearPromise(JSContext *ctx, TJSPromise *p) {
 }
 
 void TJS_SettlePromise(JSContext *ctx, TJSPromise *p, bool is_reject, JSValue arg) {
-    JSValue ret = JS_Call(ctx, p->rfuncs[is_reject], JS_UNDEFINED, 1, &arg);
+    /* Resolving with an object looks up its `then`, which can be a getter. */
+    if (tjs__can_run_callback(TJS_GetRuntime(ctx))) {
+        JSValue ret = JS_Call(ctx, p->rfuncs[is_reject], JS_UNDEFINED, 1, &arg);
+        JS_FreeValue(ctx, ret); /* XXX: what to do if exception ? */
+    }
     JS_FreeValue(ctx, arg);
-    JS_FreeValue(ctx, ret); /* XXX: what to do if exception ? */
     JS_FreeValue(ctx, p->rfuncs[0]);
     JS_FreeValue(ctx, p->rfuncs[1]);
     JS_FreeValue(ctx, p->p);

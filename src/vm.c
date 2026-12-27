@@ -559,8 +559,7 @@ static void uv__stop(uv_async_t *handle) {
     uv_stop(&qrt->loop);
 }
 
-/* Polled by QuickJS while JS executes: on the worker thread, and on the parent
- * thread while TJS_FreeRuntime drains a reaped worker's loop. */
+/* Polled by QuickJS while JS executes. */
 static int tjs__worker_interrupt_handler(JSContext *ctx, void *opaque) {
     TJSRuntime *qrt = opaque;
     return atomic_load(&qrt->terminating);
@@ -776,8 +775,7 @@ void tjs__req_pin_release(JSContext *ctx, TJSReqPin *rp) {
     }
 }
 
-/* Run every registered pin's `detach` hook at the very start of teardown (and
- * again from the drain, for pins JS registered after this first pass). The
+/* Run every registered pin's `detach` hook at the very start of teardown. The
  * hook quiesces the handle so nothing dispatches into the half-torn-down
  * runtime, but its exact job differs by who owns the handle's close:
  *  - lws-backed handles (httpclient, ws): lws owns the close
@@ -805,8 +803,7 @@ void tjs__release_pins(TJSRuntime *qrt) {
      * list into a local head first, then release each entry: a wrapper stays
      * alive via its own pin until we free it, so the move frees nothing, and the
      * release pass no longer walks the shared list — a cascading finalizer that
-     * touches handle_pins can't corrupt the traversal. This runs again for each
-     * drain iteration of TJS_FreeRuntime that finds pins JS registered late. */
+     * touches handle_pins can't corrupt the traversal. */
     struct list_head pins;
     list_splice_init(&pins, &qrt->handle_pins);
     while (!list_empty(&pins)) {
@@ -818,9 +815,7 @@ void tjs__release_pins(TJSRuntime *qrt) {
     }
 }
 
-/* Safe to call again: a fetch / WebSocket / serve during the teardown drain
- * lazily re-creates the context (tjs__lws_init), which also re-parses
- * no_proxy. Must not run inside an lws callback (see lws-evlib.c). */
+/* Must not run inside an lws callback (see lws-evlib.c). */
 static void tjs__lws_teardown(TJSRuntime *qrt) {
     if (qrt->lws.ctx) {
         lws_context_destroy(qrt->lws.ctx);
@@ -844,33 +839,12 @@ static void tjs__lws_teardown(TJSRuntime *qrt) {
     qrt->lws.ca_certs_data = NULL;
 }
 
-/* Repeat the teardown steps of TJS_FreeRuntime, in the same order, for
- * whatever JS created during the previous drain iteration. */
-static bool tjs__reap_late_resources(TJSRuntime *qrt) {
-    bool found = false;
-    if (!list_empty(&qrt->handle_pins)) {
-        tjs__detach_handles(qrt);
-        found = true;
-    }
-    if (qrt->timers.timers) {
-        tjs__destroy_timers(qrt);
-        found = true;
-    }
-    if (qrt->lws.ctx) {
-        tjs__lws_teardown(qrt);
-        found = true;
-    }
-    if (found) {
-        tjs__release_pins(qrt);
-        JS_RunGC(qrt->rt);
-    }
-    return found;
-}
-
 void TJS_FreeRuntime(TJSRuntime *qrt) {
+    qrt->tearing_down = true;
+
     /* A worker runtime is freed on the thread that terminated it, not the one
-     * that created it, and the drain below runs JS. Re-anchor QuickJS's stack
-     * check on this thread, or every call can fail with a bogus stack overflow. */
+     * that created it. Re-anchor QuickJS's stack check on this thread, or
+     * whatever still calls into it can fail with a bogus stack overflow. */
     JS_UpdateStackTop(qrt->rt);
 
     /* Quiesce every active native handle before dismantling anything else, so no
@@ -879,14 +853,7 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
      * the wrapper), and lws-backed handles clear their JS callbacks. */
     tjs__detach_handles(qrt);
 
-    /* Tear down the paths that would run JS in response to teardown activity,
-     * up front, so nothing below needs a global "are we shutting down" flag:
-     *  - stop tracking promise rejections and drop the pending ones, so
-     *    tjs__check_rejections finds nothing to report;
-     *  - drop the event-dispatch / worker-error builtins, so the C error and
-     *    rejection paths (tjs__dispatch_event, tjs__worker_*) find their
-     *    machinery gone and no-op instead of dispatching into a half-torn-down
-     *    runtime. */
+    /* No JS runs from here on (tjs__can_run_js), so drop what only it needs. */
     JS_SetHostPromiseRejectionTracker(qrt->rt, NULL, NULL);
     tjs__pending_rejections_clear(qrt, qrt->ctx);
     JS_FreeValue(qrt->ctx, qrt->builtins.dispatch_event_func);
@@ -907,8 +874,8 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     uv_close((uv_handle_t *) &qrt->jobs.idle, NULL);
     uv_close((uv_handle_t *) &qrt->jobs.check, NULL);
     uv_close((uv_handle_t *) &qrt->stop, NULL);
-    /* An lws context JS re-creates during the drain below only refs/unrefs
-     * keepalive, which libuv ignores on a closing or closed handle. */
+    /* The connections that the lws teardown below closes still unref keepalive,
+     * which libuv ignores on a closing handle. */
     uv_close((uv_handle_t *) &qrt->lws.keepalive, NULL);
 
     /* Destroy all timers */
@@ -928,51 +895,26 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
      * alive — lets the resulting close (and any canceled request) callbacks run
      * safely, before anything they might touch is torn down.
      *
-     * Those callbacks still run JS on reachable wrappers (e.g. a canceled write
-     * rejects its promise), and that JS can create pins, timers or a fresh lws
-     * context after the steps above already ran. So each iteration first reaps
-     * whatever the previous one left behind. JS that keeps creating resources
-     * on every one of the 32 iterations still leaks them; that takes
-     * adversarial code and is accepted.
-     *
      * A request already running on the threadpool (fs, getaddrinfo,
      * uv_queue_work) can't be canceled, and the threadpool thread uses the loop
      * and the request struct (which JS owns) until it completes. So while any
      * request is in flight, block in UV_RUN_ONCE: its completion wakes the loop,
-     * and its callback runs while the runtime is still alive. A wait in which
-     * some request finished and none replaced it doesn't count against the 32
-     * iterations. One that leaves as many requests in flight as before does:
-     * the callbacks' JS queued new work (e.g. a `for (;;) await
-     * crypto.subtle.digest()` loop), or nothing finished yet. Once the 32
-     * iterations are used up, microtasks stop running, so no JS continuation
-     * can queue more work and the wait ends when the requests already queued
-     * finish. Every request on a handle is canceled by the close
-     * tjs__detach_handles began, so only threadpool work is waited for. The
-     * price: teardown (worker.terminate(), exit on an uncaught error) blocks
-     * until running native work finishes, and hangs if it never does (e.g. a
-     * read from a FIFO with no writer). Freeing memory that a running thread
-     * still uses is worse. */
+     * and its callback runs while the runtime is still alive. Every request on a
+     * handle is canceled by the close tjs__detach_handles began, so only
+     * threadpool work is waited for, and as no JS runs that could queue more, the
+     * wait ends. The price: teardown (worker.terminate(), exit on an uncaught
+     * error) blocks until running native work finishes, and hangs if it never
+     * does (e.g. a read from a FIFO with no writer). Freeing memory that a
+     * running thread still uses is worse. */
     tjs__release_pins(qrt);
     JS_RunGC(qrt->rt);
-    int rounds = 0;
-    for (;;) {
-        bool reaped = rounds < 32 && tjs__reap_late_resources(qrt);
-        unsigned int reqs = qrt->loop.active_reqs.count;
-        if (!reaped && reqs > 0) {
-            uv_run(&qrt->loop, UV_RUN_ONCE);
-            if (qrt->loop.active_reqs.count >= reqs) {
-                rounds++;
-            }
-        } else if (rounds < 32 && (reaped || uv_loop_alive(&qrt->loop))) {
-            rounds++;
-            uv_run(&qrt->loop, UV_RUN_NOWAIT);
-        } else {
-            break;
-        }
-        if (rounds >= 32) {
-            qrt->microtasks_stopped = true;
-        }
+    while (qrt->loop.active_reqs.count > 0) {
+        uv_run(&qrt->loop, UV_RUN_ONCE);
     }
+    for (int i = 0; i < 32 && uv_loop_alive(&qrt->loop); i++) {
+        uv_run(&qrt->loop, UV_RUN_NOWAIT);
+    }
+    CHECK(list_empty(&qrt->handle_pins));
 
     /* Destroy shared TLS context. */
     tjs__mod_tls_cleanup(qrt);
@@ -980,7 +922,6 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     tjs__strv_free(qrt->ctx, qrt->preloads);
 
     /* Destroy the JS engine. */
-    /* Set again if JS threw during the drain above. */
     JS_FreeValue(qrt->ctx, qrt->uncaught_error);
     JS_FreeContext(qrt->ctx);
     /* Finalizers look up class ids in qrt, so free qrt only after this. */
@@ -1170,12 +1111,9 @@ void tjs__drain_microtasks(JSContext *ctx) {
 
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
-    if (qrt->microtasks_stopped || tjs__has_uncaught_error(qrt)) {
-        return;
-    }
 
     qrt->callback_depth++;
-    for (;;) {
+    while (tjs__can_run_js(qrt)) {
         err = JS_ExecutePendingJob(JS_GetRuntime(ctx), &ctx1);
         if (err <= 0) {
             if (err < 0) {
@@ -1205,9 +1143,13 @@ void tjs__check_rejections(JSContext *ctx) {
     }
 
     /* Includes the rejections that listeners add meanwhile. As in Node.js, a
-     * listener that always rejects another promise keeps this going forever. */
+     * listener that always rejects another promise keeps this going forever.
+     *
+     * A terminated worker drops its rejections. Module evaluation turns the
+     * interrupt that aborts a busy module body into a rejection of the module
+     * promise, so this is where the abort itself usually shows up. */
     qrt->callback_depth++;
-    while (!tjs__has_uncaught_error(qrt) && !list_empty(&qrt->pending_rejections)) {
+    while (tjs__can_run_js(qrt) && !list_empty(&qrt->pending_rejections)) {
         /* A listener can handle any pending promise, which frees its entry. So own
          * this one before running JS, and look up the next one only afterwards. */
         TJSPendingRejection *pr = list_entry(qrt->pending_rejections.next, TJSPendingRejection, link);
@@ -1215,15 +1157,6 @@ void tjs__check_rejections(JSContext *ctx) {
         JSValue reason = pr->reason;
         list_del(&pr->link);
         js_free(ctx, pr);
-
-        /* A terminated worker drops its rejections. Module evaluation turns the
-         * interrupt that aborts a busy module body into a rejection of the module
-         * promise, so this is where the abort itself usually shows up. */
-        if (tjs__worker_terminating(qrt)) {
-            JS_FreeValue(ctx, promise);
-            JS_FreeValue(ctx, reason);
-            continue;
-        }
 
         JSValue event_name = JS_NewString(ctx, "unhandledrejection");
         JSValue args[3];
@@ -1284,9 +1217,7 @@ void tjs__execute_jobs(JSContext *ctx) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
 
-    /* Teardown waits for the requests in flight, but the code awaiting them must
-     * not run any more: it could call tjs.exit(0) after an uncaught error. */
-    if (uv_is_closing((uv_handle_t *) &qrt->jobs.check)) {
+    if (!tjs__can_run_callback(qrt)) {
         return;
     }
 
@@ -1380,15 +1311,10 @@ int TJS_Run(TJSRuntime *qrt) {
         }
     }
 
-    if (tjs__has_uncaught_error(qrt)) {
-        JSValue error = qrt->uncaught_error;
-        qrt->uncaught_error = JS_UNINITIALIZED;
-        /* A terminated worker exits silently. */
-        if (!tjs__worker_terminating(qrt)) {
-            tjs_dump_error1(qrt->ctx, error);
-            ret = 1;
-        }
-        JS_FreeValue(qrt->ctx, error);
+    /* A terminated worker exits silently. */
+    if (tjs__has_uncaught_error(qrt) && !tjs__worker_terminating(qrt)) {
+        tjs_dump_error1(qrt->ctx, qrt->uncaught_error);
+        ret = 1;
     }
 
     return ret;
@@ -1396,11 +1322,7 @@ int TJS_Run(TJSRuntime *qrt) {
 
 void TJS_Stop(TJSRuntime *qrt) {
     CHECK_NOT_NULL(qrt);
-    /* TJS_FreeRuntime closes `stop` before its drain runs JS that may land here;
-     * libuv forbids sending to a closing handle (Windows asserts or re-closes it). */
-    if (!uv_is_closing((uv_handle_t *) &qrt->stop)) {
-        uv_async_send(&qrt->stop);
-    }
+    uv_async_send(&qrt->stop);
 }
 
 void tjs__runtime_terminate(TJSRuntime *qrt) {
