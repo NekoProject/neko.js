@@ -237,6 +237,40 @@ function hasAllElements(object, keys) {
         && keys[object.length - 1] === String(object.length - 1);
 }
 
+// Whether an exception is the one that throws() expects, by the rules of node:assert. In addition, a
+// regular expression can match the message alone.
+function matchesException(error, expected) {
+    if (expected instanceof RegExp) {
+        return expected.test(String(error))
+            || typeof error?.message === 'string' && expected.test(error.message);
+    }
+
+    if (typeof expected === 'function') {
+        // An arrow function has no prototype, and instanceof throws for it.
+        if (expected.prototype !== undefined && error instanceof expected) {
+            return true;
+        }
+
+        return !(expected.prototype instanceof Error) && expected.call({}, error) === true;
+    }
+
+    const keys = Object.keys(expected);
+
+    if (expected instanceof Error) {
+        keys.push('name', 'message');
+    } else if (keys.length === 0) {
+        throw new TypeError('The expected exception must not be an empty object');
+    }
+
+    return isObject(error) && keys.every(key => {
+        if (typeof error[key] === 'string' && expected[key] instanceof RegExp) {
+            return expected[key].test(error[key]);
+        }
+
+        return key in error && deepEqual(error[key], expected[key]);
+    });
+}
+
 // A template literal throws for symbols and for objects without a prototype.
 function describe(value) {
     try {
@@ -335,10 +369,14 @@ const AssertPrototype = {
     })),
     throws: assertMethodHook((func, expected, description) => {
         let caught;
-        let pass;
-        let actual;
         if (typeof expected === 'string') {
             [expected, description] = [description, expected];
+        }
+        if (typeof func !== 'function') {
+            throw new TypeError('The first argument of throws() must be a function');
+        }
+        if (expected != null && typeof expected !== 'function' && typeof expected !== 'object') {
+            throw new TypeError('The expected exception must be a RegExp, a function or an object');
         }
         try {
             func();
@@ -346,21 +384,10 @@ const AssertPrototype = {
         catch (err) {
             caught = { error: err };
         }
-        pass = caught !== undefined;
-        actual = caught && caught.error;
-        if (expected instanceof RegExp) {
-            pass = expected.test(actual) || expected.test(actual && actual.message);
-            actual = actual && actual.message || actual;
-            expected = String(expected);
-        }
-        else if (typeof expected === 'function' && caught) {
-            pass = actual instanceof expected;
-            actual = actual.constructor;
-        }
         return {
-            pass,
-            actual,
-            expected,
+            pass: caught !== undefined && (expected == null || matchesException(caught.error, expected)),
+            actual: caught ? caught.error : 'no thrown error',
+            expected: expected ?? 'a thrown error',
             description: description || 'should throw',
             operator: "throws" /* THROWS */
         };

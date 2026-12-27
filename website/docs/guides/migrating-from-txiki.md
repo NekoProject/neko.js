@@ -55,6 +55,8 @@ As in Node.js, `neko.exit()` in a Worker ends only that Worker; in txiki.js it e
 
 `tjs:assert` is stricter than in txiki.js, so a test that passed there can fail. `equal()` and its other names, such as `deepEqual()`, compare by the rules of `deepStrictEqual()` in Node.js. They notice different contents in a `Map`, a `Set`, an `ArrayBuffer` or a `DataView`, different properties of errors and class instances, and `0` in place of `-0`.
 
+`throws()` fails if its first argument is not a function, and if the exception doesn't have the properties of the object given as the second argument. txiki.js accepts both.
+
 ## Bundling
 
 `neko bundle` keeps imports of both `neko:*` and `tjs:*` out of the bundle. If you [run esbuild yourself](code-bundling.md#using-esbuild-directly), exclude both, because a dependency may still use the old names:

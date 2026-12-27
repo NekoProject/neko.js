@@ -32,12 +32,24 @@ declare module 'neko:assert'{
         (actual: unknown, description?: string): IAssertionResult<boolean>;
     }
 
+    /**
+     * What `throws()` compares the exception with:
+     *
+     * - A regular expression has to match the exception as a string, or its message.
+     * - A class has to be the class of the exception or a parent of it.
+     * - Another function is called with the exception and has to return `true`.
+     * - An object has properties that the exception must have as well. A regular expression as the
+     *   value has to match the string of the exception. For an `Error`, this includes `name` and
+     *   `message`.
+     */
+    export type ExpectedException = RegExp | Function | Error | Record<string, unknown>;
+
     export type ErrorAssertionFunction = {
         (
             fn: Function,
-            expected: RegExp | Function,
+            expected: ExpectedException,
             description?: string
-            ): IAssertionResult<string | Function>;
+            ): IAssertionResult<ExpectedException>;
             (fn: Function, description?: string): IAssertionResult<string>;
     };
 
@@ -85,6 +97,9 @@ declare module 'neko:assert'{
         
         fail: MessageAssertionFunction;
 
+        /**
+         * Fails if `fn` throws nothing, or something other than the expected exception.
+         */
         throws: ErrorAssertionFunction;
 
         doesNotThrow: ErrorAssertionFunction;
