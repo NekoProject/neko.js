@@ -64,7 +64,7 @@ export default {
 
 The body of the `Response` can be a `ReadableStream`. If it fails after the headers went out, it's too late for another status. The server breaks off the response instead, so the client gets an error rather than a body that looks complete: over HTTP/1.1 the connection closes, over HTTP/2 and HTTP/3 the stream is reset. Only an HTTP/1.0 client can't tell that from the end of the body.
 
-Headers about an HTTP/1.1 connection, such as `Connection` and `Keep-Alive`, are left out over HTTP/2 and HTTP/3, which don't allow them.
+The server decides how the response is sent, so the `Connection`, `Keep-Alive`, `Transfer-Encoding` and `Content-Length` of the handler are ignored. Only a response to `HEAD` and a `304` keep the handler's `Content-Length`. Over HTTP/2 and HTTP/3, headers like `Upgrade` are left out too, which are not allowed there.
 
 ## WebSockets
 

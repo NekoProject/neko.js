@@ -1804,7 +1804,6 @@ static const char *tjs_http_add_headers(TJSHttpServer *s,
                                         unsigned char *end) {
     struct lws *wsi = req->wsi;
     bool has_content_length = false;
-    bool has_connection = false;
 
     /* A streaming response ends with its stream over HTTP/2 and HTTP/3, and with
      * the last chunk over HTTP/1.1, so the connection can be used again. HTTP/1.0
@@ -1837,8 +1836,6 @@ static const char *tjs_http_add_headers(TJSHttpServer *s,
 
         if (!strcasecmp(h->name, "content-length")) {
             has_content_length = true;
-        } else if (!strcasecmp(h->name, "connection")) {
-            has_connection = true;
         }
 
         if (lws_add_http_header_by_name(wsi,
@@ -1853,7 +1850,7 @@ static const char *tjs_http_add_headers(TJSHttpServer *s,
 
     /* An HTTP/1.0 client takes it that the connection closes unless told
      * otherwise, and may wait for that. */
-    if (!streaming && req->h10_keep_alive && !has_connection &&
+    if (!streaming && req->h10_keep_alive &&
         lws_add_http_header_by_token(wsi, WSI_TOKEN_CONNECTION, (const unsigned char *) "keep-alive", 10, p, end)) {
         return "connection";
     }

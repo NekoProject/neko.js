@@ -4,8 +4,9 @@ import { caToPem } from './tls-ca.js';
 
 const HttpServer = core.HttpServer;
 
-// Hop-by-hop headers managed by lws; must not be passed through for streaming responses.
-const kHopByHopHeaders = new Set([ 'transfer-encoding', 'connection', 'content-length', 'keep-alive' ]);
+// Headers that say how the client is to read the response. The server decides that: if a handler did, eg,
+// with those of a response it passes on, the client would look for the end in the wrong place.
+const kFramingHeaders = new Set([ 'transfer-encoding', 'connection', 'content-length', 'keep-alive' ]);
 
 // Headers about an HTTP/1.1 connection. Over HTTP/2 and HTTP/3 clients refuse a response that has one
 // (RFC 9113 §8.2.2, RFC 9114 §4.2). The list is the one of Node's http2.
@@ -306,24 +307,24 @@ class Server {
             // Extract response data.
             const status = response.status;
             const isMux = httpVersion === '2' || httpVersion === '3';
+            // A HEAD or 304 response stands for one that may have a body, and tells the length of that.
+            const isForAnother = method === 'HEAD' || (status === 304 && !response.body);
             const responseHeaders = [];
 
             response.headers.forEach((value, name) => {
-                if (!isMux || !(kConnectionHeaders.has(name) || (name === 'te' && value !== 'trailers'))) {
+                const isFraming = kFramingHeaders.has(name) && !(isForAnother && name === 'content-length');
+                const isIllegal = isMux && (kConnectionHeaders.has(name) || (name === 'te' && value !== 'trailers'));
+
+                if (!isFraming && !isIllegal) {
                     responseHeaders.push([ name, value ]);
                 }
             });
 
             if (response.body && response.bodySize < 0) {
                 // Streaming: send headers first, then stream body chunks.
-                // Filter hop-by-hop headers that lws manages itself.
-                const streamHeaders = responseHeaders.filter(
-                    ([ name ]) => !kHopByHopHeaders.has(name),
-                );
-
                 if (method === 'HEAD') {
                     // Nobody gets the body, which may be endless.
-                    this.#handle.sendResponse(requestId, status, streamHeaders, null, false);
+                    this.#handle.sendResponse(requestId, status, responseHeaders, null, false);
                     await response.body.cancel();
 
                     return;
@@ -336,7 +337,7 @@ class Server {
                 // sendHeaders and the map insert run in one turn, so a close either
                 // makes sendHeaders fail or finds the reader in the map.
                 try {
-                    headersSent = this.#handle.sendHeaders(requestId, status, streamHeaders);
+                    headersSent = this.#handle.sendHeaders(requestId, status, responseHeaders);
                 } finally {
                     if (!headersSent) {
                         Server.#cancelReader(reader);
@@ -356,9 +357,9 @@ class Server {
                     body = new Uint8Array(buf);
                 }
 
-                // A HEAD or 304 response stands for one that may have a body, so 0 would be a wrong
-                // claim about that, and a 204 must not have a length (RFC 9110 §8.6).
-                const addLength = !!body?.byteLength || (method !== 'HEAD' && status !== 204 && status !== 304);
+                // Without a body, 0 would be a wrong claim about the other one, and a 204 must not have a
+                // length (RFC 9110 §8.6).
+                const addLength = !!body?.byteLength || !(isForAnother || status === 204);
 
                 this.#handle.sendResponse(requestId, status, responseHeaders, body, addLength);
             }
