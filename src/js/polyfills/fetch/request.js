@@ -5,7 +5,7 @@ import { isForbiddenMethod, isValidMethod, normalizeMethod } from './method.js';
 
 export class Request {
     constructor(input, options = {}) {
-        let body = options.body;
+        let body = options.body ?? null;
         let bodySource = null;
 
         if (input instanceof Request) {
@@ -24,7 +24,7 @@ export class Request {
             this.mode = input.mode;
             this.signal = input.signal;
 
-            if (!body && input.body !== null) {
+            if (body === null && input.body !== null) {
                 body = takeBodyStream(input);
                 bodySource = input;
             }
@@ -44,7 +44,7 @@ export class Request {
         this.signal = options.signal || this.signal || null;
         this.referrer = null;
 
-        if ((this.method === 'GET' || this.method === 'HEAD') && body) {
+        if ((this.method === 'GET' || this.method === 'HEAD') && body !== null) {
             throw new TypeError('Body not allowed for GET or HEAD requests');
         }
 

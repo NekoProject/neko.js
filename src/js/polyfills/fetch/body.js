@@ -123,17 +123,20 @@ export function initBody(target, body) {
     if (body instanceof ReadableStream) {
         size = -1;  // Unknown size (streaming)
         stream = body;
-    } else if (body || body === '') {
+    } else if (body !== null && body !== undefined) {
         const { source, type } = extractBody(body);
 
         if (isPrototypeOf(Blob.prototype, source)) {
             size = source.size;
             stream = source.stream();
-        } else if (body !== '') { // which has a type, but leaves body null
+        } else {
             size = source.byteLength;
             stream = new ReadableStream({
                 start(controller) {
-                    controller.enqueue(source);
+                    if (size > 0) {
+                        controller.enqueue(source);
+                    }
+
                     controller.close();
                 }
             });
