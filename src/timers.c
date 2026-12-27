@@ -95,6 +95,12 @@ static void uv__timer_cb(uv_timer_t *handle) {
     }
 }
 
+enum {
+    TIMER_REPEAT = 1 << 0,
+    /* For the global functions: limit the delay to Node.js's range. */
+    TIMER_NODE_RANGE = 1 << 1,
+};
+
 static JSValue tjs_setTimeout(JSContext *ctx, JSValue this_val, int argc, JSValue *argv, int magic) {
     TJSRuntime *qrt = JS_GetContextOpaque(ctx);
     CHECK_NOT_NULL(qrt);
@@ -114,10 +120,18 @@ static JSValue tjs_setTimeout(JSContext *ctx, JSValue this_val, int argc, JSValu
         return JS_EXCEPTION;
     }
 
-    /* As in Node.js. libuv fires a timer with a repeat of 0 only once. */
-    if (magic && delay < 1) {
-        delay = 1;
+    if (magic & TIMER_NODE_RANGE) {
+        /* What is too long also becomes 1 ms, not the maximum. */
+        if (delay < 1 || delay > INT32_MAX) {
+            delay = 1;
+        }
+    } else if (delay < 0) {
+        delay = 0;
     }
+
+    /* libuv fires a timer with a repeat of 0 only once. */
+    bool repeat = magic & TIMER_REPEAT;
+    CHECK(!repeat || delay > 0);
 
     int nargs = argc - 2;
     if (nargs < 0) {
@@ -137,14 +151,14 @@ static JSValue tjs_setTimeout(JSContext *ctx, JSValue this_val, int argc, JSValu
     th->ctx = ctx;
     CHECK_EQ(uv_timer_init(tjs_get_loop(ctx), &th->handle), 0);
     th->handle.data = th;
-    th->interval = magic;
+    th->interval = repeat;
     th->func = JS_DupValue(ctx, func);
     th->argc = nargs;
     for (int i = 0; i < nargs; i++) {
         th->argv[i] = JS_DupValue(ctx, argv[i + 2]);
     }
 
-    CHECK_EQ(uv_timer_start(&th->handle, uv__timer_cb, delay, magic ? delay : 0 /* repeat */), 0);
+    CHECK_EQ(uv_timer_start(&th->handle, uv__timer_cb, delay, repeat ? delay : 0), 0);
 
     HASH_ADD_INT64(qrt->timers.timers, id, th);
 
@@ -191,11 +205,21 @@ static JSValue tjs_unrefTimer(JSContext *ctx, JSValue this_val, int argc, JSValu
     return JS_UNDEFINED;
 }
 
-static const JSCFunctionListEntry tjs_timer_funcs[] = { JS_CFUNC_MAGIC_DEF("setTimeout", 2, tjs_setTimeout, 0),
-                                                        TJS_CFUNC_DEF("clearTimeout", 1, tjs_clearTimeout),
-                                                        JS_CFUNC_MAGIC_DEF("setInterval", 2, tjs_setTimeout, 1),
-                                                        TJS_CFUNC_DEF("clearInterval", 1, tjs_clearTimeout),
-                                                        TJS_CFUNC_DEF("unrefTimer", 1, tjs_unrefTimer) };
+static const JSCFunctionListEntry tjs_global_timer_funcs[] = {
+    JS_CFUNC_MAGIC_DEF("setTimeout", 2, tjs_setTimeout, TIMER_NODE_RANGE),
+    TJS_CFUNC_DEF("clearTimeout", 1, tjs_clearTimeout),
+    JS_CFUNC_MAGIC_DEF("setInterval", 2, tjs_setTimeout, TIMER_NODE_RANGE | TIMER_REPEAT),
+    TJS_CFUNC_DEF("clearInterval", 1, tjs_clearTimeout),
+};
+
+/* Apart from globalTimers these are for the runtime itself, which needs delays of 0 ms
+ * (fetch) and longer ones than the global functions take (AbortSignal.timeout). */
+static const JSCFunctionListEntry tjs_timer_funcs[] = {
+    JS_OBJECT_DEF("globalTimers", tjs_global_timer_funcs, countof(tjs_global_timer_funcs), JS_PROP_C_W_E),
+    JS_CFUNC_MAGIC_DEF("setTimeout", 2, tjs_setTimeout, 0),
+    TJS_CFUNC_DEF("clearTimeout", 1, tjs_clearTimeout),
+    TJS_CFUNC_DEF("unrefTimer", 1, tjs_unrefTimer),
+};
 
 void tjs__mod_timers_init(JSContext *ctx, JSValue ns) {
     JS_SetPropertyFunctionList(ctx, ns, tjs_timer_funcs, countof(tjs_timer_funcs));

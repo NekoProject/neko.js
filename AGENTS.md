@@ -203,7 +203,7 @@ runner reads this file and skips matched tests on builds where the feature is ab
 - `wasm.c` — WebAssembly via WAMR
 
 **JS layer** (`src/js/`): Builds on C APIs to implement Web Platform interfaces.
-- `polyfills/` — Browser API polyfills (EventTarget, fetch, WebSocket, console, crypto, etc.). **Import order in `index.js` matters** — dependencies before dependents.
+- `polyfills/` — Browser API polyfills (EventTarget, fetch, WebSocket, console, crypto, etc.). **Import order in `index.js` matters** — dependencies before dependents. A bare `setTimeout()` in this bundle is not the global one: see `internal-timers.js`.
 - `core/` — Initializes the global object, `neko` and its alias `tjs`
 - `stdlib/` — Standard library modules importable as `neko:modulename` (path, sqlite, ffi, hashing, etc.)
 - `internal/` — Modules shared between the bundles

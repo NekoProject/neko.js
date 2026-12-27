@@ -32,7 +32,7 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 | [Navigator.userAgentData](https://wicg.github.io/ua-client-hints/#interface) | |
 | [Performance](https://developer.mozilla.org/en-US/docs/Web/API/Performance) | |
 | [queueMicrotask](https://developer.mozilla.org/en-US/docs/Web/API/queueMicrotask) | |
-| [setTimeout, setInterval](https://developer.mozilla.org/en-US/docs/Web/API/setTimeout) | |
+| [setTimeout, setInterval](https://developer.mozilla.org/en-US/docs/Web/API/setTimeout) | As in Node.js, a delay below 1 ms or above 2147483647 ms counts as 1 ms |
 | [Storage API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Storage_API) | `localStorage` persists to SQLite at `$NEKO_HOME/localStorage.db`, or stays in memory when that file cannot be used; `sessionStorage` is in-memory |
 | [Streams API](https://developer.mozilla.org/en-US/docs/Web/API/Streams_API) | |
 | [structuredClone](https://developer.mozilla.org/en-US/docs/Web/API/structuredClone) | |

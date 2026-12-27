@@ -41,6 +41,7 @@ $(TJSC): $(BUILD_DIR)/CMakeCache.txt
 src/bundles/js/core/polyfills.js: src/js/polyfills/*.js src/js/polyfills/**/*.js src/js/stdlib/utils.js
 	$(ESBUILD) src/js/polyfills/index.js \
 		--bundle \
+		--inject:src/js/polyfills/internal-timers.js \
 		--metafile=$@.json \
 		--outfile=$@ \
 		--external:tjs:* \
