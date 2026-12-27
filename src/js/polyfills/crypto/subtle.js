@@ -66,6 +66,21 @@ function normalizeAlgorithm(algorithm) {
     return normalized;
 }
 
+// `unsigned long?`, where a number out of range is an error, as in Node.
+function normalizeLength(length) {
+    if (length === undefined || length === null) {
+        return null;
+    }
+
+    const number = Math.trunc(length);
+
+    if (!(number >= 0 && number <= 0xffffffff)) {
+        throw new TypeError(`Invalid length: ${length}`);
+    }
+
+    return number;
+}
+
 export class SubtleCrypto {
     async digest(algorithm, data) {
         return digest(normalizeAlgorithm(algorithm), copyBufferSource(data));
@@ -144,6 +159,7 @@ export class SubtleCrypto {
 
     async deriveBits(algorithm, baseKey, length) {
         algorithm = normalizeAlgorithm(algorithm);
+        length = normalizeLength(length);
 
         switch (algorithm.name) {
             case 'PBKDF2':
@@ -171,7 +187,12 @@ export class SubtleCrypto {
             case 'AES-CTR':
             case 'AES-GCM':
             case 'AES-KW':
-                length = derivedKeyType.length;
+                length = normalizeLength(derivedKeyType.length);
+
+                if (length !== 128 && length !== 192 && length !== 256) {
+                    throw new DOMException(`Invalid AES key length: ${derivedKeyType.length}`, 'OperationError');
+                }
+
                 break;
 
             case 'HMAC': {

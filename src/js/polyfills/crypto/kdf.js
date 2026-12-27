@@ -99,7 +99,7 @@ export function hkdfDeriveBits(algorithm, baseKey, length, requiredUsage = 'deri
             new DOMException(`Key does not support the "${requiredUsage}" operation`, 'InvalidAccessError'));
     }
 
-    if (length % 8 !== 0) {
+    if (length === null || length % 8 !== 0) {
         return Promise.reject(new DOMException('length must be a multiple of 8', 'OperationError'));
     }
 

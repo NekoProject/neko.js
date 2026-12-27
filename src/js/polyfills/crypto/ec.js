@@ -178,8 +178,8 @@ export function ecdhDeriveBits(algorithm, baseKey, length, requiredUsage = 'deri
         return Promise.reject(new DOMException('Curve mismatch between keys', 'InvalidAccessError'));
     }
 
-    if (length % 8 !== 0) {
-        return Promise.reject(new DOMException('length must be a multiple of 8', 'OperationError'));
+    if (length !== null && length % 8 !== 0) {
+        return Promise.reject(new DOMException('length must be null or a multiple of 8', 'OperationError'));
     }
 
     if (length === 0) {
@@ -189,7 +189,7 @@ export function ecdhDeriveBits(algorithm, baseKey, length, requiredUsage = 'deri
     const namedCurve = baseKey.algorithm.namedCurve;
     const maxBits = curveByteSizes[namedCurve] * 8;
 
-    if (length > maxBits) {
+    if (length !== null && length > maxBits) {
         return Promise.reject(new DOMException(`length exceeds curve size (${maxBits} bits)`, 'OperationError'));
     }
 
@@ -200,7 +200,7 @@ export function ecdhDeriveBits(algorithm, baseKey, length, requiredUsage = 'deri
         if (err) {
             reject(new DOMException(err, 'OperationError'));
         } else {
-            const byteLength = length / 8;
+            const byteLength = length === null ? result.byteLength : length / 8;
 
             if (byteLength < result.byteLength) {
                 resolve(result.buffer.slice(0, byteLength));
