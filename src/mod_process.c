@@ -329,6 +329,23 @@ static JSValue tjs_spawn(JSContext *ctx, JSValue this_val, int argc, JSValue *ar
         }
         JS_FreeValue(ctx, js_gid);
 
+        /* windowsVerbatimArguments */
+        JSValue js_verbatim = JS_GetPropertyStr(ctx, arg1, "windowsVerbatimArguments");
+        if (JS_IsException(js_verbatim)) {
+            goto fail;
+        }
+        if (!JS_IsUndefined(js_verbatim) && !JS_IsNull(js_verbatim)) {
+            if (!JS_IsBool(js_verbatim)) {
+                JS_FreeValue(ctx, js_verbatim);
+                JS_ThrowTypeError(ctx, "windowsVerbatimArguments must be a boolean");
+                goto fail;
+            }
+            if (JS_ToBool(ctx, js_verbatim)) {
+                options.flags |= UV_PROCESS_WINDOWS_VERBATIM_ARGUMENTS;
+            }
+        }
+        JS_FreeValue(ctx, js_verbatim);
+
         /* stdio */
         JSValue js_stdin = JS_GetPropertyStr(ctx, arg1, "stdin");
         if (!JS_IsException(js_stdin) && !JS_IsUndefined(js_stdin)) {

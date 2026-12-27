@@ -866,6 +866,14 @@ declare global {
             stdin?: ProcessStdio;
             stdout?: ProcessStdio;
             stderr?: ProcessStdio;
+            /**
+            * Pass the arguments to the program without quoting or escaping them, joined with spaces.
+            * Applies to Windows only; ignored on other platforms. Defaults to false.
+            *
+            * `cmd.exe` needs this to run a command line that contains double quotes. Never put
+            * untrusted input in such a command line.
+            */
+            windowsVerbatimArguments?: boolean;
         }
 
         /**

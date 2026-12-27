@@ -44,6 +44,7 @@ console.log(status); // { exit_status: 0, term_signal: null }
 | `stdin` | `ProcessStdio` | How to set up the child's standard input. |
 | `stdout` | `ProcessStdio` | How to set up the child's standard output. |
 | `stderr` | `ProcessStdio` | How to set up the child's standard error. |
+| `windowsVerbatimArguments` | boolean | Pass the arguments without quoting or escaping them (Windows only, ignored elsewhere). See [Running a `cmd.exe` command line](#running-a-cmdexe-command-line). |
 
 Each stdio option is a [`ProcessStdio`](/docs/api/global.neko.TypeAlias.ProcessStdio) value:
 
@@ -62,6 +63,26 @@ const proc = neko.spawn([neko.exePath, '-e', 'console.log(JSON.stringify(neko.en
 });
 await proc.wait();
 ```
+
+### Running a `cmd.exe` command line
+
+A Windows program receives its arguments as a single string. `neko.spawn()` builds that string from the array: it puts arguments that contain spaces in double quotes, and writes a double quote inside an argument as `\"`. Most programs turn the string back into the same arguments, but `cmd.exe` does not understand `\"`.
+
+To give `cmd.exe` a command line that contains double quotes, set `windowsVerbatimArguments`. The arguments are then joined with spaces and not changed in any other way:
+
+```js
+const command = '"C:\\my tools\\ed.exe" --wait "my file.txt"';
+const proc = neko.spawn(['cmd.exe', '/d', '/s', '/c', `"${command}"`], {
+    windowsVerbatimArguments: true,
+});
+await proc.wait();
+```
+
+The extra double quotes around the command are required: with `/s`, `cmd.exe` removes the first and the last one and runs what is left. `/d` skips the commands that the registry can set to run whenever `cmd.exe` starts. Node.js starts `cmd.exe` in the same way for its `shell` option.
+
+:::warning
+`cmd.exe` interprets characters such as `&`, `|` and `%` in the command, so never put untrusted input in it.
+:::
 
 ## Capturing output
 
