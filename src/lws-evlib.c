@@ -68,7 +68,8 @@
  * watcher it acts on by fd rather than by wsi.
  *
  * There is no public accessor for per-wsi event lib storage, so watchers
- * live in a hash map in the per-pt private area.
+ * live in hash maps in the per-pt private area.  There can be thousands, and
+ * lws makes several of these calls for each connection: none may walk them all.
  *
  * Invariant: lws_context_destroy() must never be called from inside an lws
  * callback (it would close the tick handles this event lib is running on).
@@ -110,12 +111,13 @@ typedef struct {
     TJSEvlibWatcherKey key;
     uv_poll_t poll;
     lws_sockfd_type fd;
-    int events;        /* UV_READABLE | UV_WRITABLE currently subscribed */
-    int armed_events;  /* mask uv_poll_start() last succeeded with; 0 if stopped */
-    bool in_service;   /* inside lws_service_fd() from our own poll callback */
-    bool closing;      /* watcher destroy begun: never (re)start the poll again */
-    bool close_fd;     /* close fd once the uv handle is closed */
-    UT_hash_handle hh; /* in TJSEvlibPt watchers, keyed by key */
+    int events;           /* UV_READABLE | UV_WRITABLE currently subscribed */
+    int armed_events;     /* mask uv_poll_start() last succeeded with; 0 if stopped */
+    bool in_service;      /* inside lws_service_fd() from our own poll callback */
+    bool closing;         /* watcher destroy begun: never (re)start the poll again */
+    bool close_fd;        /* close fd once the uv handle is closed */
+    UT_hash_handle hh;    /* in TJSEvlibPt watchers, keyed by key */
+    UT_hash_handle hh_fd; /* in TJSEvlibPt watchers_by_fd, keyed by fd */
 } TJSEvlibWatcher;
 
 /* Drives lws scheduled events off the loop.  There is one per pt, but it
@@ -134,6 +136,8 @@ typedef struct {
     uv_loop_t *loop;
     TJSEvlibTick *tick;
     TJSEvlibWatcher *watchers; /* uthash, keyed by (wsi, pidx) */
+    TJSEvlibWatcher *watchers_by_fd;
+    int max_pidx; /* the highest racer index ever used */
 } TJSEvlibPt;
 
 static TJSEvlibWatcher *tjs__evlib_watcher_find(const TJSEvlibPt *evpt, const struct lws *wsi, int pidx) {
@@ -287,7 +291,8 @@ static void tjs__evlib_watcher_flush(TJSEvlibWatcher *watcher) {
 }
 
 static void tjs__evlib_watcher_destroy(TJSEvlibPt *evpt, TJSEvlibWatcher *watcher, bool close_fd) {
-    HASH_DEL(evpt->watchers, watcher);
+    HASH_DELETE(hh, evpt->watchers, watcher);
+    HASH_DELETE(hh_fd, evpt->watchers_by_fd, watcher);
     watcher->close_fd = close_fd;
     /* lws can destroy this watcher from inside lws_service_fd(); the heap
      * watcher stays valid until its async uv_close callback, so the
@@ -317,26 +322,18 @@ static void tjs__evlib_watcher_detach(TJSEvlibPt *evpt, const struct lws *wsi, i
  * the wsi, so this only ever finds the primary in practice; it must not close
  * any fd, since one lws still owns must not be closed twice. */
 static void tjs__evlib_watcher_detach_all(TJSEvlibPt *evpt, const struct lws *wsi) {
-    TJSEvlibWatcher *watcher, *tmp;
-
-    HASH_ITER(hh, evpt->watchers, watcher, tmp) {
-        if (watcher->key.wsi == wsi) {
-            tjs__evlib_watcher_destroy(evpt, watcher, false);
-        }
+    for (int pidx = TJS__EVLIB_PIDX_PRIMARY; pidx <= evpt->max_pidx; pidx++) {
+        tjs__evlib_watcher_detach(evpt, wsi, pidx);
     }
 }
 
 /* Find the watcher bound to fd, whichever wsi and socket slot owns it. */
 static TJSEvlibWatcher *tjs__evlib_watcher_find_by_fd(const TJSEvlibPt *evpt, lws_sockfd_type fd) {
-    TJSEvlibWatcher *watcher, *tmp;
+    TJSEvlibWatcher *watcher;
 
-    HASH_ITER(hh, evpt->watchers, watcher, tmp) {
-        if (watcher->fd == fd) {
-            return watcher;
-        }
-    }
+    HASH_FIND(hh_fd, evpt->watchers_by_fd, &fd, sizeof(fd), watcher);
 
-    return NULL;
+    return watcher;
 }
 
 /* Drop the watcher bound to fd, if any, whoever owns it.  For the create paths:
@@ -363,7 +360,7 @@ static void tjs__evlib_watcher_rekey(TJSEvlibPt *evpt, TJSEvlibWatcher *watcher,
         tjs__evlib_watcher_destroy(evpt, occupant, false);
     }
 
-    HASH_DEL(evpt->watchers, watcher);
+    HASH_DELETE(hh, evpt->watchers, watcher);
     watcher->key.wsi = wsi;
     watcher->key.pidx = pidx;
     HASH_ADD(hh, evpt->watchers, key, sizeof(watcher->key), watcher);
@@ -409,6 +406,10 @@ static TJSEvlibWatcher *tjs__evlib_watcher_create(TJSEvlibPt *evpt,
     }
 
     HASH_ADD(hh, evpt->watchers, key, sizeof(watcher->key), watcher);
+    HASH_ADD(hh_fd, evpt->watchers_by_fd, fd, sizeof(watcher->fd), watcher);
+    if (pidx > evpt->max_pidx) {
+        evpt->max_pidx = pidx;
+    }
 
     return watcher;
 }
@@ -482,6 +483,7 @@ static int tjs__evlib_init_pt(struct lws_context *cx, void *loop, int tsi) {
 
     memset(evpt, 0, sizeof(*evpt));
     evpt->loop = loop;
+    evpt->max_pidx = TJS__EVLIB_PIDX_PRIMARY;
 
     TJSEvlibTick *tick = tjs__malloc(sizeof(*tick));
     if (!tick) {
