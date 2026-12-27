@@ -114,6 +114,11 @@ static JSValue tjs_setTimeout(JSContext *ctx, JSValue this_val, int argc, JSValu
         return JS_EXCEPTION;
     }
 
+    /* As in Node.js. libuv fires a timer with a repeat of 0 only once. */
+    if (magic && delay < 1) {
+        delay = 1;
+    }
+
     int nargs = argc - 2;
     if (nargs < 0) {
         nargs = 0;
