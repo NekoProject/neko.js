@@ -162,8 +162,7 @@ static void tjs_httpclient_detach(TJSHandlePin *pin) {
         h->retry_pending = false;
         lws_sul_cancel(&h->retry_sul);
     }
-    h->retried = true;
-    h->resends = TJS_HTTPCLIENT_MAX_RESENDS;
+    h->completed = true;
 }
 
 static void maybe_invoke_callback(TJSHttpClient *h, int callback, int argc, JSValue *argv) {
@@ -437,7 +436,17 @@ static bool httpclient_should_resend(TJSHttpClient *h, struct lws *wsi) {
            httpclient_refused(h, wsi);
 }
 
-static int tjs_httpclient_connect(TJSHttpClient *h);
+static int tjs_httpclient_connect(TJSHttpClient *h, char *reason, size_t reason_len);
+
+/* Report a connection that failed before lws had a wsi to report it on. */
+static void httpclient_connect_failed(TJSHttpClient *h, JSValue reason) {
+    h->completed = true;
+    JSValue args[2];
+    args[0] = JS_NewString(h->ctx, "CONNECTION_ERROR");
+    args[1] = reason;
+    maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 2, args);
+    httpclient_teardown(h, NULL);
+}
 
 static void httpclient_retry_cb(lws_sorted_usec_list_t *sul) {
     TJSHttpClient *h = lws_container_of(sul, TJSHttpClient, retry_sul);
@@ -449,13 +458,9 @@ static void httpclient_retry_cb(lws_sorted_usec_list_t *sul) {
      * wrapper alive until we are done with h. */
     JSValue obj = JS_DupValue(ctx, h->pin.obj);
 
-    if (tjs_httpclient_connect(h) != 0 && !h->completed) {
-        h->completed = true;
-        JSValue args[2];
-        args[0] = JS_NewString(ctx, "CONNECTION_ERROR");
-        args[1] = JS_NewString(ctx, "Connection failed");
-        maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 2, args);
-        httpclient_teardown(h, NULL);
+    char reason[128];
+    if (tjs_httpclient_connect(h, reason, sizeof(reason))) {
+        httpclient_connect_failed(h, JS_NewString(ctx, reason));
     }
 
     JS_FreeValue(ctx, obj);
@@ -1328,9 +1333,12 @@ static int tjs_httpclient_buffer_data(TJSHttpClient *h, JSValue arg) {
     return 0;
 }
 
-/* Parse URL and initiate an lws client connection.  Returns 0 on success. */
-static int tjs_httpclient_connect(TJSHttpClient *h) {
+/* Parse URL and initiate an lws client connection.  Returns 0 if the request is
+ * under way, or lws reported its end already; else reason says what failed. */
+static int tjs_httpclient_connect(TJSHttpClient *h, char *reason, size_t reason_len) {
     JSContext *ctx = h->ctx;
+
+    snprintf(reason, reason_len, "cannot connect");
 
     lws_parse_uri_t *uri = lws_parse_uri_create(h->url_str);
     if (!uri) {
@@ -1349,10 +1357,21 @@ static int tjs_httpclient_connect(TJSHttpClient *h) {
 
     struct lws_context *lws_ctx = tjs__lws_get_context(ctx);
     if (!lws_ctx) {
+        /* lws does not say why, but what it needs first is a few descriptors. */
+        uv_file fds[2];
+        int r = uv_pipe(fds, 0, 0);
+        if (r != 0) {
+            snprintf(reason, reason_len, "cannot connect: %s", uv_err_name(r));
+        } else {
+            uv_fs_t req;
+            uv_fs_close(NULL, &req, fds[0], NULL);
+            uv_fs_close(NULL, &req, fds[1], NULL);
+        }
         lws_parse_uri_destroy(&uri);
         return -1;
     }
 
+    char fail_reason[128];
     struct lws_client_connect_info cci;
     memset(&cci, 0, sizeof(cci));
 
@@ -1397,6 +1416,8 @@ static int tjs_httpclient_connect(TJSHttpClient *h) {
     cci.local_protocol_name = TJS_LWS_HTTP_PROTOCOL_NAME;
     cci.userdata = h;
     cci.pwsi = &h->wsi;
+    cci.fail_reason = fail_reason;
+    cci.fail_reason_len = sizeof(fail_reason);
     cci.vhost = tjs__lws_select_vhost(ctx, uri->scheme, uri->host, uri->port);
 
     /* HTTP/3 is handled entirely inside lws: it learns an origin's h3 Alt-Svc
@@ -1415,6 +1436,12 @@ static int tjs_httpclient_connect(TJSHttpClient *h) {
 
     if (!wsi) {
         h->wsi = NULL;
+        if (h->torn_down || h->retry_pending) {
+            return 0;
+        }
+        if (fail_reason[0] != '\0') {
+            snprintf(reason, reason_len, "%s", fail_reason);
+        }
         return -1;
     }
 
@@ -1428,6 +1455,18 @@ static int tjs_httpclient_connect(TJSHttpClient *h) {
     httpclient_arm_timer(h, h->stream_wsi);
 
     return 0;
+}
+
+static JSValue httpclient_connect_failed_job(JSContext *ctx, int argc, JSValueConst *argv) {
+    TJSHttpClient *h = tjs_httpclient_get(ctx, argv[0]);
+    CHECK_NOT_NULL(h);
+
+    /* Unless it was aborted meanwhile. */
+    if (!h->completed) {
+        httpclient_connect_failed(h, JS_DupValue(ctx, argv[1]));
+    }
+
+    return JS_UNDEFINED;
 }
 
 static JSValue tjs_httpclient_open(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -1474,13 +1513,15 @@ static JSValue tjs_httpclient_open(JSContext *ctx, JSValue this_val, int argc, J
     tjs__lws_conn_ref(ctx);
     h->start_us = lws_now_usecs();
 
-    if (tjs_httpclient_connect(h)) {
-        tjs__lws_conn_unref(ctx);
-        h->sent = false;
-        tjs__handle_unpin(ctx, &h->pin);
-        /* lws has no callback for this, so no reason either. A missing
-         * nameserver is what ends up here in practice. */
-        return JS_ThrowTypeError(ctx, "Network request failed: cannot connect (is a DNS server configured?)");
+    char reason[128];
+    if (tjs_httpclient_connect(h, reason, sizeof(reason))) {
+        /* Report it like any other failure, once the caller is ready for it. */
+        JSValue args[2];
+        args[0] = JS_DupValue(ctx, this_val);
+        args[1] = JS_NewString(ctx, reason);
+        CHECK_EQ(JS_EnqueueJob(ctx, httpclient_connect_failed_job, 2, args), 0);
+        JS_FreeValue(ctx, args[0]);
+        JS_FreeValue(ctx, args[1]);
     }
 
     return JS_UNDEFINED;
@@ -1603,15 +1644,19 @@ static JSValue tjs_httpclient_abort(JSContext *ctx, JSValue this_val, int argc, 
         return JS_EXCEPTION;
     }
 
-    if (h->retry_pending && !h->completed) {
-        /* Between a queued request's close and its retry it has no wsi. */
-        h->completed = true;
+    if (h->completed || JS_IsUndefined(h->pin.obj)) {
+        return JS_UNDEFINED;
+    }
+
+    h->completed = true;
+
+    if (!h->stream_wsi) {
+        /* It has no wsi before a retry, nor when it failed to connect and
+         * httpclient_connect_failed_job is yet to say so. */
         JSValue error = JS_NewString(ctx, "ABORTED");
         maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 1, &error);
         httpclient_teardown(h, NULL);
-    } else if (h->stream_wsi && !h->completed) {
-        h->completed = true;
-
+    } else {
         struct lws *wsi = h->stream_wsi;
 
         lws_set_timer_usecs(wsi, LWS_SET_TIMER_USEC_CANCEL);

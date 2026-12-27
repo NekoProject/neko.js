@@ -625,6 +625,9 @@ static void tjs__lws_init(TJSRuntime *qrt) {
     info.log_cx = &qrt->lws.log_cx;
 
     qrt->lws.ctx = lws_create_context(&info);
+    if (!qrt->lws.ctx) {
+        return;
+    }
 
     /* Parse per-scheme proxy settings. */
     TJSProxyConfig http_proxy, https_proxy;
