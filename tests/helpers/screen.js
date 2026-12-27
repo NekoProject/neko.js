@@ -62,6 +62,8 @@ export class Screen {
 
             if (command === 'A') {
                 this.#moveTo(this.#row - n, this.#column);
+            } else if (command === 'B') {
+                this.#moveTo(this.#row + n, this.#column);
             } else if (command === 'C') {
                 this.#moveTo(this.#row, this.#column + n);
             } else if (command === 'D') {

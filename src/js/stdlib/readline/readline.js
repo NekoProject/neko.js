@@ -33,6 +33,33 @@ function isWord(ch) {
          (ch >= '0' && ch <= '9') || ch === '_' || ch === '$');
 }
 
+const TAB_SIZE = 8;
+
+/**
+ * Returns where the cursor is after text was written at a position of the terminal. The column is
+ * the width if a row is full, because the terminal only continues on the next row when it gets
+ * another character.
+ */
+function advance({ row, column }, text, width) {
+    for (const character of text) {
+        if (character === '\n') {
+            row++;
+            column = 0;
+        } else if (character === '\t') {
+            column = Math.max(column, Math.min(column - column % TAB_SIZE + TAB_SIZE, width - 1));
+        } else {
+            if (column === width) {
+                row++;
+                column = 0;
+            }
+
+            column++;
+        }
+    }
+
+    return { row, column };
+}
+
 // Return codes from key handlers.
 const ACCEPT = -1;
 const ABORT = -2;
@@ -60,7 +87,10 @@ class ReadlineInterface {
     #lineQueue = [];
     #lastLine = '';
     #lastCursorPos = 0;
-    #termCursorX = 0;
+    // Of the cursor on the terminal. The prompt starts in row 0.
+    #position = { row: 0, column: 0 };
+    // Where the line starts, after the prompt.
+    #lineStart = { row: 0, column: 0 };
     #termWidth = 80;
     #killRing = [];
     #killRingIndex = 0;
@@ -197,7 +227,12 @@ class ReadlineInterface {
             return;
         }
 
-        this.#writer.write(this.#encoder.encode(String(text)));
+        text = String(text);
+        this.#puts(text);
+
+        if (this.#terminal) {
+            this.#follow(text);
+        }
     }
 
     clearLine() {
@@ -205,8 +240,13 @@ class ReadlineInterface {
             return;
         }
 
+        // The prompt and the line can take several rows.
+        if (this.#prompted) {
+            this.#moveTo({ row: 0, column: 0 });
+        }
+
         this.#puts('\r\x1b[J');
-        this.#termCursorX = 0;
+        this.#startLine();
     }
 
     moveCursor(dx) {
@@ -214,7 +254,10 @@ class ReadlineInterface {
             return;
         }
 
-        this.#doMoveCursor(dx);
+        const { row, column } = this.#position;
+        const offset = Math.max(0, row * this.#termWidth + column + dx);
+
+        this.#moveTo({ row: Math.floor(offset / this.#termWidth), column: offset % this.#termWidth });
     }
 
     async question(prompt) {
@@ -304,118 +347,121 @@ class ReadlineInterface {
         this.#puts('\x1b[' + (n !== 1 ? n : '') + code);
     }
 
-    #doMoveCursor(delta) {
-        const tw = this.#termWidth;
+    #moveTo({ row, column }) {
+        const rows = row - this.#position.row;
+        // The cursor is still on the last column when the row is full.
+        const columns = column - Math.min(this.#position.column, this.#termWidth - 1);
 
-        if (delta > 0) {
-            while (delta !== 0) {
-                if (this.#termCursorX === tw - 1) {
-                    this.#puts('\n');
-                    this.#termCursorX = 0;
-                    delta--;
-                } else {
-                    const l = Math.min(tw - 1 - this.#termCursorX, delta);
-
-                    this.#printCsi(l, 'C');
-                    delta -= l;
-                    this.#termCursorX += l;
-                }
-            }
-        } else {
-            delta = -delta;
-
-            while (delta !== 0) {
-                if (this.#termCursorX === 0) {
-                    this.#printCsi(1, 'A');
-                    this.#printCsi(tw - 1, 'C');
-                    delta--;
-                    this.#termCursorX = tw - 1;
-                } else {
-                    const l = Math.min(delta, this.#termCursorX);
-
-                    this.#printCsi(l, 'D');
-                    delta -= l;
-                    this.#termCursorX -= l;
-                }
-            }
+        if (rows !== 0) {
+            this.#printCsi(Math.abs(rows), rows < 0 ? 'A' : 'B');
         }
+
+        if (columns !== 0) {
+            this.#printCsi(Math.abs(columns), columns < 0 ? 'D' : 'C');
+        }
+
+        this.#position = { row, column };
+    }
+
+    // Writes text, which can have styles that don't take up space.
+    #print(text, styled = text) {
+        this.#position = advance(this.#position, text, this.#termWidth);
+
+        // Makes the terminal continue on the next row, so the cursor can be there.
+        if (this.#position.column === this.#termWidth) {
+            styled += ' \x08';
+            this.#position = { row: this.#position.row + 1, column: 0 };
+        }
+
+        this.#puts(styled);
     }
 
     // --- Private: Display ---
 
-    #update() {
-        const cmd = this.#line;
-        const cursorPos = this.#cursor;
-        const lastCmd = this.#lastLine;
-        const lastCursorPos = this.#lastCursorPos;
-
-        if (cmd !== lastCmd) {
-            let written = cmd;
-
-            if (!this.#colorize && lastCmd.substring(0, lastCursorPos) === cmd.substring(0, lastCursorPos)) {
-                written = cmd.substring(lastCursorPos);
-                this.#puts(written);
-            } else {
-                this.#doMoveCursor(-ucsLength(lastCmd.substring(0, lastCursorPos)));
-
-                if (this.#colorize) {
-                    const tokens = this.#colorize(cmd);
-
-                    if (tokens && Array.isArray(tokens)) {
-                        for (const token of tokens) {
-                            if (token.style) {
-                                this.#puts(token.style);
-                            }
-
-                            this.#puts(token.text);
-
-                            if (token.style) {
-                                this.#puts('\x1b[0m');
-                            }
-                        }
-                    } else {
-                        this.#puts(cmd);
-                    }
-                } else {
-                    this.#puts(cmd);
-                }
-            }
-
-            this.#advanceCursor(written);
-            this.#puts('\x1b[J');
-            this.#lastLine = cmd;
-            this.#lastCursorPos = cmd.length;
-        }
-
-        if (cursorPos > this.#lastCursorPos) {
-            this.#doMoveCursor(ucsLength(cmd.substring(this.#lastCursorPos, cursorPos)));
-        } else if (cursorPos < this.#lastCursorPos) {
-            this.#doMoveCursor(-ucsLength(cmd.substring(cursorPos, this.#lastCursorPos)));
-        }
-
-        this.#lastCursorPos = cursorPos;
-    }
-
-    // Follows the terminal, which has just written text.
-    #advanceCursor(text) {
-        if (text === '') {
-            return;
-        }
-
-        this.#termCursorX = (this.#termCursorX + ucsLength(text)) % this.#termWidth;
-
-        // The terminal stays on a full row until it gets the next character.
-        if (this.#termCursorX === 0) {
-            this.#puts(' \x08');
-        }
-    }
-
-    #printPrompt() {
-        this.#puts(this.#prompt);
-        this.#termCursorX = 0;
-        this.#advanceCursor(c.strip(this.#prompt).split('\n').at(-1));
+    #startLine() {
+        this.#position = { row: 0, column: 0 };
+        this.#lineStart = this.#position;
         this.#lastLine = '';
         this.#lastCursorPos = 0;
+    }
+
+    // Continues below the line. The cursor may be in the middle of it, and rows may follow.
+    #leaveLine() {
+        if (this.#prompted) {
+            this.#moveTo(this.#positionOf(this.#lastLine.length));
+        }
+
+        this.#puts('\n');
+        this.#startLine();
+    }
+
+    // Keeps the position when the program writes something itself. Unless a line is on the
+    // terminal, the next one starts there.
+    #follow(text) {
+        if (this.#lastLine === '') {
+            const lastRow = text.substring(text.lastIndexOf('\n') + 1);
+
+            if (lastRow !== text) {
+                this.#startLine();
+            }
+
+            text = lastRow;
+        }
+
+        this.#position = advance(this.#position, c.strip(text), this.#termWidth);
+
+        if (this.#lastLine === '') {
+            this.#lineStart = this.#position;
+        }
+    }
+
+    // Returns where the cursor has to be for an index of the line on the terminal.
+    #positionOf(index) {
+        const line = this.#lastLine;
+        const { row, column } = index < this.#lastCursorPos
+            ? advance(this.#lineStart, line.substring(0, index), this.#termWidth)
+            : advance(this.#position, line.substring(this.#lastCursorPos, index), this.#termWidth);
+
+        return column === this.#termWidth ? { row: row + 1, column: 0 } : { row, column };
+    }
+
+    #colorizeLine(line) {
+        const tokens = this.#colorize?.(line);
+
+        if (!Array.isArray(tokens)) {
+            return line;
+        }
+
+        return tokens.map(({ text, style }) => style ? `${style}${text}\x1b[0m` : text).join('');
+    }
+
+    #update() {
+        const line = this.#line;
+
+        if (line !== this.#lastLine) {
+            // Without colors, what is before the cursor can stay if it is the same.
+            if (this.#colorize || !line.startsWith(this.#lastLine.substring(0, this.#lastCursorPos))) {
+                this.#moveTo(this.#lineStart);
+                this.#lastCursorPos = 0;
+            }
+
+            const text = line.substring(this.#lastCursorPos);
+
+            this.#print(text, `\x1b[J${this.#colorizeLine(text)}`);
+            this.#lastLine = line;
+            this.#lastCursorPos = line.length;
+        }
+
+        if (this.#cursor !== this.#lastCursorPos) {
+            this.#moveTo(this.#positionOf(this.#cursor));
+            this.#lastCursorPos = this.#cursor;
+        }
+    }
+
+    #printPrompt(prompt = this.#prompt) {
+        this.#startLine();
+        this.#print(c.strip(prompt), prompt);
+        this.#lineStart = this.#position;
     }
 
     // --- Private: Editing ---
@@ -578,7 +624,7 @@ class ReadlineInterface {
             const nCols = Math.max(1, Math.floor((this.#termWidth + 1) / maxWidth));
             const nRows = Math.ceil(tab.length / nCols);
 
-            this.#puts('\n');
+            this.#leaveLine();
 
             for (let row = 0; row < nRows; row++) {
                 for (let col = 0; col < nCols; col++) {
@@ -894,10 +940,7 @@ class ReadlineInterface {
         const searchPrompt = `${prefix}\`${this.#searchQuery}': `;
 
         this.clearLine();
-        this.#puts(searchPrompt);
-        this.#advanceCursor(searchPrompt);
-        this.#lastLine = '';
-        this.#lastCursorPos = 0;
+        this.#printPrompt(searchPrompt);
         this.#update();
     }
 
@@ -990,17 +1033,14 @@ class ReadlineInterface {
     }
 
     #acceptLine() {
-        this.#puts('\n');
+        this.#leaveLine();
 
         if (this.#multilineEnabled) {
             // In multiline mode, Enter inserts a newline.
             this.#multilineBuffer += (this.#multilineBuffer ? '\n' : '') + this.#line;
             this.#line = '';
             this.#cursor = 0;
-            this.#lastLine = '';
-            this.#lastCursorPos = 0;
-            this.#puts('... ');
-            this.#termCursorX = 4;
+            this.#printPrompt('... ');
 
             return undefined;
         }
@@ -1014,7 +1054,7 @@ class ReadlineInterface {
     #controlC() {
         const canceled = this.#line;
 
-        this.#puts('\n');
+        this.#leaveLine();
         this.#line = '';
         this.#cursor = 0;
         this.#historyDraft = '';
@@ -1043,7 +1083,7 @@ class ReadlineInterface {
             // In multiline mode, Ctrl+D submits.
             const full = this.#takeInput();
 
-            this.#puts('\n');
+            this.#leaveLine();
 
             if (full) {
                 this.addHistoryEntry(full);
@@ -1058,7 +1098,7 @@ class ReadlineInterface {
         }
 
         if (this.#line.length === 0) {
-            this.#puts('\n');
+            this.#leaveLine();
             this.#endInput();
 
             return EOF;
@@ -1254,8 +1294,6 @@ class ReadlineInterface {
     #enqueueLine(line) {
         this.#line = '';
         this.#cursor = 0;
-        this.#lastLine = '';
-        this.#lastCursorPos = 0;
         this.#historyIndex = this.#historyArr.length;
         this.#prompted = false;
 
