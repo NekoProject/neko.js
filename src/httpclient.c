@@ -179,23 +179,22 @@ static void maybe_invoke_callback(TJSHttpClient *h, int callback, int argc, JSVa
     }
 }
 
-/* Browsers put no limit on the wait for response headers; only the user's
- * timeout (XHR timeout, AbortSignal) ends it. lws, however, arms its own reply
- * timer (PENDING_TIMEOUT_AWAITING_SERVER_RESPONSE, the context's timeout_secs,
- * 15 s by default) inside its state machine once the request is sent, where no
- * callback of ours runs. So while the reply is pending we wake up every
- * TJS_HTTPCLIENT_REPLY_TICK_US and clear it. The tick must stay below
- * timeout_secs: lws re-arms the reply timer at several points (after a 1xx
- * interim response, when a queued h1 request reuses a pooled connection) and
- * each tick has to undo that before it fires.
- *
- * The same goes for a server that answers before it has the whole request body:
- * until the body is out, the stream can't be opted out of lws's rx timeout for
- * good (see httpclient_keep_idle_stream). */
+/* Browsers put no limit on the wait for response headers, nor on how long a
+ * request body takes; only the user's timeout (XHR timeout, AbortSignal) ends
+ * them. lws, however, arms timers of its own for both (the context's
+ * timeout_secs, 15 s by default) inside its state machine, where no callback of
+ * ours runs: one for the body, one for the reply once the request is sent, and
+ * over h2 one for a connection the server is silent on, which it can be for
+ * long while it consumes what it let us send. So from the moment the request
+ * headers go out until both the body is out and the reply is in, we wake up
+ * every TJS_HTTPCLIENT_REPLY_TICK_US and clear them. The tick must stay below
+ * timeout_secs: lws re-arms them at several points (e.g. when a queued h1
+ * request reuses a pooled connection) and each tick has to undo that before
+ * they fire. */
 #define TJS_HTTPCLIENT_REPLY_TICK_US (5 * LWS_USEC_PER_SEC)
 
 static bool httpclient_needs_tick(TJSHttpClient *h) {
-    return h->req_sent != h->got_response;
+    return h->headers_sent && !(h->req_sent && h->got_response);
 }
 
 static lws_usec_t httpclient_deadline(TJSHttpClient *h) {
@@ -703,6 +702,10 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
             h->headers_sent = true;
             h->sent_on_mux = httpclient_wsi_is_mux(wsi);
             h->mux_body = h->streaming && h->sent_on_mux;
+            /* lws sends an h3 GET again by itself, from the start, when the
+             * connection ended without an answer to it. */
+            h->req_sent = false;
+            httpclient_arm_timer(h, wsi);
 
             /* Add User-Agent header unless the user already set one. */
             if (!has_request_header(&h->req_headers, "User-Agent")) {

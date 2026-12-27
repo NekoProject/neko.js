@@ -1,0 +1,141 @@
+// A TLS server that speaks HTTP/2 at the level of frames, on any number of
+// connections, so tests can script what neko.serve never does.
+//
+// onRequest(req) is called for each request once all of it is there: req has
+//   n         counts the requests over all connections, from 1
+//   conn      { id, send(...frames), close() }; id counts the connections from 1
+//   sid       the stream
+//   bodyLen   how many bytes of body came
+// onHeaders(req) is called when only its headers are there.
+// credit: false keeps the server from ever extending the client's send window.
+
+import cert from '../fixtures/server-cert.pem' with { type: 'text' };
+import key from '../fixtures/server-key.pem' with { type: 'text' };
+import { frame } from './raw-h2-server.js';
+
+const PREFACE_LEN = 24;
+const DATA = 0x0;
+const HEADERS = 0x1;
+const RST_STREAM = 0x3;
+const SETTINGS = 0x4;
+const GOAWAY = 0x7;
+const WINDOW_UPDATE = 0x8;
+const ACK = 0x1;
+const END_STREAM = 0x1;
+const END_HEADERS = 0x4;
+
+export const NO_ERROR = 0x0;
+export const REFUSED_STREAM = 0x7;
+export const ENHANCE_YOUR_CALM = 0xb;
+
+const enc = new TextEncoder();
+
+function u32(...values) {
+    const buf = new Uint8Array(values.length * 4);
+    const view = new DataView(buf.buffer);
+
+    values.forEach((v, i) => view.setUint32(i * 4, v));
+
+    return buf;
+}
+
+export const goaway = (lastSid, error = NO_ERROR) => frame(GOAWAY, 0, 0, u32(lastSid, error));
+export const rstStream = (sid, error) => frame(RST_STREAM, 0, sid, u32(error));
+export const windowUpdate = (sid, credit) => frame(WINDOW_UPDATE, 0, sid, u32(credit));
+export const data = (sid, text, end = true) => frame(DATA, end ? END_STREAM : 0, sid, enc.encode(text));
+
+// Headers with a :status and nothing else: an HPACK literal without indexing,
+// its name being entry 8 of the static table.
+export const status = (sid, code, end = false) =>
+    frame(HEADERS, END_HEADERS | (end ? END_STREAM : 0), sid, new Uint8Array([ 0x08, 3, ...enc.encode(String(code)) ]));
+
+export async function createScriptedH2Server({ onHeaders, onRequest, credit = true }) {
+    const server = await neko.listen('tls', '127.0.0.1', 0, { cert, key, alpn: [ 'h2' ] });
+    const { readable, localPort } = await server.opened;
+    const sockets = [];
+    const state = {
+        url: `https://127.0.0.1:${localPort}/`,
+        requests: 0,
+        connections: 0,
+        close: () => [ server, ...sockets ].forEach(s => s.close()),
+    };
+
+    async function handle(socket) {
+        const streams = await socket.opened;
+        const reader = streams.readable.getReader();
+        const writer = streams.writable.getWriter();
+        const requests = new Map();
+        const conn = {
+            id: ++state.connections,
+            send: (...frames) => Promise.all(frames.map(f => writer.write(f).catch(() => {}))),
+            close: () => socket.close(),
+        };
+        let buf = new Uint8Array(0);
+        let skip = PREFACE_LEN;
+
+        conn.send(frame(SETTINGS, 0, 0));
+
+        while (true) {
+            const { value, done } = await reader.read();
+
+            if (done) {
+                return;
+            }
+
+            const merged = new Uint8Array(buf.length + value.length);
+
+            merged.set(buf);
+            merged.set(value, buf.length);
+            buf = merged;
+
+            if (buf.length < skip) {
+                continue;
+            }
+
+            buf = buf.subarray(skip);
+            skip = 0;
+
+            while (buf.length >= 9) {
+                const len = (buf[0] << 16) | (buf[1] << 8) | buf[2];
+
+                if (buf.length < 9 + len) {
+                    break;
+                }
+
+                const type = buf[3];
+                const flags = buf[4];
+                const sid = new DataView(buf.buffer, buf.byteOffset + 5, 4).getUint32(0) & 0x7fffffff;
+
+                buf = buf.subarray(9 + len);
+
+                if (type === SETTINGS && !(flags & ACK)) {
+                    conn.send(frame(SETTINGS, ACK, 0));
+                } else if (type === HEADERS) {
+                    const req = { n: ++state.requests, conn, sid, bodyLen: 0 };
+
+                    requests.set(sid, req);
+                    onHeaders?.(req);
+                } else if (type === DATA) {
+                    requests.get(sid).bodyLen += len;
+
+                    if (credit && len) {
+                        conn.send(windowUpdate(0, len), windowUpdate(sid, len));
+                    }
+                }
+
+                if ((type === HEADERS || type === DATA) && (flags & END_STREAM)) {
+                    onRequest?.(requests.get(sid));
+                }
+            }
+        }
+    }
+
+    (async () => {
+        for await (const socket of readable) {
+            sockets.push(socket);
+            handle(socket).catch(() => {}).finally(() => socket.close());
+        }
+    })().catch(() => {});
+
+    return state;
+}
