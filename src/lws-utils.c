@@ -81,8 +81,33 @@ typedef struct {
     TBuf *dbuf;
     int status;
     bool done;
-    char redirect_url[2048];
+    bool connect_failed;
+    char *location; /* where a redirect goes to, or NULL */
 } TJSHttpLoadCtx;
+
+/* The Location of a redirect, or NULL. Free it with tjs__free(). */
+static char *tjs__lws_redirect_location(struct lws *wsi, int status) {
+    if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) {
+        return NULL;
+    }
+
+    /* RFC 9110 10.2.2: with two, we can't know which was meant. */
+    char c;
+    if (lws_hdr_copy_fragment(wsi, &c, 1, WSI_TOKEN_HTTP_LOCATION, 1) != -1) {
+        return NULL;
+    }
+
+    int len = lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_LOCATION);
+    if (len <= 0) {
+        return NULL;
+    }
+
+    char *location = tjs__malloc(len + 1);
+    CHECK_NOT_NULL(location);
+    CHECK_EQ(lws_hdr_copy(wsi, location, len + 1, WSI_TOKEN_HTTP_LOCATION), len);
+
+    return location;
+}
 
 static int tjs_lws_http_load_callback(struct lws *wsi,
                                       enum lws_callback_reasons reason,
@@ -98,6 +123,10 @@ static int tjs_lws_http_load_callback(struct lws *wsi,
     switch (reason) {
         case LWS_CALLBACK_ESTABLISHED_CLIENT_HTTP:
             ctx->status = (int) lws_http_client_http_response(wsi);
+            ctx->location = tjs__lws_redirect_location(wsi, ctx->status);
+            if (ctx->location) {
+                ctx->done = true; /* without waiting for the body */
+            }
             break;
 
         case LWS_CALLBACK_RECEIVE_CLIENT_HTTP: {
@@ -131,20 +160,13 @@ static int tjs_lws_http_load_callback(struct lws *wsi,
         case LWS_CALLBACK_CLIENT_CONNECTION_ERROR:
             ctx->status = -1;
             ctx->done = true;
+            ctx->connect_failed = true;
             break;
 
         case LWS_CALLBACK_TIMER:
             ctx->status = -2;
             ctx->done = true;
             return -1;
-
-        case LWS_CALLBACK_CLIENT_HTTP_REDIRECT:
-            /* Capture the redirect target so we can retry on cross-host
-             * failures.  Return 0 to let lws try the built-in redirect. */
-            if (in) {
-                lws_strncpy(ctx->redirect_url, (const char *) in, sizeof(ctx->redirect_url));
-            }
-            return 0;
 
         case LWS_CALLBACK_CLIENT_APPEND_HANDSHAKE_HEADER: {
             unsigned char **p = (unsigned char **) in, *end = (*p) + len;
@@ -773,8 +795,7 @@ struct lws_vhost *tjs__lws_select_vhost(JSContext *ctx, const char *scheme, cons
 
 static int tjs__lws_load_http_once(TJSRuntime *qrt, TJSHttpLoadCtx *load_ctx, const char *url) {
     load_ctx->status = -1;
-    load_ctx->done = false;
-    load_ctx->redirect_url[0] = '\0';
+    load_ctx->location = NULL;
 
     /* Parse URL. */
     lws_parse_uri_t *uri = lws_parse_uri_create(url);
@@ -799,16 +820,6 @@ static int tjs__lws_load_http_once(TJSRuntime *qrt, TJSHttpLoadCtx *load_ctx, co
         lws_parse_uri_destroy(&uri);
         return -1;
     }
-
-    char ip_str[INET6_ADDRSTRLEN];
-    if (dns_req.addrinfo->ai_family == AF_INET6) {
-        struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *) dns_req.addrinfo->ai_addr;
-        uv_inet_ntop(AF_INET6, &sa6->sin6_addr, ip_str, sizeof(ip_str));
-    } else {
-        struct sockaddr_in *sa = (struct sockaddr_in *) dns_req.addrinfo->ai_addr;
-        uv_inet_ntop(AF_INET, &sa->sin_addr, ip_str, sizeof(ip_str));
-    }
-    uv_freeaddrinfo(dns_req.addrinfo);
 
     const struct lws_protocols protocols[] = {
         tjs_http_load_protocol,
@@ -895,6 +906,7 @@ static int tjs__lws_load_http_once(TJSRuntime *qrt, TJSHttpLoadCtx *load_ctx, co
 
     struct lws_context *lws_ctx = lws_create_context(&info);
     if (!lws_ctx) {
+        uv_freeaddrinfo(dns_req.addrinfo);
         lws_parse_uri_destroy(&uri);
         return -1;
     }
@@ -907,38 +919,53 @@ static int tjs__lws_load_http_once(TJSRuntime *qrt, TJSHttpLoadCtx *load_ctx, co
     char host_hdr[512];
     tjs__lws_format_host(host_hdr, sizeof(host_hdr), uri->scheme, uri->host, uri->port);
 
+    char ip_str[INET6_ADDRSTRLEN];
+
     cci.context = lws_ctx;
     cci.address = ip_str;
     cci.port = uri->port;
     cci.path = full_path;
     cci.host = host_hdr;
     cci.origin = uri->host;
-    cci.ssl_connection =
-        (use_ssl ? LCCSCF_USE_SSL : 0) | LCCSCF_H2_QUIRK_OVERFLOWS_TXCR | LCCSCF_H2_QUIRK_NGHTTP2_END_STREAM;
+    cci.ssl_connection = (use_ssl ? LCCSCF_USE_SSL : 0) | LCCSCF_HTTP_NO_FOLLOW_REDIRECT |
+                         LCCSCF_H2_QUIRK_OVERFLOWS_TXCR | LCCSCF_H2_QUIRK_NGHTTP2_END_STREAM;
     cci.method = "GET";
     /* No QUIC on this path, so never offer h3 (lws's default list would). */
     cci.alpn = "h2,http/1.1";
     cci.local_protocol_name = TJS_LWS_HTTP_LOAD_PROTOCOL_NAME;
     cci.userdata = load_ctx;
 
-    struct lws *wsi = lws_client_connect_via_info(&cci);
-
-    if (!wsi) {
-        lws_context_destroy(lws_ctx);
-        lws_parse_uri_destroy(&uri);
-        return -1;
-    }
-
     uint64_t deadline = uv_hrtime() + (uint64_t) 10 * 1000000000;
 
-    while (!load_ctx->done) {
-        lws_service(lws_ctx, 250);
-        if (uv_hrtime() >= deadline) {
-            load_ctx->status = -2;
-            load_ctx->done = true;
+    /* localhost is often ::1 first, and the server only on 127.0.0.1. */
+    for (const struct addrinfo *ai = dns_req.addrinfo; ai; ai = ai->ai_next) {
+        if (ai->ai_family == AF_INET6) {
+            uv_ip6_name((const struct sockaddr_in6 *) ai->ai_addr, ip_str, sizeof(ip_str));
+        } else {
+            uv_ip4_name((const struct sockaddr_in *) ai->ai_addr, ip_str, sizeof(ip_str));
+        }
+
+        load_ctx->done = false;
+        load_ctx->connect_failed = false;
+
+        if (!lws_client_connect_via_info(&cci)) {
+            continue;
+        }
+
+        while (!load_ctx->done) {
+            lws_service(lws_ctx, 250);
+            if (uv_hrtime() >= deadline) {
+                load_ctx->status = -2;
+                load_ctx->done = true;
+            }
+        }
+
+        if (!load_ctx->connect_failed) {
+            break;
         }
     }
 
+    uv_freeaddrinfo(dns_req.addrinfo);
     lws_context_destroy(lws_ctx);
 
     /* Free after the context is destroyed. lws may reference the parsed
@@ -950,28 +977,38 @@ static int tjs__lws_load_http_once(TJSRuntime *qrt, TJSHttpLoadCtx *load_ctx, co
 
 #define TJS__MAX_REDIRECTS 20
 
+/* url comes from tjs__http_url_normalize(). */
 int tjs__lws_load_http(TJSRuntime *qrt, TBuf *dbuf, const char *url) {
     TJSHttpLoadCtx load_ctx = {
         .dbuf = dbuf,
     };
 
-    const char *current_url = url;
-    char retry_url[2048];
+    char *redirect_url = NULL;
+    int status = -1;
 
     for (int i = 0; i <= TJS__MAX_REDIRECTS; i++) {
-        int status = tjs__lws_load_http_once(qrt, &load_ctx, current_url);
+        const char *current_url = redirect_url ? redirect_url : url;
 
-        /* Success or no redirect captured — we're done. */
-        if (status == 200 || load_ctx.redirect_url[0] == '\0') {
-            return status;
+        dbuf->size = 0;
+        status = tjs__lws_load_http_once(qrt, &load_ctx, current_url);
+
+        if (!load_ctx.location) {
+            break;
         }
 
-        /* lws's built-in redirect failed (cross-host). Retry with
-         * the captured redirect URL and a fresh lws context. */
-        lws_strncpy(retry_url, load_ctx.redirect_url, sizeof(retry_url));
-        current_url = retry_url;
-        dbuf->size = 0;
+        char *next_url = tjs__http_url_normalize(load_ctx.location, current_url);
+
+        tjs__free(load_ctx.location);
+        tjs__free(redirect_url);
+        redirect_url = next_url;
+        status = -1;
+
+        if (!redirect_url) {
+            break;
+        }
     }
 
-    return -1;
+    tjs__free(redirect_url);
+
+    return status;
 }

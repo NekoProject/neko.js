@@ -22,6 +22,7 @@
  * THE SOFTWARE.
  */
 
+#include "mem.h"
 #include "private.h"
 
 #include <ada_c.h>
@@ -874,6 +875,32 @@ static const JSCFunctionListEntry tjs_urlsearchparams_proto_funcs[] = {
 /*
  * Module init
  */
+
+/* Parse url, relative to base unless that is NULL, and serialize it, which leaves no
+ * character in it that could end a request line. Returns NULL if it is not a valid
+ * http: or https: URL. Free the result with tjs__free(). */
+char *tjs__http_url_normalize(const char *url, const char *base) {
+    ada_url u = base ? ada_parse_with_base(url, strlen(url), base, strlen(base)) : ada_parse(url, strlen(url));
+    char *ret = NULL;
+
+    if (ada_is_valid(u)) {
+        ada_string protocol = ada_get_protocol(u);
+
+        if ((protocol.length == 5 && !memcmp(protocol.data, "http:", 5)) ||
+            (protocol.length == 6 && !memcmp(protocol.data, "https:", 6))) {
+            ada_string href = ada_get_href(u);
+
+            ret = tjs__malloc(href.length + 1);
+            CHECK_NOT_NULL(ret);
+            memcpy(ret, href.data, href.length);
+            ret[href.length] = '\0';
+        }
+    }
+
+    ada_free(u);
+
+    return ret;
+}
 
 void tjs__mod_url_init(JSContext *ctx, JSValue ns) {
     JSValue proto, obj;

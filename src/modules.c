@@ -22,6 +22,7 @@
  * THE SOFTWARE.
  */
 
+#include "mem.h"
 #include "private.h"
 #include "quickjs.h"
 #include "tjs.h"
@@ -429,10 +430,36 @@ char *tjs__file_url_to_path(JSContext *ctx, const char *url) {
     return out;
 }
 
-/* QuickJS caches modules by their normalized name, so neko:x has to become tjs:x
- * here for both specifiers to load a single instance. */
-static char *tjs__dup_module_name(JSContext *ctx, const char *name) {
+static bool tjs__is_http_url(const char *s) {
+    return strncasecmp(s, "http://", 7) == 0 || strncasecmp(s, "https://", 8) == 0;
+}
+
+static char *tjs__http_module_name(JSContext *ctx, const char *url, const char *base) {
+    char *normalized = tjs__http_url_normalize(url, base);
+    if (!normalized) {
+        JS_ThrowTypeError(ctx, "invalid module URL '%s'", url);
+        return NULL;
+    }
+
+    char *ret = js_strdup(ctx, normalized);
+    tjs__free(normalized);
+
+    return ret;
+}
+
+/* The name of a module whose specifier is not relative. QuickJS caches modules by it,
+ * so all specifiers of a module have to become the same one: file: URLs become native
+ * paths, and neko:x becomes tjs:x. */
+static char *tjs__module_name(JSContext *ctx, const char *name) {
     static const char neko_prefix[] = "neko:";
+
+    if (tjs__is_file_url(name)) {
+        return tjs__file_url_to_path(ctx, name);
+    }
+
+    if (tjs__is_http_url(name)) {
+        return tjs__http_module_name(ctx, name, NULL);
+    }
 
     if (strncmp(neko_prefix, name, strlen(neko_prefix)) == 0) {
         const char *builtin = tjs__find_public_builtin(name + strlen(neko_prefix));
@@ -495,8 +522,7 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
                     JS_FreeCString(ctx, resolved);
                     return NULL;
                 }
-                char *ret = tjs__is_file_url(resolved) ? tjs__file_url_to_path(ctx, resolved)
-                                                       : tjs__dup_module_name(ctx, resolved);
+                char *ret = tjs__module_name(ctx, resolved);
                 JS_FreeCString(ctx, resolved);
                 return ret;
             }
@@ -507,13 +533,11 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
             }
             JS_FreeValue(ctx, result);
         }
-        /* file:// URLs are keyed by native path, so a module imported both by
-         * URL and by path is a single instance. */
-        if (tjs__is_file_url(name)) {
-            return tjs__file_url_to_path(ctx, name);
-        }
-        /* if no initial dot and no import map match, only neko: names are modified */
-        return tjs__dup_module_name(ctx, name);
+        return tjs__module_name(ctx, name);
+    }
+
+    if (tjs__is_http_url(base_name)) {
+        return tjs__http_module_name(ctx, name, base_name);
     }
 
     r = strrchr(base_name, TJS__PATHSEP);
