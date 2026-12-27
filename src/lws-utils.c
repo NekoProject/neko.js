@@ -61,7 +61,8 @@ void tjs__lws_format_host(char *buf, size_t buflen, const char *scheme, const ch
     }
 }
 
-/* Format the origin-form request path of url into buf. It is derived from the
+/* Format the origin-form request path of url into buf, without the fragment, which
+ * is not for the server. The URL has to be a serialized one. It is derived from the
  * original string because lws_parse_uri_create() strips one leading '/' from
  * the path except when nothing would remain, so its path is ambiguous: "/" can
  * come from "", "/" or "//". The authority ends at the first '/' or '?', the
@@ -71,7 +72,7 @@ void tjs__lws_request_path(const char *url, char *buf, size_t buflen) {
     p = p ? p + 3 : url;
     p += strcspn(p, "/?");
 
-    lws_snprintf(buf, buflen, "%s%s", *p == '/' ? "" : "/", p);
+    lws_snprintf(buf, buflen, "%s%.*s", *p == '/' ? "" : "/", (int) strcspn(p, "#"), p);
 }
 
 #define TJS_LWS_HTTP_LOAD_PROTOCOL_NAME "tjs-http-load"
