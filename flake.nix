@@ -41,37 +41,40 @@
         "deps/wamr" = inputs.wamr;
       };
 
+      source = {
+        src = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [
+            ./CMakeLists.txt
+            ./deps/ada
+            ./deps/miniz
+            ./deps/sqlite3
+            ./deps/tweetnacl
+            ./patches
+            # src/bundles/c is committed and CI keeps it in sync with src/js,
+            # so the build needs neither node nor pnpm.
+            (lib.fileset.difference ./src ./src/js)
+            ./tests/fixtures/ffi-test-lib.c
+            ./tests/fixtures/sqlite-test-ext.c
+          ];
+        };
+
+        # Attribute names sort parents before children, so mbedtls exists by the
+        # time its framework is copied into it.
+        postUnpack = lib.concatStrings (lib.mapAttrsToList
+          (path: src: ''
+            mkdir -p $sourceRoot/${path}
+            cp -r --no-preserve=mode ${src}/. $sourceRoot/${path}
+          '')
+          submodules);
+      };
+
       nekojs' =
         { lib, stdenv, cmake, git, libffi, versionCheckHook }:
         stdenv.mkDerivation {
           pname = "nekojs";
           inherit version;
-
-          src = lib.fileset.toSource {
-            root = ./.;
-            fileset = lib.fileset.unions [
-              ./CMakeLists.txt
-              ./deps/ada
-              ./deps/miniz
-              ./deps/sqlite3
-              ./deps/tweetnacl
-              ./patches
-              # src/bundles/c is committed and CI keeps it in sync with src/js,
-              # so the build needs neither node nor pnpm.
-              (lib.fileset.difference ./src ./src/js)
-              ./tests/fixtures/ffi-test-lib.c
-              ./tests/fixtures/sqlite-test-ext.c
-            ];
-          };
-
-          # Attribute names sort parents before children, so mbedtls exists by the
-          # time its framework is copied into it.
-          postUnpack = lib.concatStrings (lib.mapAttrsToList
-            (path: src: ''
-              mkdir -p $sourceRoot/${path}
-              cp -r --no-preserve=mode ${src}/. $sourceRoot/${path}
-            '')
-            submodules);
+          inherit (source) src postUnpack;
 
           # CMake applies patches/ to deps/ with `git apply` at configure time.
           nativeBuildInputs = [ cmake git ];
@@ -99,9 +102,17 @@
         };
     in
     {
-      packages = lib.genAttrs systems (system: rec {
-        nekojs = nixpkgs.legacyPackages.${system}.callPackage nekojs' { };
-        default = nekojs;
-      });
+      packages = lib.genAttrs systems (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          nekojs = pkgs.callPackage nekojs' { };
+        in
+        {
+          inherit nekojs;
+          default = nekojs;
+        } // pkgs.callPackages ./cross {
+          inherit source version;
+          inherit (inputs) simde;
+        });
     };
 }

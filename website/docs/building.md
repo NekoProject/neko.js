@@ -87,6 +87,31 @@ The executable will be at `build\Release\neko.exe`.
 .\build\Release\neko.exe test tests/
 ```
 
+## Cross-compiling with Nix
+
+On Linux or an Apple Silicon Mac, [Nix](https://nixos.org/) can build the executables for every platform at once:
+
+```bash
+nix build .#nekojs-cross
+ls result/
+```
+
+| File                      | Runs on                               | `neko:ffi` |
+|---------------------------|---------------------------------------|------------|
+| `neko-linux-arm64`        | Any Linux distribution (static, musl) | No         |
+| `neko-linux-arm64-gnu`    | Linux with glibc 2.28 or later        | Yes        |
+| `neko-linux-x86_64`       | Any Linux distribution (static, musl) | No         |
+| `neko-linux-x86_64-gnu`   | Linux with glibc 2.28 or later        | Yes        |
+| `neko-macos-arm64`        | macOS 13 or later                     | Yes        |
+| `neko-macos-x86_64`       | macOS 13 or later                     | Yes        |
+| `neko-windows-arm64.exe`  | Windows 10 or later                   | Yes        |
+| `neko-windows-x86_64.exe` | Windows 10 or later                   | Yes        |
+
+On Linux, use the static executable unless you need to load shared libraries. It cannot do that, so
+besides `neko:ffi`, SQLite's `loadExtension()` does not work in it either.
+
+To build a single platform, use its name, for example `nix build .#nekojs-macos-arm64`.
+
 ## Optional features
 
 Some subsystems are built in by default but can be disabled at build time to produce a

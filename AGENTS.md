@@ -135,14 +135,25 @@ GC stress is orthogonal to the allocator and the sanitizers; it just changes the
 ```bash
 nix develop ./.nix            # Devshell with everything the commands above need (direnv loads it too)
 nix build                     # Package from the root flake. Output: result/bin/neko
+nix build .#nekojs-cross      # Every released platform, cross-compiled. Output: result/neko-<platform>
+nix build .#nekojs-macos-arm64  # One of them. Output: result/bin/neko
 scripts/sync-nix-deps.sh      # Run after bumping a deps/ submodule, then commit flake.nix and flake.lock
 ```
 
 The devshell (`.nix/`) and the package (repo root) are separate flakes with separate locks, on
 purpose: update each with its own `nix flake update nixpkgs --flake <dir>`.
 
-The package compiles the committed `src/bundles/c/`, so run `make js` before `nix build` after
+The packages compile the committed `src/bundles/c/`, so run `make js` before `nix build` after
 editing `src/js/`. Flakes only see files git tracks; `git add` new ones first.
+
+`cross/default.nix` cross-compiles with zig, whose headers and libraries replace each platform's SDK.
+`cross/macos/` and `cross/windows/` declare the few things our dependencies use that zig does not ship.
+When a dependency starts using another function of an Apple framework, the macOS build fails to
+compile or link: add the function to the header and to the `.tbd` there.
+
+Linux comes in two variants. `neko-linux-<arch>` is static (musl) and runs on every distribution, but
+has no `neko:ffi`, because a static executable cannot load libraries. `neko-linux-<arch>-gnu` has it and
+needs glibc.
 
 ## Running Tests
 
