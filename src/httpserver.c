@@ -1488,8 +1488,11 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
 
     bool use_tls = JS_IsString(js_cert) && JS_IsString(js_key);
     bool want_http3 = false;
+    uint64_t tls_options = 0; /* lws options of every vhost that does TLS */
 
     if (use_tls) {
+        tls_options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+
         const char *cert_str = JS_ToCString(ctx, js_cert);
         const char *key_str = JS_ToCString(ctx, js_key);
         CHECK_NOT_NULL(cert_str);
@@ -1519,6 +1522,13 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
             JS_FreeCString(ctx, pp_str);
         }
         JS_FreeValue(ctx, js_passphrase);
+
+        /* Client certificate requirement. */
+        JSValue js_request_cert = JS_GetPropertyStr(ctx, options, "requestCert");
+        if (JS_ToBool(ctx, js_request_cert)) {
+            tls_options |= LWS_SERVER_OPTION_REQUIRE_VALID_OPENSSL_CLIENT_CERT;
+        }
+        JS_FreeValue(ctx, js_request_cert);
 
         /* Explicit ALPN protocol list to advertise, e.g. "h2" to require
          * HTTP/2. Without it the TCP vhost offers "h2,http/1.1". */
@@ -1571,14 +1581,13 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     vhost_info.user = s;
     vhost_info.vhost_name = "tjs-http-server";
     vhost_info.log_cx = &qrt->lws.log_cx;
-    vhost_info.options = 0;
+    vhost_info.options = tls_options;
     /* lws >= 5.1 cuts a request body that falls below a minimum rate after a
      * grace period; keep uploads unlimited, as they always were. */
     vhost_info.http_body_min_rate = LWS_HTTP_BODY_MIN_RATE_NONE;
 
     /* Configure TLS if cert/key were provided. */
     if (use_tls) {
-        vhost_info.options |= LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
         vhost_info.server_ssl_cert_mem = s->ssl_cert_mem;
         vhost_info.server_ssl_cert_mem_len = (unsigned int) strlen(s->ssl_cert_mem);
         vhost_info.server_ssl_private_key_mem = s->ssl_key_mem;
@@ -1597,13 +1606,6 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
          * HTTP/3-capable build offers h3 and WebTransport over TCP, where
          * neither can exist.  h3 is served on the separate QUIC vhost below. */
         vhost_info.alpn = s->alpn ? s->alpn : "h2,http/1.1";
-
-        /* Client certificate requirement. */
-        JSValue js_request_cert = JS_GetPropertyStr(ctx, options, "requestCert");
-        if (JS_ToBool(ctx, js_request_cert)) {
-            vhost_info.options |= LWS_SERVER_OPTION_REQUIRE_VALID_OPENSSL_CLIENT_CERT;
-        }
-        JS_FreeValue(ctx, js_request_cert);
     }
 
     s->vhost = lws_create_vhost(lws_ctx, &vhost_info);
@@ -1621,8 +1623,9 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     /* HTTP/3: a second vhost bound to the QUIC role serves h3 over a UDP socket
      * on the same port. lws does not open a UDP listener from vhost_info.port,
      * so we create a no-TCP-listener vhost and adopt the UDP socket explicitly.
-     * It shares the server's protocols/user, cert and key with the TCP vhost;
-     * the TCP vhost advertises h3 to clients via an Alt-Svc header. */
+     * It shares the server's protocols/user, cert, key and client certificate
+     * policy with the TCP vhost, which advertises h3 to clients via an Alt-Svc
+     * header. */
     if (want_http3) {
         /* A wildcard bind address must be passed as NULL: lws_create_adopt_udp
          * would otherwise try to resolve the literal string. */
@@ -1638,7 +1641,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
         qinfo.user = s;
         qinfo.vhost_name = "tjs-http-server-h3";
         qinfo.log_cx = &qrt->lws.log_cx;
-        qinfo.options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+        qinfo.options = tls_options;
         qinfo.http_body_min_rate = LWS_HTTP_BODY_MIN_RATE_NONE;
         qinfo.server_ssl_cert_mem = s->ssl_cert_mem;
         qinfo.server_ssl_cert_mem_len = (unsigned int) strlen(s->ssl_cert_mem);
