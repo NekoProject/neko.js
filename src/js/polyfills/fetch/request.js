@@ -1,18 +1,14 @@
-import { cloneBody, copyBodySize, initBody, mixinBody, takeBodyStream } from './body.js';
+import { cloneBody, copyBodySize, initBody, mixinBody, moveBody } from './body.js';
 import { Headers } from './headers.js';
 import { isForbiddenMethod, isValidMethod, normalizeMethod } from './method.js';
 
 
 export class Request {
     constructor(input, options = {}) {
-        let body = options.body ?? null;
-        let bodySource = null;
+        const body = options.body ?? null;
+        const inheritsBody = input instanceof Request && body === null && input.body !== null;
 
         if (input instanceof Request) {
-            if (input.bodyUsed) {
-                throw new TypeError('Already read');
-            }
-
             this.credentials = input.credentials;
             this.redirect = input.redirect;
             this.cache = input.cache;
@@ -24,11 +20,6 @@ export class Request {
             this.method = input.method;
             this.mode = input.mode;
             this.signal = input.signal;
-
-            if (body === null && input.body !== null) {
-                body = takeBodyStream(input);
-                bodySource = input;
-            }
         }
 
         this.url = serializeUrl(input instanceof Request ? input.url : String(input));
@@ -46,7 +37,7 @@ export class Request {
         this.signal = options.signal || this.signal || null;
         this.referrer = null;
 
-        if ((this.method === 'GET' || this.method === 'HEAD') && body !== null) {
+        if ((this.method === 'GET' || this.method === 'HEAD') && (body !== null || inheritsBody)) {
             throw new TypeError('Body not allowed for GET or HEAD requests');
         }
 
@@ -58,10 +49,11 @@ export class Request {
             throw new TypeError('ReadableStream body requires duplex: "half" option');
         }
 
-        initBody(this, body);
-
-        if (bodySource) {
-            copyBodySize(bodySource, this);
+        // Last, because a Request that could not be made leaves the other as it was.
+        if (inheritsBody) {
+            moveBody(input, this);
+        } else {
+            initBody(this, body);
         }
     }
 

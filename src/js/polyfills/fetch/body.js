@@ -3,10 +3,31 @@ import { getFormDataBlob } from '../form-data.js';
 
 // The WHATWG spec models Body as a mixin that Request and Response "include",
 // not a base class. We mirror that: mixinBody() installs the members onto each
-// prototype, and the per-instance state ({ stream, size, used }) lives under a
+// prototype, and the per-instance state ({ stream, size, moved }) lives under a
 // Symbol that never leaves this module, so it is unreachable from user code.
 const kBodyState = Symbol('bodyState');
 
+// Whether a stream was ever read from or cancelled, by whomever. Nothing public tells
+// that: this is where web-streams-polyfill keeps [[disturbed]] of the standard.
+function isDisturbed(stream) {
+    return stream._disturbed;
+}
+
+function isUsed({ stream, moved }) {
+    return moved || stream !== null && isDisturbed(stream);
+}
+
+// Throws if the body can't be read from its start to its end any more.
+// https://fetch.spec.whatwg.org/#body-unusable
+function checkUsable(state) {
+    if (isUsed(state)) {
+        throw new TypeError('The body has already been used');
+    }
+
+    if (state.stream?.locked) {
+        throw new TypeError('The body is locked to a reader');
+    }
+}
 
 // Copy exactly the bytes a BufferSource views. Avoids ArrayBuffer.prototype.slice,
 // which throws on pinned (immutable) buffers.
@@ -56,33 +77,14 @@ async function readAllChunks(stream) {
     return result;
 }
 
-function consumeBody(state) {
-    if (state.stream === null) {
-        return;
-    }
-
-    if (state.used) {
-        return Promise.reject(new TypeError('Already read'));
-    }
-
-    state.used = true;
-}
-
 // arrayBuffer() and bytes() share this instead of calling each other: a caller
 // may have replaced bytes() with a polyfill built on arrayBuffer().
-function readBytes(target) {
+async function readBytes(target) {
     const state = target[kBodyState];
-    const rejected = consumeBody(state);
 
-    if (rejected) {
-        return rejected;
-    }
+    checkUsable(state);
 
-    if (state.stream === null) {
-        return Promise.resolve(new Uint8Array(0));
-    }
-
-    return readAllChunks(state.stream);
+    return state.stream === null ? new Uint8Array(0) : readAllChunks(state.stream);
 }
 
 // What a body is sent as: a Blob or a copy of the bytes, and the Content-Type to
@@ -121,6 +123,10 @@ export function initBody(target, body) {
     let size = 0;
 
     if (body instanceof ReadableStream) {
+        if (body.locked || isDisturbed(body)) {
+            throw new TypeError('The stream given as body is locked, or was read from or cancelled');
+        }
+
         size = -1;  // Unknown size (streaming)
         stream = body;
     } else if (body !== null && body !== undefined) {
@@ -147,7 +153,7 @@ export function initBody(target, body) {
         }
     }
 
-    target[kBodyState] = { stream, size, used: false };
+    target[kBodyState] = { stream, size, moved: false };
 }
 
 // Tee a body for clone(): rewire the source to one branch of the tee and return
@@ -158,9 +164,7 @@ export function initBody(target, body) {
 export function cloneBody(source) {
     const state = source[kBodyState];
 
-    if (state.used) {
-        throw new TypeError('Already read');
-    }
+    checkUsable(state);
 
     if (state.stream === null) {
         return null;
@@ -173,19 +177,17 @@ export function cloneBody(source) {
     return theirs;
 }
 
-// Transfer a source Request's body into a new one (Request-from-Request
-// construction): mark the source consumed and hand back its stream.
-export function takeBodyStream(source) {
+// Move the body of a Request to the one made from it, which leaves the source used.
+export function moveBody(source, target) {
     const state = source[kBodyState];
 
-    state.used = true;
-
-    return state.stream;
+    checkUsable(state);
+    target[kBodyState] = { ...state };
+    state.moved = true;
 }
 
-// Keep the size known when a Request's body moves to another Request as a bare
-// stream. fetch() buffers a body of known size and can send it again after a
-// redirect; one of unknown size it can't.
+// Keep the size known when a Request is cloned. fetch() buffers a body of known size
+// and can send it again after a redirect; one of unknown size it can't.
 export function copyBodySize(source, target) {
     target[kBodyState].size = source[kBodyState].size;
 }
@@ -198,7 +200,7 @@ const bodyMixin = {
     },
 
     get bodyUsed() {
-        return this[kBodyState].used;
+        return isUsed(this[kBodyState]);
     },
 
     get bodySize() {
@@ -206,22 +208,9 @@ const bodyMixin = {
     },
 
     blob() {
-        const state = this[kBodyState];
-        const rejected = consumeBody(state);
+        const type = this.headers.get('content-type') ?? '';
 
-        if (rejected) {
-            return rejected;
-        }
-
-        const contentType = this.headers.get('content-type') ?? '';
-
-        if (state.stream === null) {
-            return Promise.resolve(new Blob([], { type: contentType }));
-        }
-
-        return readAllChunks(state.stream).then(bytes =>
-            new Blob([ bytes ], { type: contentType })
-        );
+        return readBytes(this).then(bytes => new Blob([ bytes ], { type }));
     },
 
     arrayBuffer() {
@@ -233,20 +222,7 @@ const bodyMixin = {
     },
 
     text() {
-        const state = this[kBodyState];
-        const rejected = consumeBody(state);
-
-        if (rejected) {
-            return rejected;
-        }
-
-        if (state.stream === null) {
-            return Promise.resolve('');
-        }
-
-        return readAllChunks(state.stream).then(bytes =>
-            new TextDecoder().decode(bytes)
-        );
+        return readBytes(this).then(bytes => new TextDecoder().decode(bytes));
     },
 
     formData() {
