@@ -126,7 +126,7 @@ When WebAssembly is disabled, the `WebAssembly` global is not installed and the 
 module is not available. When SQLite is disabled, the `neko:sqlite` module is not available
 and `localStorage` falls back to a non-persistent, in-memory store (`sessionStorage` is
 unaffected). The active set of feature flags is exposed to JS via `neko.engine.features`
-(e.g. `neko.engine.features.wasm`, `neko.engine.features.sqlite`).
+(e.g. `neko.engine.features.wasm`, `neko.engine.features.sqlite`, `neko.engine.features.ffi`).
 
 Unix/macOS example:
 
