@@ -601,7 +601,7 @@ rl = createInterface({
 
 await loadHistory(rl);
 
-puts('Welcome to txiki.js - Type ".help" for help\n');
+puts('Welcome to neko.js - Type ".help" for help\n');
 
 // Main REPL loop.
 while (true) {

@@ -204,7 +204,7 @@ async function readAppDir() {
     try {
         manifestData = await tjs.readFile(manifestPath);
     } catch (e) {
-        throw new Error(`'${manifestPath}' not found. Run 'tjs app init' first.`, { cause: e });
+        throw new Error(`'${manifestPath}' not found. Run 'neko app init' first.`, { cause: e });
     }
 
     const manifest = JSON.parse(new TextDecoder().decode(manifestData));

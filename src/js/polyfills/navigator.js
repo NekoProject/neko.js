@@ -94,7 +94,7 @@ class NavigatorUAData {
     #platform;
 
     constructor() {
-        this.#brands = Object.freeze([ Object.freeze({ brand: 'txiki.js', version: majorVersion }) ]);
+        this.#brands = Object.freeze([ Object.freeze({ brand: 'neko.js', version: majorVersion }) ]);
         this.#mobile = false;
         this.#platform = getUADataPlatform(core.platform);
     }
@@ -132,7 +132,7 @@ class NavigatorUAData {
                     break;
                 case 'fullVersionList':
                     result.fullVersionList = Object.freeze([
-                        Object.freeze({ brand: 'txiki.js', version: core.version }),
+                        Object.freeze({ brand: 'neko.js', version: core.version }),
                     ]);
                     break;
                 case 'model':
@@ -170,7 +170,7 @@ const userAgentData = new NavigatorUAData();
 
 class Navigator {
     get userAgent() {
-        return `txiki.js/${core.version}`;
+        return `neko.js/${core.version}`;
     }
 
     get hardwareConcurrency() {

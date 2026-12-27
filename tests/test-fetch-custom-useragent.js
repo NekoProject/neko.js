@@ -20,7 +20,7 @@ async function testDefaultUserAgent() {
     const data = await resp.json();
 
     assert.ok(data.headers['user-agent'], 'default user-agent is set');
-    assert.ok(data.headers['user-agent'].startsWith('txiki.js/'), 'default user-agent starts with txiki.js/');
+    assert.ok(data.headers['user-agent'].startsWith('neko.js/'), 'default user-agent starts with neko.js/');
 }
 
 await testCustomUserAgent();

@@ -73,7 +73,7 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     argv = tjs__utf8_argv(&argc);
     if (!argv) {
-        fprintf(stderr, "tjs: failed to read the command line\n");
+        fprintf(stderr, "neko: failed to read the command line\n");
         return 1;
     }
 #endif

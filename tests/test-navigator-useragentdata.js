@@ -12,7 +12,7 @@ assert.ok(uad.brands.length > 0, 'brands is not empty');
 const brand = uad.brands[0];
 assert.eq(typeof brand.brand, 'string', 'brand.brand is a string');
 assert.eq(typeof brand.version, 'string', 'brand.version is a string');
-assert.eq(brand.brand, 'txiki.js', 'brand is txiki.js');
+assert.eq(brand.brand, 'neko.js', 'brand is neko.js');
 assert.ok(Object.isFrozen(uad.brands), 'brands array is frozen');
 assert.ok(Object.isFrozen(brand), 'brand entry is frozen');
 
@@ -52,7 +52,7 @@ assert.eq(typeof hev.platform, 'string', 'HEV has platform');
 assert.eq(typeof hev.architecture, 'string', 'HEV has architecture');
 assert.eq(typeof hev.bitness, 'string', 'HEV has bitness');
 assert.ok(Array.isArray(hev.fullVersionList), 'HEV has fullVersionList');
-assert.eq(hev.fullVersionList[0].brand, 'txiki.js', 'fullVersionList brand is txiki.js');
+assert.eq(hev.fullVersionList[0].brand, 'neko.js', 'fullVersionList brand is neko.js');
 assert.ok(hev.fullVersionList[0].version.includes('.'), 'fullVersionList has full version');
 assert.eq(typeof hev.model, 'string', 'HEV has model');
 assert.eq(typeof hev.platformVersion, 'string', 'HEV has platformVersion');
