@@ -1331,8 +1331,9 @@ void TJS_Stop(TJSRuntime *qrt) {
 
 void tjs__runtime_terminate(TJSRuntime *qrt) {
     CHECK_NOT_NULL(qrt);
-    /* Set before stopping, so the worker sees the flag no later than the stop. */
+    /* Set before the rest, so the worker sees the flag no later than what follows. */
     atomic_store(&qrt->terminating, true);
+    JS_InterruptAtomicsWait(qrt->rt);
     TJS_Stop(qrt);
 }
 

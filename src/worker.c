@@ -268,7 +268,7 @@ static void worker_entry(void *arg) {
  * the worker is still running or has already stopped itself. */
 static void worker_reap(TJSWorker *w) {
     if (w->wrt) {
-        /* Aborts JS that never returns to the worker's loop (a busy loop). */
+        /* Aborts JS that never returns to the worker's loop (a busy loop, Atomics.wait). */
         tjs__runtime_terminate(w->wrt);
         CHECK_EQ(uv_thread_join(&w->tid), 0);
         TJS_FreeRuntime(w->wrt);

@@ -449,6 +449,9 @@ endfunction()
 # warmcat's quic-v3.6.6 mbedTLS branch, rebased onto 3.6.7 — credit libwebsockets).
 tjs_apply_patches("${CMAKE_CURRENT_SOURCE_DIR}/deps/mbedtls" "mbedtls-")
 
+# Lets a Worker stop at once, wherever it is: see tjs__runtime_terminate.
+tjs_apply_patches("${CMAKE_CURRENT_SOURCE_DIR}/deps/quickjs" "quickjs-")
+
 add_subdirectory(deps/mbedtls EXCLUDE_FROM_ALL)
 if(WIN32)
     # threading_alt.h for MBEDTLS_THREADING_ALT. PUBLIC so every target that

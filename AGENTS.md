@@ -238,7 +238,7 @@ Bumping `deps/quickjs` or a bundled npm package also changes the C files. Make d
 - Git submodules: quickjs, libuv, mimalloc, libwebsockets, mbedtls, wamr.
 - Sources committed directly: ada, miniz, sqlite3, tweetnacl.
 
-CMake applies `patches/*.patch` to mbedtls when it configures, so modified files in that submodule are expected. To change its code, add or edit a patch. After editing a patch that was already applied, reset the submodule with `git -C deps/mbedtls checkout .` and configure again.
+CMake applies `patches/<name>-*.patch` to mbedtls and quickjs when it configures, so modified files in these submodules are expected. To change their code, add or edit a patch. After editing a patch that was already applied, reset the submodule with `git -C deps/<name> checkout .` and configure again.
 
 `deps/libwebsockets` is a fork, [orz-forks/libwebsockets](https://github.com/orz-forks/libwebsockets). The branch `neko/v5.1-stable` is upstream's `v5.1-stable` at `ded49e2f` plus our changes, one commit each:
 
