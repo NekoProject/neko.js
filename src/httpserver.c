@@ -41,13 +41,15 @@
 #define TJS_HTTP_WRITE_CHUNK_SIZE 16384
 
 /*
- * Pending write for streaming responses (modeled after TJSWsPendingWrite in ws.c).
+ * A piece of a response: a chunk of a streaming body, all of a buffered one, or
+ * the head of a response with a buffered one.
  */
 typedef struct {
     struct list_head link;
     uint8_t *data; /* includes LWS_PRE padding before actual data */
     size_t len;    /* length of actual data (not including LWS_PRE) */
     size_t sent;   /* bytes of this chunk already written (for h2 chunking) */
+    bool is_head;
     bool is_final;
 } TJSHttpPendingWrite;
 
@@ -97,10 +99,6 @@ typedef struct TJSHttpRequest {
     bool streaming;
     bool chunked_response; /* streaming response framed with Transfer-Encoding: chunked */
     struct list_head pending_writes;
-    uint8_t *response_data; /* includes LWS_PRE padding */
-    size_t response_len;    /* total length including LWS_PRE + headers + body */
-    size_t response_offset; /* current send offset (relative to start of headers, i.e. LWS_PRE) */
-    size_t header_len;      /* length of headers portion */
 } TJSHttpRequest;
 
 /* Once close() was called, the client has this long to take the next message, or it
@@ -203,7 +201,6 @@ static void tjs_http_req_free(JSRuntime *rt, TJSHttpRequest *req) {
     JS_FreeValueRT(rt, req->method);
     JS_FreeValueRT(rt, req->url);
     tbuf_free(&req->body_buf);
-    js_free_rt(rt, req->response_data);
     tjs_http_free_pending_writes(rt, req);
 
     js_free_rt(rt, req);
@@ -633,6 +630,79 @@ static void tjs_http_request_received(struct lws *wsi, TJSHttpRequest *req) {
     } else {
         lws_set_timeout(wsi, NO_PENDING_TIMEOUT, 0);
     }
+}
+
+/*
+ * Write the next piece of a response, or as much of it as the connection can
+ * flush per writable callback, and ask for another callback if there is more.
+ * Returns 1 if that was the last one, 0 if not, -1 if the connection failed.
+ */
+static int tjs_http_write_next(JSContext *ctx, TJSHttpRequest *req) {
+    struct lws *wsi = req->wsi;
+
+    if (list_empty(&req->pending_writes)) {
+        return 0;
+    }
+
+    TJSHttpPendingWrite *pw = list_entry(req->pending_writes.next, TJSHttpPendingWrite, link);
+
+    if (pw->is_head) {
+        int r = lws_write(wsi, pw->data + LWS_PRE, pw->len, LWS_WRITE_HTTP_HEADERS);
+        tjs_http_free_write(JS_GetRuntime(ctx), pw);
+        if (r < 0) {
+            return -1;
+        }
+
+        /* Go on with the body: a client that gets none can send its next request
+         * now. If that came before the transaction is completed, lws would count
+         * it as pipelined, and it closes a connection after 64 of these. */
+        pw = list_entry(req->pending_writes.next, TJSHttpPendingWrite, link);
+    }
+
+    size_t to_write = MIN(pw->len - pw->sent, TJS_HTTP_WRITE_CHUNK_SIZE);
+
+    /* Respect the peer's HTTP/2 receive window. lws_write() does NOT clamp to
+     * it, so writing past it overruns the window; for a body that spans more
+     * than one window that desyncs flow control and the transfer fails (the peer
+     * closes the connection mid-response). This mirrors the client tx path
+     * (httpclient.c). A zero-length FINAL (END_STREAM) carries no payload and
+     * consumes no window, so only clamp when there is data to send. */
+    if (to_write > 0) {
+        lws_fileofs_t allow = lws_get_peer_write_allowance(wsi);
+        if (allow == 0) {
+            /* No send credit now; lws re-fires writable on WINDOW_UPDATE. */
+            return 0;
+        }
+        if (allow > 0 && (lws_fileofs_t) to_write > allow) {
+            to_write = (size_t) allow;
+        }
+    }
+
+    /* FINAL only on the piece that carries this chunk's last byte of a final
+     * chunk, so h2 sets END_STREAM on the right frame. */
+    bool chunk_done = pw->sent + to_write >= pw->len;
+    enum lws_write_protocol wp = (pw->is_final && chunk_done) ? LWS_WRITE_HTTP_FINAL : LWS_WRITE_HTTP;
+
+    /* An empty write only says something to a mux stream, that it ends. */
+    if (to_write > 0 || tjs_http_is_mux(wsi)) {
+        int n = lws_write(wsi, pw->data + LWS_PRE + pw->sent, to_write, wp);
+        if (n < 0) {
+            return -1;
+        }
+        pw->sent += (size_t) n;
+    }
+
+    bool is_final = false;
+    if (pw->sent >= pw->len) {
+        is_final = pw->is_final;
+        tjs_http_free_write(JS_GetRuntime(ctx), pw);
+    }
+
+    if (!list_empty(&req->pending_writes)) {
+        lws_callback_on_writable(wsi);
+    }
+
+    return is_final;
 }
 
 /*
@@ -1070,126 +1140,14 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                 return 0;
             }
 
-            if (req->streaming) {
-                /* Streaming path: send the head chunk, in pieces the connection
-                 * can flush and within the h2 send window (same constraints as
-                 * the buffered path below). */
-                if (list_empty(&req->pending_writes)) {
-                    return 0;
-                }
-
-                TJSHttpPendingWrite *pw = list_entry(req->pending_writes.next, TJSHttpPendingWrite, link);
-
-                /* One chunk per callback (see the buffered path). */
-                size_t to_write = MIN(pw->len - pw->sent, TJS_HTTP_WRITE_CHUNK_SIZE);
-
-                /* Respect the peer's HTTP/2 receive window. lws_write() does NOT
-                 * clamp to it, so writing past it overruns the window; for a body
-                 * that spans more than one window that desyncs flow control and the
-                 * transfer fails (the peer closes the connection mid-response). This
-                 * mirrors the client tx path (httpclient.c). A zero-length FINAL
-                 * (END_STREAM) carries no payload and consumes no window, so only
-                 * clamp when there is data to send. */
-                if (to_write > 0) {
-                    lws_fileofs_t allow = lws_get_peer_write_allowance(wsi);
-                    if (allow == 0) {
-                        /* No send credit now; lws re-fires writable on WINDOW_UPDATE. */
-                        return 0;
-                    }
-                    if (allow > 0 && (lws_fileofs_t) to_write > allow) {
-                        to_write = (size_t) allow;
-                    }
-                }
-
-                /* FINAL only on the piece that carries this chunk's last byte
-                 * of a final chunk, so h2 sets END_STREAM on the right frame. */
-                bool chunk_done = pw->sent + to_write >= pw->len;
-                enum lws_write_protocol wp = (pw->is_final && chunk_done) ? LWS_WRITE_HTTP_FINAL : LWS_WRITE_HTTP;
-                int n = lws_write(wsi, pw->data + LWS_PRE + pw->sent, to_write, wp);
-                if (n < 0) {
-                    return -1;
-                }
-                pw->sent += (size_t) n;
-
-                if (pw->sent < pw->len) {
-                    /* Chunk only partly sent; finish it on the next callback. */
-                    lws_callback_on_writable(wsi);
-                    return 0;
-                }
-
-                bool is_final = pw->is_final;
-                list_del(&pw->link);
-                js_free(s->ctx, pw->data);
-                js_free(s->ctx, pw);
-
-                if (is_final) {
-                    int must_close = lws_http_transaction_completed(wsi);
-                    tjs_http_req_complete(s, req);
-                    return must_close ? -1 : 0;
-                }
-
-                if (!list_empty(&req->pending_writes)) {
-                    lws_callback_on_writable(wsi);
-                }
-
-                return 0;
+            int r = tjs_http_write_next(s->ctx, req);
+            if (r <= 0) {
+                return r;
             }
 
-            /* Buffered path. */
-            if (!req->response_data) {
-                return 0;
-            }
-
-            /* Data layout: [LWS_PRE][headers][body]
-             * response_offset starts at header_len (headers already sent).
-             * response_len = LWS_PRE + header_len + body_len */
-            size_t total_payload = req->response_len - LWS_PRE;
-            size_t remaining = total_payload - req->response_offset;
-            if (remaining == 0) {
-                return -1;
-            }
-
-            /* Write at most one chunk the connection can flush per callback.
-             * Handing lws the whole body in one LWS_WRITE_HTTP_FINAL call
-             * truncated h2 bodies larger than one frame. */
-            size_t to_write = MIN(remaining, TJS_HTTP_WRITE_CHUNK_SIZE);
-
-            /* Respect the peer's HTTP/2 receive window (see the streaming path
-             * above and the client tx path in httpclient.c): lws_write() does not
-             * clamp to it, and overrunning desyncs flow control, failing the
-             * transfer for responses larger than one window. */
-            {
-                lws_fileofs_t allow = lws_get_peer_write_allowance(wsi);
-                if (allow == 0) {
-                    /* No send credit now; lws re-fires writable on WINDOW_UPDATE. */
-                    return 0;
-                }
-                if (allow > 0 && (lws_fileofs_t) to_write > allow) {
-                    to_write = (size_t) allow;
-                }
-            }
-
-            /* Flag FINAL only on the write that carries the last payload byte,
-             * so h2 sets END_STREAM on the correct DATA frame. */
-            enum lws_write_protocol wp = LWS_WRITE_HTTP;
-            if (req->response_offset + to_write >= total_payload) {
-                wp = LWS_WRITE_HTTP_FINAL;
-            }
-            int n = lws_write(wsi, req->response_data + LWS_PRE + req->response_offset, to_write, wp);
-            if (n < 0) {
-                return -1;
-            }
-
-            req->response_offset += n;
-
-            if (req->response_offset >= total_payload) {
-                int must_close = lws_http_transaction_completed(wsi);
-                tjs_http_req_complete(s, req);
-                return must_close ? -1 : 0;
-            }
-
-            lws_callback_on_writable(wsi);
-            return 0;
+            int must_close = lws_http_transaction_completed(wsi);
+            tjs_http_req_complete(s, req);
+            return must_close ? -1 : 0;
         }
 
         case LWS_CALLBACK_CLOSED_HTTP: {
@@ -1827,14 +1785,15 @@ static int tjs_http_get_bytes(JSContext *ctx, JSValue val, const uint8_t **data,
     return 0;
 }
 
-/* The caller fills in the len bytes behind LWS_PRE. */
-static TJSHttpPendingWrite *tjs_http_new_write(JSContext *ctx, size_t len) {
+/* data has LWS_PRE bytes of padding ahead of its len bytes, or is NULL to have it
+ * allocated for the caller to fill in. */
+static TJSHttpPendingWrite *tjs_http_new_write(JSContext *ctx, uint8_t *data, size_t len) {
     TJSHttpPendingWrite *pw = js_mallocz(ctx, sizeof(*pw));
     if (!pw) {
         return NULL;
     }
 
-    pw->data = js_malloc(ctx, LWS_PRE + len);
+    pw->data = data ? data : js_malloc(ctx, LWS_PRE + len);
     if (!pw->data) {
         js_free(ctx, pw);
         return NULL;
@@ -1946,26 +1905,11 @@ static JSValue tjs_httpserver_send_response(JSContext *ctx, JSValue this_val, in
         }
     }
 
-    /* Get body (can be ArrayBuffer or TypedArray). */
-    uint8_t *body_data = NULL;
+    const uint8_t *body = NULL;
     size_t body_len = 0;
-    size_t body_offset = 0;
-    size_t body_bpe = 0;
-    JSValue body_ab = JS_UNDEFINED;
-    if (!JS_IsNull(argv[3]) && !JS_IsUndefined(argv[3])) {
-        body_data = JS_GetArrayBuffer(ctx, &body_len, argv[3]);
-        if (!body_data) {
-            /* Try as TypedArray. */
-            JS_FreeValue(ctx, JS_GetException(ctx)); /* Clear the error. */
-            body_ab = JS_GetTypedArrayBuffer(ctx, argv[3], &body_offset, &body_len, &body_bpe);
-            if (!JS_IsException(body_ab)) {
-                size_t ab_len;
-                body_data = JS_GetArrayBuffer(ctx, &ab_len, body_ab);
-                if (body_data) {
-                    body_data += body_offset;
-                }
-            }
-        }
+    if (!JS_IsNull(argv[3]) && tjs_http_get_bytes(ctx, argv[3], &body, &body_len)) {
+        js_free(ctx, header_buf);
+        return JS_EXCEPTION;
     }
 
     /* Add content-length unless the user already provided one. */
@@ -1984,54 +1928,27 @@ static JSValue tjs_httpserver_send_response(JSContext *ctx, JSValue this_val, in
 
     size_t hdr_len = p - start;
 
-    /* Allocate response buffer: LWS_PRE + headers + body. */
-    req->response_data = js_malloc(ctx, LWS_PRE + hdr_len + body_len);
-    if (!req->response_data) {
-        JS_FreeValue(ctx, body_ab);
+    TJSHttpPendingWrite *head_pw = tjs_http_new_write(ctx, header_buf, hdr_len);
+    /* Without a body too: it is the last write that completes the transaction. */
+    TJSHttpPendingWrite *body_pw = head_pw ? tjs_http_new_write(ctx, NULL, body_len) : NULL;
+    if (!body_pw) {
         js_free(ctx, header_buf);
-        return JS_ThrowOutOfMemory(ctx);
+        js_free(ctx, head_pw);
+        return JS_EXCEPTION;
     }
 
-    memcpy(req->response_data + LWS_PRE, start, hdr_len);
-    js_free(ctx, header_buf);
-    if (body_data && body_len > 0) {
-        memcpy(req->response_data + LWS_PRE + hdr_len, body_data, body_len);
-    }
-    req->response_len = LWS_PRE + hdr_len + body_len;
-    req->header_len = hdr_len;
-    req->response_offset = 0;
-
-    JS_FreeValue(ctx, body_ab);
-
-    /* First write: send headers (with LWS_PRE padding). */
-    int n = lws_write(req->wsi, req->response_data + LWS_PRE, hdr_len, LWS_WRITE_HTTP_HEADERS);
-    if (n < 0) {
-        return JS_ThrowPlainError(ctx, "failed to write response headers");
-    }
-    req->response_offset = hdr_len;
-
-    /* Schedule writable callback for body. */
+    head_pw->is_head = true;
+    body_pw->is_final = true;
     if (body_len > 0) {
-        lws_callback_on_writable(req->wsi);
-    } else {
-        /* No body. Over a multiplexed protocol (HTTP/2 or HTTP/3) a response is
-         * not complete until its stream is closed with END_STREAM; the HEADERS
-         * frame alone leaves the peer waiting for a DATA frame (the transfer
-         * fails). Emit a zero-length LWS_WRITE_HTTP_FINAL to carry END_STREAM
-         * and end the stream. Over HTTP/1 the content-length: 0 header fully
-         * frames the response, so no terminator is needed. */
-        if (req->http_version != TJS_HTTP_1_1) {
-            lws_write(req->wsi, req->response_data + LWS_PRE + hdr_len, 0, LWS_WRITE_HTTP_FINAL);
-        }
-        /* Complete the transaction now and release the request so a subsequent
-         * keep-alive transaction on this wsi doesn't accumulate the previous
-         * request's state.  The return value indicates whether lws will close
-         * the connection; we can't propagate that from here (we are not in the
-         * protocol callback), so we drop our state either way and let lws handle
-         * the wsi lifecycle. */
-        int must_close = lws_http_transaction_completed(req->wsi);
-        (void) must_close;
-        tjs_http_req_complete(s, req);
+        memcpy(body_pw->data + LWS_PRE, body, body_len);
+    }
+
+    tjs_http_queue_write(req, head_pw);
+    tjs_http_queue_write(req, body_pw);
+
+    /* No writable callback gets here any more, but what can go now still does. */
+    if (s->closed) {
+        tjs_http_write_next(ctx, req);
     }
 
     return JS_UNDEFINED;
@@ -2213,7 +2130,7 @@ static JSValue tjs_httpserver_send_body(JSContext *ctx, JSValue this_val, int ar
     }
 
     size_t chunk_end_len = strlen(chunk_end);
-    TJSHttpPendingWrite *pw = tjs_http_new_write(ctx, chunk_hdr_len + data_len + chunk_end_len);
+    TJSHttpPendingWrite *pw = tjs_http_new_write(ctx, NULL, chunk_hdr_len + data_len + chunk_end_len);
     if (!pw) {
         return JS_EXCEPTION;
     }
