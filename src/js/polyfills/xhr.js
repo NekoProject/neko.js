@@ -1,6 +1,6 @@
 import { defineEventAttribute } from './event-target.js';
 import { extractBody } from './fetch/body.js';
-import { isValidHeaderName, isValidHeaderValue, trimHeaderValue } from './fetch/headers.js';
+import { Headers, isValidHeaderName, isValidHeaderValue, trimHeaderValue } from './fetch/headers.js';
 import { isForbiddenMethod, isValidMethod, normalizeMethod } from './fetch/method.js';
 import { HttpClient, isHttpUrl } from './http-client.js';
 
@@ -72,7 +72,7 @@ class XMLHttpRequest extends EventTarget {
     #status = 0;
     #statusText = '';
     #responseURL = '';
-    #responseHeaders = '';
+    #responseHeaders = new Headers();
     #responseBody = new Uint8Array(0);
     #contentLength = -1;
     #responseType = '';
@@ -102,11 +102,13 @@ class XMLHttpRequest extends EventTarget {
         };
 
         client.onheader = (name, value) => {
-            const lname = name.toLowerCase();
+            try {
+                this.#responseHeaders.append(name, value);
+            } catch {
+                return; // not a valid header
+            }
 
-            this.#responseHeaders += lname + ': ' + value + '\r\n';
-
-            if (lname === 'content-length') {
+            if (name.toLowerCase() === 'content-length') {
                 this.#contentLength = parseInt(value, 10);
             }
         };
@@ -295,41 +297,13 @@ class XMLHttpRequest extends EventTarget {
     }
 
     getAllResponseHeaders() {
-        if (this.#responseHeaders.length === 0) {
-            return null;
-        }
+        const lines = Array.from(this.#responseHeaders, ([ name, value ]) => `${name}: ${value}\r\n`);
 
-        return this.#responseHeaders;
+        return lines.length > 0 ? lines.join('') : null;
     }
 
     getResponseHeader(name) {
-        if (this.#responseHeaders.length === 0) {
-            return null;
-        }
-
-        const lowerName = name.toLowerCase();
-        const lines = this.#responseHeaders.split('\r\n');
-        const values = [];
-
-        for (const line of lines) {
-            const colonIdx = line.indexOf(':');
-
-            if (colonIdx === -1) {
-                continue;
-            }
-
-            const key = line.substring(0, colonIdx).trim();
-
-            if (key === lowerName) {
-                const val = line.substring(colonIdx + 1).trim();
-
-                if (val.length > 0) {
-                    values.push(val);
-                }
-            }
-        }
-
-        return values.length > 0 ? values.join(', ') : null;
+        return isValidHeaderName(name) ? this.#responseHeaders.get(name) : null;
     }
 
     open(method, url, async = true, username = null, password = null) {
@@ -366,7 +340,7 @@ class XMLHttpRequest extends EventTarget {
         this.#status = 0;
         this.#statusText = '';
         this.#responseURL = '';
-        this.#responseHeaders = '';
+        this.#responseHeaders = new Headers();
         this.#responseBody = new Uint8Array(0);
         this.#contentLength = -1;
         this.#method = normalizeMethod(method);

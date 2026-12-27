@@ -9,6 +9,7 @@ function isIterableObject(value) {
 }
 
 let entriesToSend;
+let copyHeaders;
 
 export class Headers {
     // By lower-case name: the name as it was first given, which is how it is sent, and the value.
@@ -16,6 +17,21 @@ export class Headers {
 
     static {
         entriesToSend = headers => headers.#entries(entry => entry.name);
+
+        copyHeaders = headers => {
+            // `headers` of a Request or Response can be assigned to.
+            if (!(#map in headers)) {
+                return new Headers(headers);
+            }
+
+            const copy = new Headers();
+
+            for (const [ key, { name, value } ] of headers.#map) {
+                copy.#map.set(key, { name, value: Array.isArray(value) ? [ ...value ] : value });
+            }
+
+            return copy;
+        };
     }
 
     constructor(headers) {
@@ -63,7 +79,7 @@ export class Headers {
         } else if (key === 'set-cookie') {
             entry.value.push(value);
         } else {
-            entry.value = entry.value ? `${entry.value}, ${value}` : value;
+            entry.value += `, ${value}`;
         }
     }
 
@@ -129,8 +145,10 @@ export class Headers {
     }
 }
 
-// [ name, value ] pairs with the names as they were given.
-export { entriesToSend };
+// entriesToSend(): [ name, value ] pairs with the names as they were given.
+// copyHeaders(): the constructor would trim the values, and one that ends with an empty
+// one, "a, ", would lose its last space.
+export { copyHeaders, entriesToSend };
 
 export function isValidHeaderName(name) {
     return /^[a-z0-9\-#$%&'*+.^_`|~!]+$/i.test(name);

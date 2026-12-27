@@ -389,7 +389,7 @@ class HttpClient {
                 name = name.toLowerCase();
 
                 if (name === 'location') {
-                    location = value;
+                    location = location === null ? value : `${location}, ${value}`;
                 } else if (name === 'www-authenticate' && /(^|,)\s*basic(\s|,|$)/i.test(value)) {
                     challenged = true;
                 }

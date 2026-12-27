@@ -1,5 +1,5 @@
 import { cloneBody, copyBodySize, initBody, mixinBody, moveBody } from './body.js';
-import { Headers } from './headers.js';
+import { Headers, copyHeaders } from './headers.js';
 import { isForbiddenMethod, isValidMethod, normalizeMethod } from './method.js';
 
 
@@ -14,7 +14,7 @@ export class Request {
             this.cache = input.cache;
 
             if (!options.headers) {
-                this.headers = new Headers(input.headers);
+                this.headers = copyHeaders(input.headers);
             }
 
             this.method = input.method;

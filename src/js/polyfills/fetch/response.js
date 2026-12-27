@@ -1,5 +1,5 @@
 import { cloneBody, initBody, mixinBody } from './body.js';
-import { Headers } from './headers.js';
+import { Headers, copyHeaders } from './headers.js';
 
 
 const redirectStatuses = [ 301, 302, 303, 307, 308 ];
@@ -88,9 +88,10 @@ export class Response {
     clone() {
         const response = new Response(cloneBody(this), {
             statusText: this.statusText,
-            headers: this.headers,
             url: this.url
         });
+
+        response.headers = copyHeaders(this.headers);
 
         // Response.error() has a status that the constructor refuses.
         response.status = this.status;

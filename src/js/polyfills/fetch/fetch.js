@@ -248,9 +248,10 @@ function sendRequest(request, opts) {
                 const response = new Response(responseBody, {
                     status: responseStatus,
                     statusText: '',
-                    headers: responseHeaders,
                     url: responseUrl
                 });
+
+                response.headers = responseHeaders;
 
                 if (client.redirected) {
                     markRedirected(response);

@@ -574,24 +574,21 @@ static void custom_header_foreach_cb(const char *name, int nlen, void *opaque) {
     js_free(hctx->h->ctx, val);
 }
 
-/* lws joins repeated Set-Cookie headers with ';', which can't be split back
- * apart, so report each fragment (one per header line) on its own. */
-static void fire_set_cookie_headers(TJSHttpClient *h, struct lws *wsi) {
-    /* The joined length bounds every fragment, so one buffer fits them all. */
-    int total_len = lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_SET_COOKIE);
-    if (total_len <= 0) {
-        return;
-    }
-    size_t buf_size = (size_t) total_len + 1;
+/* Report each line of a header on its own: Headers joins them, but not those of
+ * Set-Cookie. lws has them joined too, but with ';' for Set-Cookie, which can't be
+ * split back apart, and by length alone a header with an empty value looks like none. */
+static void fire_header_lines(TJSHttpClient *h, struct lws *wsi, enum lws_token_indexes token, const char *name) {
+    /* The joined length bounds every line, so one buffer fits them all. */
+    size_t buf_size = (size_t) lws_hdr_total_length(wsi, token) + 1;
     char *val = js_malloc(h->ctx, buf_size);
     if (!val) {
         return;
     }
 
-    /* lws_hdr_copy_fragment() returns -1 once frag_idx is past the last one;
-     * it can't return -2 (buffer too small) since the buffer fits the joined value. */
+    /* lws_hdr_copy_fragment() returns -1 once i is past the last one; it can't
+     * return -2 (buffer too small) since the buffer fits the joined value. */
     int len;
-    for (int i = 0; (len = lws_hdr_copy_fragment(wsi, val, (int) buf_size, WSI_TOKEN_HTTP_SET_COOKIE, i)) != -1; i++) {
+    for (int i = 0; (len = lws_hdr_copy_fragment(wsi, val, (int) buf_size, token, i)) != -1; i++) {
         CHECK_GE(len, 0);
 
         const char *start = val;
@@ -604,7 +601,7 @@ static void fire_set_cookie_headers(TJSHttpClient *h, struct lws *wsi) {
         }
 
         JSValue args[2];
-        args[0] = JS_NewString(h->ctx, "set-cookie");
+        args[0] = JS_NewStringLen(h->ctx, name, strlen(name) - 1); /* without the colon */
         args[1] = JS_NewStringLen(h->ctx, start, end - start);
         maybe_invoke_callback(h, HC_CALLBACK_HEADER, 2, args);
     }
@@ -615,39 +612,11 @@ static void fire_set_cookie_headers(TJSHttpClient *h, struct lws *wsi) {
 static void fire_response_headers(TJSHttpClient *h, struct lws *wsi) {
     /* Iterate known tokens. */
     for (int n = 0; n < WSI_TOKEN_COUNT; n++) {
-        if (n == WSI_TOKEN_HTTP_SET_COOKIE) {
-            fire_set_cookie_headers(h, wsi);
-            continue;
-        }
-        const unsigned char *tok_name = lws_token_to_string(n);
-        if (!tok_name) {
-            continue;
-        }
-        const char *tn = (const char *) tok_name;
-        int tn_len = (int) strlen(tn);
-        if (tn_len == 0 || tn[tn_len - 1] != ':') {
-            continue;
-        }
-        int total_len = lws_hdr_total_length(wsi, n);
-        if (total_len <= 0) {
-            continue;
-        }
-        size_t buf_size = (size_t) total_len + 1;
-        char *val = js_malloc(h->ctx, buf_size);
-        if (!val) {
-            continue;
-        }
-        if (lws_hdr_copy(wsi, val, (int) buf_size, n) < 0) {
-            js_free(h->ctx, val);
-            continue;
-        }
+        const char *name = (const char *) lws_token_to_string(n);
 
-        /* Strip trailing colon. */
-        JSValue args[2];
-        args[0] = JS_NewStringLen(h->ctx, tn, tn_len - 1);
-        args[1] = JS_NewString(h->ctx, val);
-        maybe_invoke_callback(h, HC_CALLBACK_HEADER, 2, args);
-        js_free(h->ctx, val);
+        if (name && name[0] != '\0' && name[strlen(name) - 1] == ':') {
+            fire_header_lines(h, wsi, n, name);
+        }
     }
 
     /* Iterate custom headers. */
