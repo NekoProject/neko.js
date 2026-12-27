@@ -263,6 +263,10 @@ class Server {
                         start: controller => {
                             this.#streamControllers.set(requestId, controller);
                         },
+                        // The rest of the body still comes in, for nobody.
+                        cancel: () => {
+                            this.#streamControllers.delete(requestId);
+                        },
                     });
                 } else if (bodyBuffer?.byteLength > 0) {
                     body = bodyBuffer;
