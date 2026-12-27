@@ -8,10 +8,13 @@
 //   block     its header block, as HPACK has it, from all its frames
 //   frames    how many frames that took
 //   bodyLen   how many bytes of body came
+//   ended     whether that was all of it
 // onHeaders(req) is called when only its headers are there.
+// onReset() is called when the client has reset a stream.
 // credit: false keeps the server from ever extending the client's send window.
 // maxStreams: how many streams the client may have open at once.
-// The state it returns has resets, the streams the client reset, as { sid, error }.
+// The state it returns has resets, the streams the client reset, as { sid, error }, and
+// dataAfterEnd, how many DATA frames came for requests that had ended.
 
 import cert from '../fixtures/server-cert.pem' with { type: 'text' };
 import key from '../fixtures/server-key.pem' with { type: 'text' };
@@ -70,7 +73,7 @@ export const indexedName = (i, value) => [ 0x40 | i, ...string(value) ];
 export const headers = (sid, fields, end = false, code = 200) => frame(HEADERS, END_HEADERS | (end ? END_STREAM : 0), sid,
     new Uint8Array([ ...code ? [ 0x08, ...string(String(code)) ] : [], ...fields.flat() ]));
 
-export async function createScriptedH2Server({ onHeaders, onRequest, credit = true, maxStreams }) {
+export async function createScriptedH2Server({ onHeaders, onRequest, onReset, credit = true, maxStreams }) {
     const server = await neko.listen('tls', '127.0.0.1', 0, { cert, key, alpn: [ 'h2' ] });
     const { readable, localPort } = await server.opened;
     const sockets = [];
@@ -79,6 +82,7 @@ export async function createScriptedH2Server({ onHeaders, onRequest, credit = tr
         requests: 0,
         connections: 0,
         resets: [],
+        dataAfterEnd: 0,
         close: () => [ server, ...sockets ].forEach(s => s.close()),
     };
 
@@ -148,26 +152,29 @@ export async function createScriptedH2Server({ onHeaders, onRequest, credit = tr
                         continue;
                     }
 
-                    const { ended, block, ...rest } = unfinished;
+                    const { block, ...rest } = unfinished;
                     const req = { ...rest, n: ++state.requests, block: new Uint8Array(block) };
 
                     requests.set(sid, req);
                     onHeaders?.(req);
 
-                    if (ended) {
+                    if (req.ended) {
                         onRequest?.(req);
                     }
                 } else if (type === DATA) {
                     requests.get(sid).bodyLen += len;
+                    state.dataAfterEnd += requests.get(sid).ended;
 
                     if (credit && len) {
                         conn.send(windowUpdate(0, len), windowUpdate(sid, len));
                     }
                 } else if (type === RST_STREAM) {
                     state.resets.push({ sid, error: new DataView(payload.slice().buffer).getUint32(0) });
+                    onReset?.();
                 }
 
                 if (type === DATA && (flags & END_STREAM)) {
+                    requests.get(sid).ended = true;
                     onRequest?.(requests.get(sid));
                 }
             }
