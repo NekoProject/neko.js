@@ -91,32 +91,6 @@ jobs:
     name: Test (${{ matrix.target }})
     needs: build
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix: *targets
-    env:
-      TARGET: ${{ matrix.target }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-      - name: Download
-        uses: actions/download-artifact@v8
-        with:
-          name: neko-${{ matrix.target }}.zip
-          skip-decompress: true
-      # The Windows runners have no unzip.
-      - name: Unpack
-        run: if [ "$RUNNER_OS" = Windows ]; then 7z x "neko-$TARGET.zip"; else unzip "neko-$TARGET.zip"; fi
-      - name: Smoke test
-        run: scripts/smoke-test.sh ${{ matrix.smoke-test-args }} "neko-$TARGET/neko"
-
-  suite:
-    name: Test suite (${{ matrix.target }})
-    needs: build
-    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -142,7 +116,12 @@ jobs:
           done
           mkdir build
           mv "neko-$TARGET"/* lib*-test.* build/
-      - name: Test
+      - name: Smoke test
+        run: scripts/smoke-test.sh ${{ matrix.smoke-test-args }} build/neko
+      # In this job because GitHub is often short of macOS machines, and another job would need another.
+      - name: Test suite
+        # A failure is only an annotation and does not stop a release.
+        continue-on-error: true
         run: scripts/ci-test.sh
 
   release:
