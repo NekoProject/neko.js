@@ -152,6 +152,8 @@ static JSValue tjs_sqlite3_open(JSContext *ctx, JSValue this_val, int argc, JSVa
     JS_FreeCString(ctx, db_name);
 
     if (r != SQLITE_OK) {
+        /* There is a handle even when opening fails, except when out of memory. */
+        sqlite3_close_v2(handle);
         return tjs_throw_sqlite3_errno(ctx, r);
     }
 
