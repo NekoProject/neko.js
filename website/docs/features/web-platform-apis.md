@@ -33,7 +33,7 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 | [Performance](https://developer.mozilla.org/en-US/docs/Web/API/Performance) | |
 | [queueMicrotask](https://developer.mozilla.org/en-US/docs/Web/API/queueMicrotask) | |
 | [setTimeout, setInterval](https://developer.mozilla.org/en-US/docs/Web/API/setTimeout) | |
-| [Storage API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Storage_API) | `localStorage` persists to SQLite at `$NEKO_HOME/localStorage.db`; `sessionStorage` is in-memory |
+| [Storage API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Storage_API) | `localStorage` persists to SQLite at `$NEKO_HOME/localStorage.db`, or stays in memory when that file cannot be used; `sessionStorage` is in-memory |
 | [Streams API](https://developer.mozilla.org/en-US/docs/Web/API/Streams_API) | |
 | [structuredClone](https://developer.mozilla.org/en-US/docs/Web/API/structuredClone) | |
 | [URL](https://developer.mozilla.org/en-US/docs/Web/API/URL) | |

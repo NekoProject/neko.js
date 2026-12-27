@@ -103,11 +103,27 @@ function initDb() {
         sqlite3.stmt_run(stmt);
         sqlite3.stmt_finalize(stmt);
     } catch (_) {
-        db.close();
+        sqlite3.close(db);
         db = null;
     }
 
     return db;
+}
+
+// For writes: when the database can't be written, the value stays in memory only.
+function runIgnoringErrors(db, sql, params = []) {
+    try {
+        const stmt = sqlite3.prepare(db, sql);
+
+        try {
+            sqlite3.stmt_run(stmt, params);
+        } finally {
+            // Throws the error of the failed run again.
+            sqlite3.stmt_finalize(stmt);
+        }
+    } catch (_) {
+        // Ignore.
+    }
 }
 
 class PersistentStorage extends Storage {
@@ -117,6 +133,10 @@ class PersistentStorage extends Storage {
         super();
 
         const db = this.#db = initDb();
+
+        if (!db) {
+            return;
+        }
 
         /* Load existing values. */
         const stmt = sqlite3.prepare(db, 'SELECT * from kv');
@@ -141,15 +161,7 @@ class PersistentStorage extends Storage {
         const db = this.#db;
 
         if (db) {
-            const stmt = sqlite3.prepare(db, 'INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)');
-
-            try {
-                sqlite3.stmt_run(stmt, [ String(key), String(val) ]);
-            } catch (_) {
-                // Ignore.
-            }
-
-            sqlite3.stmt_finalize(stmt);
+            runIgnoringErrors(db, 'INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)', [ String(key), String(val) ]);
         }
     }
 
@@ -159,15 +171,7 @@ class PersistentStorage extends Storage {
         const db = this.#db;
 
         if (db) {
-            const stmt = sqlite3.prepare(db, 'DELETE FROM kv WHERE key = ?');
-
-            try {
-                sqlite3.stmt_run(stmt, [ String(key) ]);
-            } catch (_) {
-                // Ignore.
-            }
-
-            sqlite3.stmt_finalize(stmt);
+            runIgnoringErrors(db, 'DELETE FROM kv WHERE key = ?', [ String(key) ]);
         }
     }
 
@@ -177,15 +181,7 @@ class PersistentStorage extends Storage {
         const db = this.#db;
 
         if (db) {
-            const stmt = sqlite3.prepare(db, 'DELETE FROM kv');
-
-            try {
-                sqlite3.stmt_run(stmt);
-            } catch (_) {
-                // Ignore.
-            }
-
-            sqlite3.stmt_finalize(stmt);
+            runIgnoringErrors(db, 'DELETE FROM kv');
         }
     }
 }
