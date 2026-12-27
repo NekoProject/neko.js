@@ -107,6 +107,11 @@ class WebSocket extends EventTarget {
     #url;
     #readyState;
 
+    // The messages from the first Blob on that is still being read, so they are sent
+    // in the order of the calls. { size, data }, where data is undefined for a Blob
+    // that is not read yet.
+    #waiting = [];
+
     constructor(url, protocolsOrOptions) {
         super();
 
@@ -190,7 +195,7 @@ class WebSocket extends EventTarget {
     }
 
     get bufferedAmount() {
-        return this.#ws.bufferedAmount;
+        return this.#waiting.reduce((amount, { size }) => amount + size, this.#ws.bufferedAmount);
     }
 
     get extensions() {
@@ -228,16 +233,40 @@ class WebSocket extends EventTarget {
             return;
         }
 
+        if (data instanceof Blob) {
+            this.#sendBlob(data);
+        } else if (this.#waiting.length === 0) {
+            this.#sendNow(data);
+        } else if (isBinary) {
+            // A copy, for the caller may change it before it is sent.
+            const bytes = data instanceof ArrayBuffer ?
+                new Uint8Array(data) :
+                new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+
+            this.#waiting.push({ size: bytes.length, data: bytes.slice() });
+        } else {
+            this.#waiting.push({ size: new TextEncoder().encode(data).length, data });
+        }
+    }
+
+    #sendNow(data) {
         if (typeof data === 'string') {
             this.#ws.sendText(data);
-        } else if (data instanceof Blob) {
-            data.arrayBuffer().then(buf => {
-                this.#ws.sendBinary(buf);
-            });
         } else if (data instanceof ArrayBuffer) {
             this.#ws.sendBinary(data);
         } else {
             this.#ws.sendBinary(data.buffer, data.byteOffset, data.byteLength);
+        }
+    }
+
+    async #sendBlob(blob) {
+        const message = { size: blob.size, data: undefined };
+
+        this.#waiting.push(message);
+        message.data = await blob.arrayBuffer();
+
+        while (this.#waiting.length > 0 && this.#waiting[0].data !== undefined) {
+            this.#sendNow(this.#waiting.shift().data);
         }
     }
 
