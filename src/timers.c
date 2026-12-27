@@ -166,10 +166,31 @@ static JSValue tjs_clearTimeout(JSContext *ctx, JSValue this_val, int argc, JSVa
     return JS_UNDEFINED;
 }
 
+/* The timer still fires if the loop is running by then, but no longer keeps it running. */
+static JSValue tjs_unrefTimer(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSRuntime *qrt = JS_GetContextOpaque(ctx);
+    CHECK_NOT_NULL(qrt);
+    int64_t timer_id;
+    TJSTimer *th = NULL;
+
+    if (JS_ToInt64(ctx, &timer_id, argv[0])) {
+        return JS_EXCEPTION;
+    }
+
+    HASH_FIND_INT64(qrt->timers.timers, &timer_id, th);
+
+    if (th != NULL) {
+        uv_unref((uv_handle_t *) &th->handle);
+    }
+
+    return JS_UNDEFINED;
+}
+
 static const JSCFunctionListEntry tjs_timer_funcs[] = { JS_CFUNC_MAGIC_DEF("setTimeout", 2, tjs_setTimeout, 0),
                                                         TJS_CFUNC_DEF("clearTimeout", 1, tjs_clearTimeout),
                                                         JS_CFUNC_MAGIC_DEF("setInterval", 2, tjs_setTimeout, 1),
-                                                        TJS_CFUNC_DEF("clearInterval", 1, tjs_clearTimeout) };
+                                                        TJS_CFUNC_DEF("clearInterval", 1, tjs_clearTimeout),
+                                                        TJS_CFUNC_DEF("unrefTimer", 1, tjs_unrefTimer) };
 
 void tjs__mod_timers_init(JSContext *ctx, JSValue ns) {
     JS_SetPropertyFunctionList(ctx, ns, tjs_timer_funcs, countof(tjs_timer_funcs));

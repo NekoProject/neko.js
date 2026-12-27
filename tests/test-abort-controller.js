@@ -136,9 +136,14 @@ import assert from 'tjs:assert';
 
     assert.eq(signal.aborted, false, 'timeout signal starts not aborted');
 
+    // The signal's own timer does not keep the test running.
+    const timer = setTimeout(() => assert.fail('timeout signal did not abort'), 10_000);
+
     await new Promise(resolve => {
         signal.addEventListener('abort', resolve);
     });
+
+    clearTimeout(timer);
 
     assert.eq(signal.aborted, true, 'timeout signal aborts');
     assert.ok(signal.reason instanceof DOMException, 'timeout reason is DOMException');

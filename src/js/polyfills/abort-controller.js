@@ -1,3 +1,5 @@
+import core from 'tjs:internal/core';
+
 import { defineEventAttribute, EventTarget, Event } from './event-target.js';
 
 function defaultAbortReason() {
@@ -58,9 +60,11 @@ class AbortSignal extends EventTarget {
     static timeout(ms) {
         const signal = new AbortSignal();
 
-        setTimeout(() => {
+        const timer = core.setTimeout(() => {
             signal.#signalAbort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
         }, ms);
+
+        core.unrefTimer(timer);
 
         return signal;
     }
