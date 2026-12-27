@@ -1,11 +1,12 @@
 name: Binaries
 
 # A push to master leaves the executables as artifacts of its run. A release tag also publishes
-# them as a GitHub release.
+# them as a GitHub release. A push to ci/<anything> builds and tests a branch without merging it.
 on:
   push:
     branches:
       - master
+      - "ci/**"
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
   pull_request:
@@ -66,11 +67,12 @@ jobs:
         if: github.ref == 'refs/heads/master'
         run: scripts/version.sh set "$(scripts/version.sh snapshot)"
       - name: Build
-        run: nix build -L ".#nekojs-$TARGET"
+        run: nix build -L ".#nekojs-$TARGET^out,testlibs"
       - name: Package
         run: |
           install -Dm755 result/bin/* -t "neko-$TARGET"
           zip -r "neko-$TARGET.zip" "neko-$TARGET"
+          zip -j "testlibs-$TARGET.zip" result-testlibs/*
       # The zip that upload-artifact would make has no executable bits.
       - name: Upload
         uses: actions/upload-artifact@v7
@@ -78,12 +80,18 @@ jobs:
           path: neko-${{ matrix.target }}.zip
           archive: false
           if-no-files-found: error
+      - name: Upload the test libraries
+        uses: actions/upload-artifact@v7
+        with:
+          path: testlibs-${{ matrix.target }}.zip
+          archive: false
+          if-no-files-found: error
 
   test:
     name: Test (${{ matrix.target }})
     needs: build
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix: *targets
@@ -97,13 +105,24 @@ jobs:
       - name: Download
         uses: actions/download-artifact@v8
         with:
-          name: neko-${{ matrix.target }}.zip
+          pattern: "*-${{ matrix.target }}.zip"
+          merge-multiple: true
           skip-decompress: true
       # The Windows runners have no unzip.
       - name: Unpack
-        run: if [ "$RUNNER_OS" = Windows ]; then 7z x "neko-$TARGET.zip"; else unzip "neko-$TARGET.zip"; fi
+        run: |
+          for zip in "neko-$TARGET.zip" "testlibs-$TARGET.zip"; do
+            if [ "$RUNNER_OS" = Windows ]; then 7z x "$zip"; else unzip "$zip"; fi
+          done
+          mkdir build
+          mv "neko-$TARGET"/* lib*-test.* build/
       - name: Smoke test
-        run: scripts/smoke-test.sh ${{ matrix.smoke-test-args }} "neko-$TARGET/neko"
+        run: scripts/smoke-test.sh ${{ matrix.smoke-test-args }} build/neko
+      # In this job because GitHub is often short of macOS machines, and another job would need another.
+      - name: Test suite
+        # A failure is only an annotation and does not stop a release.
+        continue-on-error: true
+        run: scripts/ci-test.sh
 
   release:
     needs: test

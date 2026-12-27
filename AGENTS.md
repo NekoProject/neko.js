@@ -46,6 +46,8 @@ Releases are separate, and the user decides when to make one. Run `scripts/versi
 
 CI runs on pull requests only, so a branch merged directly into `master` is never checked by it. Before handing over a branch, run `make lint`, `make format`, `make js` and `make test`, and commit whatever `make format` and `make js` changed.
 
+To run the tests on every released platform before that, push the branch to `ci/<name>` on `origin`. `release.yml` then builds the executables and runs the smoke test and the whole suite (`scripts/ci-test.sh`) on each. A failed test only becomes an annotation and leaves the job green, so check them: `gh api repos/NekoProject/neko.js/check-runs/<job id>/annotations`. Delete the remote branch afterwards.
+
 ## Build Commands
 
 A new clone or worktree needs its submodules first: `git submodule update --init --recursive --depth 1`.
@@ -157,8 +159,9 @@ has no `neko:ffi`, because a static executable cannot load libraries. `neko-linu
 needs glibc.
 
 `release.yml` publishes what `cross/default.nix` builds: one job per target on Linux, then
-`scripts/smoke-test.sh` on a machine of the target's own platform. It lists the targets again, so add a
-new one there too.
+`scripts/smoke-test.sh` and `scripts/ci-test.sh` on a machine of the target's own platform. It lists the
+targets again, so add a new one there too. The libraries that the tests load come from the `testlibs`
+output of the same packages (`nix build .#nekojs-macos-arm64^testlibs`).
 
 ## Running Tests
 
