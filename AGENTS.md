@@ -4,9 +4,32 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-txiki.js is a small JavaScript runtime built on QuickJS-ng (JS engine), libuv (platform I/O), and libwebsockets (HTTP/WebSocket). It targets WinterTC compliance and provides Web Platform APIs.
+neko.js is a fork of [txiki.js](https://github.com/saghul/txiki.js), a small JavaScript runtime built on QuickJS-ng (JS engine), libuv (platform I/O), and libwebsockets (HTTP/WebSocket). It targets WinterTC compliance and provides Web Platform APIs, plus a `tjs:*` standard library and standalone executables (`tjs compile`). Supported platforms are Linux, macOS and Windows; CI also builds for Alpine (musl) and Android.
+
+The code, binary and docs still use the upstream names (`tjs`, `TJS_*`, txiki.js); the rename is tracked in NJS-1. A `(#1234)` in a commit subject is an upstream pull request. This project's own issues are written `NJS-N`.
+
+## Issues and Delivery
+
+Issues live in the todou project `nekojs`. The repository is not bound to it, so pass `-p nekojs` to every `todou` command.
+
+Label an issue with each area it touches:
+
+| Label | Covers |
+|---|---|
+| `area:runtime` | C core in `src/`: runtime lifecycle, module loader, workers, WebAssembly, Web Crypto and the `mod_*.c` modules outside `area:net` |
+| `area:net` | HTTP, WebSocket, TLS, DNS and sockets: the C code and the JS built on it (`fetch`, `tjs.serve`, Direct Sockets) |
+| `area:js` | The rest of `src/js/`: polyfills, the `tjs` global and the `tjs:*` standard library |
+| `area:cli` | `tjs` options and subcommands, the test runner and the REPL (`src/js/run-main/`, `src/js/run-repl/`) |
+| `area:docs` | `website/`, `types/`, `README.md` and `AGENTS.md` |
+| `area:build` | CMake, Makefile, Nix, CI, `deps/` and `patches/` |
+
+An issue counts as Shipped once its change is merged into `master` and pushed to `origin`. Releases are separate, and the user decides when to make one: pushing a `vX.Y.Z` tag triggers `release.yml` (binaries) and `deploy-types.yml` (npm types package).
+
+CI runs on pull requests only, so a branch merged directly into `master` is never checked by it. Before handing over a branch, run `make lint`, `make format`, `make js` and `make test`, and commit whatever `make format` and `make js` changed.
 
 ## Build Commands
+
+A new clone or worktree needs its submodules first: `git submodule update --init --recursive --depth 1`.
 
 ```bash
 make                # Build (Release). Output: build/tjs
@@ -20,11 +43,13 @@ make lint           # Run ESLint on JS sources
 
 JS dependencies are managed with pnpm (version pinned in `packageManager` in `package.json`). Run `pnpm install` at the repo root before `make js`, `make lint` or building the docs. It installs the root and `website/` packages from the single `pnpm-lock.yaml`. `tests/advanced/` is a standalone, unlocked project.
 
-After modifying files in `src/js/`, run `make js && make` to rebuild.
+After modifying files in `src/js/`, run `make js && make` to rebuild, and commit the regenerated `src/bundles/c/` (see [JS Bundle Pipeline](#js-bundle-pipeline)).
 
 After modifying C files, just run `make`.
 
 ### Build Options
+
+Options are read when CMake configures, and `make` only configures when `build/` has no CMake cache. To change an option (including `make debug`), run `make distclean` first or configure a separate directory with `cmake -B build-<name>`.
 
 ```bash
 BUILDTYPE=Debug make          # Debug build
@@ -33,6 +58,7 @@ BUILD_WITH_ASAN=ON MIMALLOC=OFF make  # Enable AddressSanitizer (must disable mi
 BUILD_WITH_UBSAN=ON make      # Enable UndefinedBehaviorSanitizer (Linux/macOS only)
 BUILD_WITH_GC_STRESS=ON make  # Force a full GC before every JS allocation (GC stress)
 BUILD_WITH_WASM=OFF make      # Disable WebAssembly / WAMR (drops the WebAssembly global and tjs:wasi)
+BUILD_WITH_FFI=OFF make       # Disable libffi (drops the tjs:ffi module)
 BUILD_WITH_SQLITE=OFF make    # Disable SQLite (drops the tjs:sqlite module; localStorage falls back to in-memory)
 ```
 
@@ -128,31 +154,53 @@ runner reads this file and skips matched tests on builds where the feature is ab
 ### Two-Layer Design: C modules + JS polyfills
 
 **C layer** (`src/`): Native modules (`mod_*.c`) expose low-level APIs to JS via QuickJS bindings. Key files:
-- `vm.c` / `private.h` — TJSRuntime lifecycle (QuickJS runtime + libuv loop)
-- `builtins.c` — Registers all native modules
-- `cli.c` — Entry point, CLI argument parsing
+- `vm.c` / `private.h` — TJSRuntime lifecycle (QuickJS runtime + libuv loop); `tjs__bootstrap_core` registers all native modules
+- `modules.c` — ES module resolution and loading (`tjs:*`, files, HTTP imports, import attributes)
+- `builtins.c` — Table of the `tjs:*` standard library modules, embedded as bytecode
+- `cli.c` — Entry point; arguments are parsed in `src/js/run-main/index.js`
 - `mod_*.c` — Native module implementations (fs, os, process, dns, udp, tls, sqlite3, ffi, etc.)
 - `httpclient.c` / `httpserver.c` / `ws.c` — HTTP and WebSocket via libwebsockets
+- `lws-evlib.c` — Runs libwebsockets on the runtime's libuv loop; its header comment documents the liveness and close rules
 - `webcrypto.c` — Web Crypto API
 - `wasm.c` — WebAssembly via WAMR
 
 **JS layer** (`src/js/`): Builds on C APIs to implement Web Platform interfaces.
 - `polyfills/` — Browser API polyfills (EventTarget, fetch, WebSocket, console, crypto, etc.). **Import order in `index.js` matters** — dependencies before dependents.
 - `core/` — Initializes the `tjs` global object
-- `stdlib/` — Standard library modules importable as `tjs:modulename` (path, fs, http, sqlite, ffi, etc.)
-- `run-main/` — CLI subcommands (test runner, bundler, compiler)
+- `stdlib/` — Standard library modules importable as `tjs:modulename` (path, sqlite, ffi, hashing, etc.)
+- `internal/` — Modules shared between the bundles
+- `run-main/` — CLI argument parsing and subcommands (test runner, bundler, compiler)
 - `run-repl/` — REPL implementation
 - `worker/` — Web Worker bootstrap
+
+### Runtime Startup and Workers
+
+`TJS_NewRuntimeInternal` (`vm.c`) collects every native module's functions into one object, `tjs:internal/core`, then evaluates the `polyfills` bundle and the `core` bundle, which creates the frozen `tjs` global. The main runtime continues with `run-main`; a Worker continues with `worker-bootstrap` and then its script. Only `tjs:` modules can import `tjs:internal/*`, so tests cannot reach it.
+
+Each Worker is a full `TJSRuntime` on its own thread, with its own JS heap, libuv loop and lws context. Keep mutable state in `TJSRuntime`. Process-wide library setup goes in `tjs__global_init`, which runs once. A CLI setting that Workers should inherit has to be copied in `worker_entry` (`worker.c`).
+
+In libuv and lws callbacks, call JS event handlers through `tjs_call_handler`, which reports exceptions and drains microtasks. A native handle with an operation in flight keeps its JS wrapper alive with a `TJSHandlePin` (`private.h`), which also defines how the handle is detached at teardown.
+
+### Adding Modules
+
+- **Native module:** add the source to `CMakeLists.txt`, declare its init function in `private.h` and call it from `tjs__bootstrap_core`.
+- **Standard library module:** `make js` picks up `src/js/stdlib/<name>.js` by itself, but `builtins.c` must include the generated C file and list the module.
+- **Types:** the website's API reference is generated from `types/src/`, so a public API change needs its `.d.ts` updated. New files are referenced from `types/src/index.d.ts`. The guides are in `website/docs/`.
 
 ### JS Bundle Pipeline
 
 JS source → esbuild bundle → tjsc (QuickJS bytecode compiler) → C byte arrays → compiled into binary.
 
-Generated files live in `src/bundles/` (git-ignored). The Makefile `js` target runs this pipeline.
+The Makefile `js` target runs this pipeline. The esbuild output in `src/bundles/js/` is git-ignored. The C files in `src/bundles/c/` are committed, so a build needs neither Node nor pnpm. CI's codegen job runs `make js` and fails if they differ from the commit.
+
+Bumping `deps/quickjs` or a bundled npm package also changes the C files. Make does not track npm packages, so delete `src/bundles/js/` before running `make js` after bumping one.
 
 ### Dependencies (deps/)
 
-All vendored as git submodules: quickjs, libuv, mimalloc, sqlite3, libwebsockets, mbedtls, wamr, miniz, tweetnacl, ada.
+- Git submodules: quickjs, libuv, mimalloc, libwebsockets, mbedtls, wamr.
+- Sources committed directly: ada, miniz, sqlite3, tweetnacl.
+
+CMake applies `patches/*.patch` to mbedtls and libwebsockets when it configures, so modified files in those two submodules are expected. To change their code, add or edit a patch. After editing a patch that was already applied, reset the submodule with `git -C deps/<name> checkout .` and configure again.
 
 ## Code Conventions
 
