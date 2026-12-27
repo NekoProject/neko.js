@@ -1,10 +1,11 @@
-import { cloneBody, initBody, mixinBody, takeBodyStream } from './body.js';
+import { cloneBody, copyBodySize, initBody, mixinBody, takeBodyStream } from './body.js';
 import { Headers } from './headers.js';
 
 
 export class Request {
     constructor(input, options = {}) {
         let body = options.body;
+        let bodySource = null;
 
         if (input instanceof Request) {
             if (input.bodyUsed) {
@@ -25,6 +26,7 @@ export class Request {
 
             if (!body && input.body !== null) {
                 body = takeBodyStream(input);
+                bodySource = input;
             }
         } else {
             this.url = String(input);
@@ -56,6 +58,10 @@ export class Request {
 
         initBody(this, body);
 
+        if (bodySource) {
+            copyBodySize(bodySource, this);
+        }
+
         if (this.method === 'GET' || this.method === 'HEAD') {
             if (options.cache === 'no-store' || options.cache === 'no-cache') {
                 // Search for a '_' parameter in the query string
@@ -77,7 +83,11 @@ export class Request {
     clone() {
         const body = cloneBody(this);
 
-        return new Request(this, { body, duplex: body ? 'half' : undefined });
+        const request = new Request(this, { body, duplex: body ? 'half' : undefined });
+
+        copyBodySize(this, request);
+
+        return request;
     }
 }
 

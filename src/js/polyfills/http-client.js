@@ -7,6 +7,12 @@ const kMaxRedirects = 20;
 // other two. Callers can here, and they are credentials just the same.
 const kCredentialHeaders = new Set([ 'authorization', 'cookie', 'proxy-authorization' ]);
 
+// Describe the body, so they go when a redirect drops it. Content-Length is not
+// in the standard's list for the same reason: only callers here can set it.
+const kBodyHeaders = new Set([
+    'content-encoding', 'content-language', 'content-length', 'content-location', 'content-type',
+]);
+
 class HttpClient {
     #redirectMode = 'follow';
     #redirectCount = 0;
@@ -133,7 +139,9 @@ class HttpClient {
     }
 
     sendData(data) {
-        if (this.#client) {
+        // A read from the body stream may finish after a redirect dropped the
+        // body. The client is then the next request's, which has none.
+        if (this.#client && this._streaming) {
             this.#client.sendData(data);
         }
     }
@@ -151,6 +159,22 @@ class HttpClient {
         this.#body = body !== undefined ? body : null;
         this.#redirectCount = 0;
         this.#connect();
+    }
+
+    // Fail the request once the response has ended, without delivering it.
+    #failResponse(client, error, reason) {
+        client.onstatus = null;
+        client.onheader = null;
+        client.onheadersend = null;
+        client.ondata = null;
+
+        client.oncomplete = () => {
+            this._oncomplete?.(error, reason);
+        };
+    }
+
+    #removeHeaders(names) {
+        this.#headers = this.#headers.filter(([ name ]) => !names.has(name.toLowerCase()));
     }
 
     #connect() {
@@ -183,14 +207,7 @@ class HttpClient {
             // Check for redirect.
             if (status >= 300 && status < 400) {
                 if (this.#redirectMode === 'error') {
-                    client.onstatus = null;
-                    client.onheader = null;
-                    client.onheadersend = null;
-                    client.ondata = null;
-
-                    client.oncomplete = () => {
-                        this._oncomplete?.('REDIRECT_ERROR');
-                    };
+                    this.#failResponse(client, 'REDIRECT_ERROR');
 
                     return;
                 }
@@ -199,14 +216,17 @@ class HttpClient {
                     this.#redirectCount++;
 
                     if (this.#redirectCount > kMaxRedirects) {
-                        client.onstatus = null;
-                        client.onheader = null;
-                        client.onheadersend = null;
-                        client.ondata = null;
+                        this.#failResponse(client, 'TOO_MANY_REDIRECTS');
 
-                        client.oncomplete = () => {
-                            this._oncomplete?.('TOO_MANY_REDIRECTS');
-                        };
+                        return;
+                    }
+
+                    // The stream is already being read and can't be sent again.
+                    // The standard makes this an error for POST with 301 and 302
+                    // too, although those would drop the body.
+                    if (this._streaming && status !== 303) {
+                        this.#failResponse(client, 'REDIRECT_FAILED',
+                            'a ReadableStream body cannot be sent again after a redirect');
 
                         return;
                     }
@@ -257,19 +277,20 @@ class HttpClient {
                         // back to the original origin must not get it either.
                         // https://fetch.spec.whatwg.org/#http-redirect-fetch
                         if (target.origin !== new URL(this.#url).origin) {
-                            this.#headers = this.#headers.filter(
-                                ([ name ]) => !kCredentialHeaders.has(name.toLowerCase()));
+                            this.#removeHeaders(kCredentialHeaders);
                         }
 
                         this.#url = target.href;
 
-                        // 301/302/303: change method to GET, drop body.
-                        if (status === 301 || status === 302 || status === 303) {
-                            if (this.#method !== 'GET' && this.#method !== 'HEAD') {
-                                this.#method = 'GET';
-                            }
+                        const becomesGet = status === 303
+                            ? this.#method !== 'GET' && this.#method !== 'HEAD'
+                            : (status === 301 || status === 302) && this.#method === 'POST';
 
+                        if (becomesGet) {
+                            this.#method = 'GET';
                             this.#body = null;
+                            this._streaming = false;
+                            this.#removeHeaders(kBodyHeaders);
                         }
 
                         // Reconnect to the new URL.

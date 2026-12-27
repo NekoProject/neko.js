@@ -157,7 +157,8 @@ export function initBody(target, body) {
 // Tee a body for clone(): rewire the source to one branch of the tee and return
 // the other for the clone (null when there is no body). Throws, per the WHATWG
 // clone() steps, if the body was already consumed. The clone's body is a fresh
-// ReadableStream, so it reports an unknown size (-1).
+// ReadableStream, so it reports an unknown size (-1) unless copyBodySize()
+// follows.
 export function cloneBody(source) {
     const state = source[kBodyState];
 
@@ -184,6 +185,13 @@ export function takeBodyStream(source) {
     state.used = true;
 
     return state.stream;
+}
+
+// Keep the size known when a Request's body moves to another Request as a bare
+// stream. fetch() buffers a body of known size and can send it again after a
+// redirect; one of unknown size it can't.
+export function copyBodySize(source, target) {
+    target[kBodyState].size = source[kBodyState].size;
 }
 
 // WHATWG Body mixin members, installed onto the Request and Response prototypes
