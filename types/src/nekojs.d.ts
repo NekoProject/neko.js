@@ -916,7 +916,7 @@ declare global {
              * PEM-encoded CA certificate(s) to trust. Defaults to the ones `fetch()` trusts: the embedded
              * Mozilla CA bundle, unless `--tls-ca` or an environment variable changes that.
              */
-            ca?: string;
+            ca?: string | ArrayBufferView | Array<string | ArrayBufferView>;
             /** PEM-encoded client certificate for mutual TLS. */
             cert?: string;
             /** PEM-encoded client private key for mutual TLS. */
@@ -964,7 +964,7 @@ declare global {
              * PEM-encoded CA certificate(s) to verify client certificates against (mutual TLS). Defaults to the
              * ones `fetch()` trusts. Only used with `verifyPeer`.
              */
-            ca?: string;
+            ca?: string | ArrayBufferView | Array<string | ArrayBufferView>;
             /** Whether to require and verify a client certificate (mutual TLS). Defaults to false. */
             verifyPeer?: boolean;
             /** ALPN protocol list to offer. */
@@ -1145,7 +1145,7 @@ declare global {
             /** TLS private key in PEM format. */
             key: string;
             /** CA certificate(s) in PEM format, for client certificate verification. */
-            ca?: string;
+            ca?: string | ArrayBufferView | Array<string | ArrayBufferView>;
             /** Passphrase for an encrypted private key. */
             passphrase?: string;
             /** If `true`, the server requires a valid client certificate. Implies use of {@link ca}. */
@@ -1471,7 +1471,7 @@ declare global {
          * PEM-encoded CA certificate(s) to trust. Defaults to the ones `fetch()` trusts: the embedded
          * Mozilla CA bundle, unless `--tls-ca` or an environment variable changes that.
          */
-        ca?: string;
+        ca?: string | ArrayBufferView | Array<string | ArrayBufferView>;
         /** PEM-encoded client certificate for mutual TLS. */
         cert?: string;
         /** PEM-encoded client private key for mutual TLS. */
@@ -1531,7 +1531,7 @@ declare global {
          * PEM-encoded CA certificate(s) to verify client certificates against (mutual TLS). Defaults to the
          * ones `fetch()` trusts. Only used with `verifyPeer`.
          */
-        ca?: string;
+        ca?: string | ArrayBufferView | Array<string | ArrayBufferView>;
         /** Whether to require and verify a client certificate (mutual TLS). Defaults to false. */
         verifyPeer?: boolean;
         /** ALPN protocol list to offer. */

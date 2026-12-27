@@ -1220,24 +1220,24 @@ static int tjs_tls_configure(JSContext *ctx, TJSTlsStream *s, JSValue options) {
 
     mbedtls_ssl_conf_rng(&s->conf, tjs__entropy_uv, NULL);
 
-    /* CA certificate */
+    /* CA certificate. The JS layer has turned it into a string if it was set. */
     JSValue ca_val = JS_GetPropertyStr(ctx, options, "ca");
-    if (JS_IsString(ca_val)) {
-        size_t ca_len;
-        const char *ca_pem = JS_ToCStringLen(ctx, &ca_len, ca_val);
-        if (ca_pem) {
-            mbedtls_x509_crt_parse(&s->cacert, (const unsigned char *) ca_pem, ca_len + 1);
-            if (s->is_server) {
-                s->ca_pem = tjs__strdup(ca_pem);
-                CHECK_NOT_NULL(s->ca_pem);
-            }
-            JS_FreeCString(ctx, ca_pem);
-            s->has_own_ca = true;
-            mbedtls_ssl_conf_ca_chain(&s->conf, &s->cacert, NULL);
-        }
-    } else {
+    if (JS_IsUndefined(ca_val)) {
         /* Use shared default CA */
         mbedtls_ssl_conf_ca_chain(&s->conf, &qrt->tls.cacert, NULL);
+    } else {
+        CHECK(JS_IsString(ca_val));
+        size_t ca_len;
+        const char *ca_pem = JS_ToCStringLen(ctx, &ca_len, ca_val);
+        CHECK_NOT_NULL(ca_pem);
+        mbedtls_x509_crt_parse(&s->cacert, (const unsigned char *) ca_pem, ca_len + 1);
+        if (s->is_server) {
+            s->ca_pem = tjs__strdup(ca_pem);
+            CHECK_NOT_NULL(s->ca_pem);
+        }
+        JS_FreeCString(ctx, ca_pem);
+        s->has_own_ca = true;
+        mbedtls_ssl_conf_ca_chain(&s->conf, &s->cacert, NULL);
     }
     JS_FreeValue(ctx, ca_val);
 

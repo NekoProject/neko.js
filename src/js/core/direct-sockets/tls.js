@@ -1,4 +1,5 @@
 import { resolveAddress } from '../lookup.js';
+import { caToPem } from '../tls-ca.js';
 
 import {
     core,
@@ -31,11 +32,15 @@ export class TLSSocket extends BaseStreamSocket {
             throw new TypeError('remotePort must be a number between 0 and 65535');
         }
 
+        if ((options.cert && typeof options.cert !== 'string') || (options.key && typeof options.key !== 'string')) {
+            throw new TypeError('cert and key must be PEM strings');
+        }
+
         const tlsOptions = {
             isServer: false,
             sni: options.sni ?? remoteAddress,
             alpn: options.alpn,
-            ca: options.ca,
+            ca: caToPem(options.ca),
             cert: options.cert,
             key: options.key,
             verifyPeer: options.verifyPeer,
@@ -93,7 +98,7 @@ export class TLSServerSocket extends BaseStreamServerSocket {
             isServer: true,
             cert: options.cert,
             key: options.key,
-            ca: options.ca,
+            ca: caToPem(options.ca),
             verifyPeer: options.verifyPeer,
             alpn: options.alpn,
         };

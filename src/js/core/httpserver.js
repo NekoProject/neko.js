@@ -1,4 +1,7 @@
 import core from 'tjs:internal/core';
+
+import { caToPem } from './tls-ca.js';
+
 const HttpServer = core.HttpServer;
 
 // Hop-by-hop headers managed by lws; must not be passed through for streaming responses.
@@ -82,7 +85,7 @@ class Server {
 
             certPem = tls.cert;
             keyPem = tls.key;
-            caPem = tls.ca ?? null;
+            caPem = caToPem(tls.ca) ?? null;
             passphrase = tls.passphrase ?? null;
             requestCert = !!tls.requestCert;
 
