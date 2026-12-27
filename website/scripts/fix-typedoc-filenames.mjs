@@ -1,7 +1,7 @@
 /**
  * Post-processes typedoc-generated markdown files to replace colons
  * in filenames with dashes, and updates all internal references.
- * Sidebar labels and page titles preserve the original colon syntax (e.g. "tjs:assert").
+ * Sidebar labels and page titles preserve the original colon syntax (e.g. "neko:assert").
  */
 import { readdir, rename, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -69,8 +69,8 @@ async function main() {
 
     if (changed) {
       content = parts.join('');
-      // Restore colon syntax in headings: "# tjs-assert" -> "# tjs:assert"
-      content = content.replaceAll(/^(#{1,6} )tjs-/gm, '$1tjs:');
+      // Restore colon syntax in headings: "# neko-assert" -> "# neko:assert"
+      content = content.replaceAll(/^(#{1,6} )neko-/gm, '$1neko:');
       await writeFile(filePath, content);
     }
   }
@@ -79,8 +79,8 @@ async function main() {
   const sidebarPath = join(API_DIR, 'typedoc-sidebar.cjs');
   let sidebarContent = await readFile(sidebarPath, 'utf-8');
 
-  // Replace id values: id:"api/tjs:foo..." -> id:"api/tjs-foo..."
-  sidebarContent = sidebarContent.replaceAll(/id:"api\/tjs:([^"]+)"/g, 'id:"api/tjs-$1"');
+  // Replace id values: id:"api/neko:foo..." -> id:"api/neko-foo..."
+  sidebarContent = sidebarContent.replaceAll(/id:"api\/neko:([^"]+)"/g, 'id:"api/neko-$1"');
 
   await writeFile(sidebarPath, sidebarContent);
   console.log('Updated sidebar references (preserved labels).');

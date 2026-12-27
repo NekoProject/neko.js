@@ -1,6 +1,6 @@
 // Sample HTTP server.
 //
-// Run with: tjs serve examples/http-server.js
+// Run with: neko serve examples/http-server.js
 //
 
 export default {

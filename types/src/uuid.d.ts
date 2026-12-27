@@ -6,17 +6,17 @@
  * v5 (SHA-1 namespace), v6 (reordered timestamp), and v7 (Unix epoch time-based) UUIDs.
  *
  * ```js
- * import { v7, validate } from 'tjs:uuid';
+ * import { v7, validate } from 'neko:uuid';
  *
  * const id = v7();
  * console.log(id);           // e.g. '01932c08-e774-7484-a548-1ff098b05a47'
  * console.log(validate(id)); // true
  * ```
  *
- * @module tjs:uuid
+ * @module neko:uuid
  */
 
-declare module 'tjs:uuid'{
+declare module 'neko:uuid'{
     // Based on uuid 13.0.0
     // Project: https://github.com/uuidjs/uuid
 

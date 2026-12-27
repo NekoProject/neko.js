@@ -7,7 +7,7 @@
  * the [Bun sqlite module](https://bun.sh/docs/api/sqlite).
  *
  * ```js
- * import { Database } from 'tjs:sqlite';
+ * import { Database } from 'neko:sqlite';
  *
  * const db = new Database(':memory:');
  * db.exec('CREATE TABLE greetings (message TEXT)');
@@ -18,9 +18,9 @@
  * db.close();
  * ```
  *
- * @module tjs:sqlite
+ * @module neko:sqlite
  */
-declare module 'tjs:sqlite'{
+declare module 'neko:sqlite'{
     export interface IStatement extends Disposable {
         /**
          * Runs the SQL statement, ignoring the result. This is commonly used for

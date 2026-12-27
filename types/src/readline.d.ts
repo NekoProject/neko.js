@@ -8,18 +8,18 @@
  * line editing, history, tab completion, syntax colorization, and ANSI colors.
  *
  * ```js
- * import { createInterface, c } from 'tjs:readline';
+ * import { createInterface, c } from 'neko:readline';
  *
- * const rl = createInterface({ input: tjs.stdin, output: tjs.stdout });
+ * const rl = createInterface({ input: neko.stdin, output: neko.stdout });
  * const name = await rl.question(c.bold.green('What is your name? '));
  * rl.write(`Hello, ${name}!\n`);
  * rl.close();
  * ```
  *
- * @module tjs:readline
+ * @module neko:readline
  */
 
-declare module 'tjs:readline' {
+declare module 'neko:readline' {
     /**
      * Result returned by a completer function.
      */
@@ -184,7 +184,7 @@ declare module 'tjs:readline' {
      *
      * @example
      * ```js
-     * import { c } from 'tjs:readline';
+     * import { c } from 'neko:readline';
      *
      * c.red('error!');              // red text
      * c.bold.green('success');      // bold green text
@@ -235,11 +235,11 @@ declare module 'tjs:readline' {
      *
      * @example
      * ```js
-     * import { createInterface } from 'tjs:readline';
+     * import { createInterface } from 'neko:readline';
      *
      * const rl = createInterface({
-     *   input: tjs.stdin,
-     *   output: tjs.stdout,
+     *   input: neko.stdin,
+     *   output: neko.stdout,
      *   prompt: '> ',
      * });
      *

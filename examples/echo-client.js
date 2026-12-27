@@ -1,10 +1,10 @@
 // Sample TCP echo client.
 //
 
-import getopts from 'tjs:getopts';
+import getopts from 'neko:getopts';
 
 
-const options = getopts(tjs.args.slice(2), {
+const options = getopts(neko.args.slice(2), {
     alias: {
         connect: 'c',
         port: 'p'

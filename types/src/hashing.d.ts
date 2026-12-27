@@ -5,17 +5,17 @@
  * MD5, SHA-1, SHA-2, and SHA-3 families.
  *
  * ```js
- * import { createHash } from 'tjs:hashing';
+ * import { createHash } from 'neko:hashing';
  *
  * const hash = createHash('sha256');
  * hash.update('hello world');
  * console.log(hash.digest()); // hex string
  * ```
  *
- * @module tjs:hashing
+ * @module neko:hashing
  */
 
-declare module 'tjs:hashing'{
+declare module 'neko:hashing'{
     export type HashType = 'md5' | 'sha1' | 'sha256' | 'sha224' | 'sha512' | 'sha384' | 'sha512_256' | 'sha512_224' | 'sha3_512' | 'sha3_384' | 'sha3_256' | 'sha3_224'
 
     export interface HashObj {

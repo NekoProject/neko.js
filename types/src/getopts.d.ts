@@ -5,9 +5,9 @@
  * typed options (string/boolean), default values, and stop-early behavior.
  *
  * ```js
- * import getopts from 'tjs:getopts';
+ * import getopts from 'neko:getopts';
  *
- * const opts = getopts(tjs.args.slice(1), {
+ * const opts = getopts(neko.args.slice(1), {
  *     alias: { h: 'help', v: 'version' },
  *     boolean: ['help', 'version'],
  * });
@@ -17,10 +17,10 @@
  * }
  * ```
  *
- * @module tjs:getopts
+ * @module neko:getopts
  */
 
-declare module 'tjs:getopts'{
+declare module 'neko:getopts'{
     export interface ParsedOptions {
         /** Positional (non-option) arguments, in order. */
         _: string[]

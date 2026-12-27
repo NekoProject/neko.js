@@ -4,13 +4,13 @@
         "noImplicitAny": true
     },
     "typedocOptions": {
-        "name": "txiki.js",
+        "name": "neko.js",
         "entryPoints": [ "src/" ],
         "entryPointStrategy": "expand",
         "out": "api/",
         "readme": "intro.md",
         "disableSources": true,
-        "exclude":["src/index.d.ts"],
+        "exclude":["src/index.d.ts", "src/tjs-global.d.ts", "src/tjs-modules.d.ts"],
         "treatWarningsAsErrors": true
     },
     "watchOptions": {

@@ -8,7 +8,7 @@ title: Building
 [CMake](https://cmake.org/) is necessary.
 
 :::note
-The txiki.js build depends on a number of git submodules. If you didn't already clone the repository recursively, make sure you initialize these submodules with `git submodule update --init` before proceeding to the build.
+The neko.js build depends on a number of git submodules. If you didn't already clone the repository recursively, make sure you initialize these submodules with `git submodule update --init` before proceeding to the build.
 :::
 
 ## GNU/Linux
@@ -40,11 +40,11 @@ brew install cmake
 
 ```bash
 # Get the code
-git clone --recursive https://github.com/saghul/txiki.js --shallow-submodules && cd txiki.js
+git clone --recursive https://github.com/NekoProject/neko.js --shallow-submodules && cd neko.js
 # Compile it!
 make
 # Run the REPL
-./build/tjs
+./build/neko
 ```
 
 ## Windows
@@ -79,12 +79,12 @@ cmake -B build -DCMAKE_TOOLCHAIN_FILE=path/to/vcpkg/scripts/buildsystems/vcpkg.c
 cmake --build build --config Release
 ```
 
-The executable will be at `build\Release\tjs.exe`.
+The executable will be at `build\Release\neko.exe`.
 
 ### Running the tests
 
 ```powershell
-.\build\Release\tjs.exe test tests/
+.\build\Release\neko.exe test tests/
 ```
 
 ## Optional features
@@ -92,16 +92,16 @@ The executable will be at `build\Release\tjs.exe`.
 Some subsystems are built in by default but can be disabled at build time to produce a
 smaller binary.
 
-| CMake option            | Default | Effect                         | Approx savings |
-|-------------------------|---------|--------------------------------|----------------|
-| `BUILD_WITH_WASM=OFF`   | ON      | Remove WebAssembly / WASI      | ~0.4 MB        |
-| `BUILD_WITH_SQLITE=OFF` | ON      | Remove the `tjs:sqlite` module | ~1.5 MB        |
+| CMake option            | Default | Effect                          | Approx savings |
+|-------------------------|---------|---------------------------------|----------------|
+| `BUILD_WITH_WASM=OFF`   | ON      | Remove WebAssembly / WASI       | ~0.4 MB        |
+| `BUILD_WITH_SQLITE=OFF` | ON      | Remove the `neko:sqlite` module | ~1.5 MB        |
 
-When WebAssembly is disabled, the `WebAssembly` global is not installed and the `tjs:wasi`
-module is not available. When SQLite is disabled, the `tjs:sqlite` module is not available
+When WebAssembly is disabled, the `WebAssembly` global is not installed and the `neko:wasi`
+module is not available. When SQLite is disabled, the `neko:sqlite` module is not available
 and `localStorage` falls back to a non-persistent, in-memory store (`sessionStorage` is
-unaffected). The active set of feature flags is exposed to JS via `tjs.engine.features`
-(e.g. `tjs.engine.features.wasm`, `tjs.engine.features.sqlite`).
+unaffected). The active set of feature flags is exposed to JS via `neko.engine.features`
+(e.g. `neko.engine.features.wasm`, `neko.engine.features.sqlite`).
 
 Unix/macOS example:
 

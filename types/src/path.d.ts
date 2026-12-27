@@ -4,7 +4,7 @@
  * This module is an adaptation of the [NodeJS path module](https://nodejs.org/docs/latest-v18.x/api/path.html).
  *
  * ```js
- * import path from 'tjs:path';
+ * import path from 'neko:path';
  *
  * const full = path.join('/home', 'user', 'docs', 'file.txt');
  * console.log(path.dirname(full));  // '/home/user/docs'
@@ -12,10 +12,10 @@
  * console.log(path.extname(full));  // '.txt'
  * ```
  *
- * @module tjs:path
+ * @module neko:path
  */
 
-declare module 'tjs:path'{
+declare module 'neko:path'{
     export interface IPathObject {
         dir: string;
         root: string;

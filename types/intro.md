@@ -1,6 +1,6 @@
-# Welcome to the txiki.js documentation
+# Welcome to the neko.js documentation
 
-[*txiki.js*](https://github.com/saghul/txiki.js) is a small and powerful JavaScript runtime.
+[*neko.js*](https://github.com/NekoProject/neko.js) is a small and powerful JavaScript runtime.
 It targets state-of-the-art ECMAScript and aims to be [WinterTC] compliant.
 
 On this site you'll find documentation on all the APIs provided by it.
@@ -11,7 +11,7 @@ Support for the [ES2025] specification (almost complete).
 
 ### WinterTC
 
-*txiki.js* aims to be [WinterTC] compliant, you can track the progress [here](https://github.com/saghul/txiki.js/issues/418).
+*neko.js* aims to be [WinterTC] compliant, progress is tracked upstream, in [this txiki.js issue](https://github.com/saghul/txiki.js/issues/418).
 
 ### Web Platform APIs
 

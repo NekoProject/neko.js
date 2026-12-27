@@ -6,16 +6,16 @@
  * [Console Standard](https://console.spec.whatwg.org/#formatter).
  *
  * ```js
- * import { inspect, format } from 'tjs:utils';
+ * import { inspect, format } from 'neko:utils';
  *
  * console.log(inspect({ a: 1, b: [2, 3] }, { colors: true }));
  * console.log(format('Hello %s, you are %d', 'Alice', 30));
  * ```
  *
- * @module tjs:utils
+ * @module neko:utils
  */
 
-declare module 'tjs:utils' {
+declare module 'neko:utils' {
     /**
      * Format any JS value to be well readable.
      *

@@ -3,19 +3,18 @@ import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
 
 const config: Config = {
-  title: 'txiki.js',
-  tagline: 'The tiny JavaScript runtime',
-  favicon: 'img/favicon.png',
+  title: 'neko.js',
+  tagline: 'A nimble JavaScript runtime',
 
   future: {
     v4: true,
   },
 
-  url: 'https://txikijs.org',
-  baseUrl: '/',
+  url: 'https://nekokun.com',
+  baseUrl: '/neko.js/',
 
-  organizationName: 'saghul',
-  projectName: 'txiki.js',
+  organizationName: 'NekoProject',
+  projectName: 'neko.js',
 
   onBrokenLinks: 'throw',
 
@@ -30,7 +29,7 @@ const config: Config = {
       {
         docs: {
           sidebarPath: './sidebars.ts',
-          editUrl: 'https://github.com/saghul/txiki.js/tree/master/website/',
+          editUrl: 'https://github.com/NekoProject/neko.js/tree/master/website/',
         },
         blog: false,
         theme: {
@@ -41,17 +40,12 @@ const config: Config = {
   ],
 
   themeConfig: {
-    image: 'img/logo-heartonly.png',
     colorMode: {
       defaultMode: 'light',
       respectPrefersColorScheme: true,
     },
     navbar: {
-      title: 'txiki.js',
-      logo: {
-        alt: 'txiki.js',
-        src: 'img/logo-heartonly-32.png',
-      },
+      title: 'neko.js',
       items: [
         {
           type: 'docSidebar',
@@ -66,22 +60,17 @@ const config: Config = {
           label: 'API',
         },
         {
-          href: 'https://github.com/saghul/txiki.js/releases',
+          href: 'https://github.com/NekoProject/neko.js/releases',
           position: 'left',
           label: 'Releases',
         },
         {
-          href: 'https://github.com/saghul/txiki.js',
+          href: 'https://github.com/NekoProject/neko.js',
           position: 'right',
           className: 'header-github-link',
           'aria-label': 'GitHub repository',
         },
       ],
-    },
-    algolia: {
-      appId: 'MK980B6DQ4',
-      apiKey: 'fc3c320f8ce2f39489a9aec68e3960df',
-      indexName: 'Txiki Crawler',
     },
     footer: undefined,
     prism: {

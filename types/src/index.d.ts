@@ -1,4 +1,4 @@
-/// <reference path="./txikijs.d.ts" />
+/// <reference path="./nekojs.d.ts" />
 /// <reference path="./assert.d.ts" />
 /// <reference path="./ffi.d.ts" />
 /// <reference path="./getopts.d.ts" />
@@ -11,5 +11,7 @@
 /// <reference path="./utils.d.ts" />
 /// <reference path="./uuid.d.ts" />
 /// <reference path="./wasi.d.ts" />
+/// <reference path="./tjs-global.d.ts" />
+/// <reference path="./tjs-modules.d.ts" />
 
 export {};

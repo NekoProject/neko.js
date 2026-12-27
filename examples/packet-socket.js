@@ -6,7 +6,7 @@
  * including the ethernet header.
  */
 
-import ffi from 'tjs:ffi';
+import ffi from 'neko:ffi';
 
 function swap16(val) {
     return ((val & 0xFF) << 8)
@@ -17,12 +17,12 @@ function htons(val){
 	return LITTLE_ENDIAN ? swap16(val) : val;
 }
 
-const PosixSocket = tjs.PosixSocket;
+const PosixSocket = neko.PosixSocket;
 export class PacketSocket {
 	constructor(_onPacket, iface) {
 		this._onPacket = _onPacket;
 		const ETH_P_IP = 0x0800;
-		this._psock = new tjs.PosixSocket(PosixSocket.defines.AF_PACKET, PosixSocket.defines.SOCK_RAW, htons(ETH_P_IP));
+		this._psock = new neko.PosixSocket(PosixSocket.defines.AF_PACKET, PosixSocket.defines.SOCK_RAW, htons(ETH_P_IP));
 		const sockaddr = new Uint8Array(20);
 		sockaddr.fill(0);
 		const dv = new DataView(sockaddr.buffer);
@@ -111,7 +111,7 @@ export class PacketSocket {
 	}
 }
 
-const iface = tjs.networkInterfaces().find(ifc=>!ifc.internal).name;
+const iface = neko.networkInterfaces().find(ifc=>!ifc.internal).name;
 const sock = new PacketSocket(buf => {
 	try{
 		const eth = PacketSocket.parseEthHdr(buf);
@@ -120,10 +120,10 @@ const sock = new PacketSocket(buf => {
 			Array.from(eth.src).map(x=>x.toString(16).padStart(2, '0')).join(':'),
 			Array.from(ip4hdr.src).map(x => x.toString(10)).join('.')
 		);
-		tjs.exit(0);
+		neko.exit(0);
 	}catch(e){
 		console.log('failed to parse packet', e);
 	}
-}, tjs.networkInterfaces().find(ifc=>!ifc.internal).name);
+}, neko.networkInterfaces().find(ifc=>!ifc.internal).name);
 sock.listen();
 console.log('Listening on ', iface)

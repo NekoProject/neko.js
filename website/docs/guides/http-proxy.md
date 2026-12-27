@@ -5,7 +5,7 @@ title: HTTP Proxy Support
 
 # HTTP Proxy Support
 
-txiki.js automatically reads standard proxy environment variables and routes HTTP requests through the appropriate proxy. This applies to `fetch()`, `XMLHttpRequest`, `WebSocket`, and HTTP module imports.
+neko.js automatically reads standard proxy environment variables and routes HTTP requests through the appropriate proxy. This applies to `fetch()`, `XMLHttpRequest`, `WebSocket`, and HTTP module imports.
 
 No opt-in flags or configuration is needed — just set the environment variables and requests are proxied automatically.
 
@@ -26,23 +26,23 @@ Proxy selection is based on the **target URL scheme**, not the proxy URL scheme:
 
 ```bash
 # Only http:// requests go through the proxy
-http_proxy=http://proxy:8080 tjs run app.js
+http_proxy=http://proxy:8080 neko run app.js
 
 # Only https:// requests go through the proxy
-https_proxy=http://proxy:8080 tjs run app.js
+https_proxy=http://proxy:8080 neko run app.js
 
 # Both http:// and https:// requests go through the proxy
-all_proxy=http://proxy:8080 tjs run app.js
+all_proxy=http://proxy:8080 neko run app.js
 ```
 
 If both a scheme-specific variable and `all_proxy` are set, the scheme-specific variable wins:
 
 ```bash
 # http:// goes through proxy-a, https:// goes through proxy-b
-http_proxy=http://proxy-a:8080 https_proxy=http://proxy-b:8080 tjs run app.js
+http_proxy=http://proxy-a:8080 https_proxy=http://proxy-b:8080 neko run app.js
 
 # http:// goes through proxy-a, https:// falls back to all_proxy
-http_proxy=http://proxy-a:8080 all_proxy=http://proxy-b:8080 tjs run app.js
+http_proxy=http://proxy-a:8080 all_proxy=http://proxy-b:8080 neko run app.js
 ```
 
 ## Proxy Authentication
@@ -50,7 +50,7 @@ http_proxy=http://proxy-a:8080 all_proxy=http://proxy-b:8080 tjs run app.js
 Basic authentication is supported by embedding credentials in the proxy URL:
 
 ```bash
-http_proxy=http://user:password@proxy:8080 tjs run app.js
+http_proxy=http://user:password@proxy:8080 neko run app.js
 ```
 
 The runtime extracts the credentials and sends them as a `Proxy-Authorization` header automatically.
@@ -60,7 +60,7 @@ The runtime extracts the credentials and sends them as a `Proxy-Authorization` h
 Use `no_proxy` to skip the proxy for specific hosts:
 
 ```bash
-no_proxy=localhost,127.0.0.1,.internal.corp tjs run app.js
+no_proxy=localhost,127.0.0.1,.internal.corp neko run app.js
 ```
 
 ### Supported patterns
@@ -76,7 +76,7 @@ Multiple entries are separated by commas. Whitespace around entries is trimmed.
 
 ```bash
 # Bypass proxy for localhost, any *.corp host, and example.com on port 3000
-no_proxy="localhost, .corp, example.com:3000" tjs run app.js
+no_proxy="localhost, .corp, example.com:3000" neko run app.js
 ```
 
 ## Affected APIs
