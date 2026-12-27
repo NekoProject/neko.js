@@ -2,7 +2,7 @@
 //
 
 
-const client = new PipeSocket(tjs.args[2] || '/tmp/fooPipe');
+const client = new PipeSocket(neko.args[2] || '/tmp/fooPipe');
 const { readable, writable, remoteAddress } = await client.opened;
 
 console.log(`Connected to ${remoteAddress}`);

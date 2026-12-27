@@ -111,6 +111,7 @@ async function runEsbuild(esbuildPath, infile, outfile, minify, extraArgs) {
         infile,
         '--bundle',
         `--outfile=${outfile}`,
+        '--external:neko:*',
         '--external:tjs:*',
         '--target=esnext',
         '--platform=neutral',

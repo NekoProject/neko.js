@@ -2,15 +2,15 @@
 /// <reference lib="esnext.disposable" />
 
 /**
- * The main txiki.js APIs are exposed as a single `tjs` global object.
+ * The main neko.js APIs are exposed as a single `neko` global object.
  *
  * ```js
  * // Read a file
- * const data = await tjs.readFile('hello.txt');
+ * const data = await neko.readFile('hello.txt');
  * console.log(new TextDecoder().decode(data));
  *
  * // Start an HTTP server
- * const server = tjs.serve({
+ * const server = neko.serve({
  *     fetch: () => new Response('Hello!'),
  *     port: 3000,
  * });
@@ -21,9 +21,9 @@
 
 declare global {
     /**
-    * The main global where txiki.js APIs are exposed.
+    * The main global where neko.js APIs are exposed.
     */
-    namespace tjs {
+    namespace neko {
         /**
         * Array with the arguments passed to the binary.
         *
@@ -52,7 +52,7 @@ declare global {
         * Registers a listener for the given signal.
         *
         * ```js
-        * tjs.addSignalListener('SIGINT', handleSigint);
+        * neko.addSignalListener('SIGINT', handleSigint);
         * ```
         *
         * @category Process
@@ -65,7 +65,7 @@ declare global {
         * Un-registers a listener for the given signal.
         *
         * ```js
-        * tjs.removeSignalListener('SIGINT', handleSigint);
+        * neko.removeSignalListener('SIGINT', handleSigint);
         * ```
         *
         * @category Process
@@ -146,10 +146,12 @@ declare global {
             }
 
             /**
-            * Versions of all included libraries and txiki.js itself.
+            * Versions of all included libraries and neko.js itself.
             */
             readonly versions: {
                 readonly quickjs: string;
+                readonly neko: string;
+                /** Same value as `neko`, kept for txiki.js programs. */
                 readonly tjs: string;
                 readonly uv: string;
                 readonly lws: string;
@@ -161,8 +163,8 @@ declare global {
             /**
             * Build-time feature flags reflecting the CMake options the binary
             * was compiled with. `wasm` corresponds to `BUILD_WITH_WASM` (the
-            * `WebAssembly` global and `tjs:wasi`) and `sqlite` to
-            * `BUILD_WITH_SQLITE` (the `tjs:sqlite` module and persistent
+            * `WebAssembly` global and `neko:wasi`) and `sqlite` to
+            * `BUILD_WITH_SQLITE` (the `neko:sqlite` module and persistent
             * `localStorage`).
             */
             readonly features: {
@@ -172,14 +174,14 @@ declare global {
         }
 
         /**
-        * The txiki.js version.
+        * The neko.js version.
         *
         * @category System
         */
         const version: string;
 
         /**
-        * Full path to the txiki.js running executable.
+        * Full path to the neko.js running executable.
         *
         * @category System
         */
@@ -308,7 +310,7 @@ declare global {
         * be replaced to provide a unique directory name.
         *
         * ```js
-        * const tmpDir = await tjs.makeTempDir('tmpDirXXXXXX');
+        * const tmpDir = await neko.makeTempDir('tmpDirXXXXXX');
         * ```
         *
         * @category Filesystem
@@ -352,7 +354,7 @@ declare global {
             * resolves successfully.
             *
             * Aliased as `Symbol.asyncDispose`, so
-            * `await using f = await tjs.open(...)` closes the handle at scope
+            * `await using f = await neko.open(...)` closes the handle at scope
             * exit.
             */
             close(): Promise<void>;
@@ -540,7 +542,7 @@ declare global {
         *   - +: open for updating (reading and writing)
         *
         * ```js
-        * const f = await tjs.open('file.txt', 'r');
+        * const f = await neko.open('file.txt', 'r');
         * ```
         *
         * @category Filesystem
@@ -596,7 +598,7 @@ declare global {
         * Directory entries can be obtained through asynchronous iteration:
         *
         * ```js
-        * const dirIter = await tjs.readDir('.');
+        * const dirIter = await neko.readDir('.');
         * for await (const item of dirIter) {
         *     console.log(item.name);
         * }
@@ -611,7 +613,7 @@ declare global {
             * handle resolves successfully.
             *
             * Aliased as `Symbol.asyncDispose`, so
-            * `await using d = await tjs.readDir(...)` closes the handle at
+            * `await using d = await neko.readDir(...)` closes the handle at
             * scope exit.
             */
             close(): Promise<void>;
@@ -728,7 +730,7 @@ declare global {
             /**
             * Closes the watcher.
             *
-            * Aliased as `Symbol.dispose`, so `using w = tjs.watch(...)` closes
+            * Aliased as `Symbol.dispose`, so `using w = neko.watch(...)` closes
             * the watcher at scope exit.
             */
             close(): void;
@@ -833,7 +835,7 @@ declare global {
             * Resolves once the subprocess has exited.
             *
             * The interface is also async-disposable: at the end of an
-            * `await using p = tjs.spawn(...)` scope, `SIGTERM` is sent (best
+            * `await using p = neko.spawn(...)` scope, `SIGTERM` is sent (best
             * effort) and {@link wait} is awaited.
             */
             wait(): Promise<ProcessStatus>;
@@ -1236,7 +1238,7 @@ declare global {
             * down. Idempotent; subsequent calls return the same promise.
             *
             * Aliased as `Symbol.asyncDispose`, so
-            * `await using server = tjs.serve(...)` closes it automatically at
+            * `await using server = neko.serve(...)` closes it automatically at
             * scope exit.
             */
             close(): Promise<void>;
@@ -1255,7 +1257,7 @@ declare global {
         * Start an HTTP server.
         *
         * ```js
-        * const server = tjs.serve({
+        * const server = neko.serve({
         *     fetch(request) {
         *         return new Response('Hello World!');
         *     },
@@ -1266,16 +1268,16 @@ declare global {
         * A shorthand is also available when only a fetch handler is needed:
         *
         * ```js
-        * const server = tjs.serve((request) => new Response('Hello!'));
+        * const server = neko.serve((request) => new Response('Hello!'));
         * ```
         *
         * To enable HTTPS, provide TLS certificate and key as PEM strings:
         *
         * ```js
-        * const cert = new TextDecoder().decode(await tjs.readFile('cert.pem'));
-        * const key = new TextDecoder().decode(await tjs.readFile('key.pem'));
+        * const cert = new TextDecoder().decode(await neko.readFile('cert.pem'));
+        * const key = new TextDecoder().decode(await neko.readFile('key.pem'));
         *
-        * const server = tjs.serve({
+        * const server = neko.serve({
         *     fetch(request) {
         *         return new Response('Hello HTTPS!');
         *     },
@@ -1289,7 +1291,7 @@ declare global {
         * need to wait for the listening socket to be released:
         *
         * ```js
-        * await using server = tjs.serve(request => new Response('ok'));
+        * await using server = neko.serve(request => new Response('ok'));
         * // ...use server...
         * // server.close() runs automatically at scope exit.
         * ```
@@ -1304,7 +1306,7 @@ declare global {
         * Mapping from a bare specifier (or a `/`-terminated prefix) to a path
         * or URL the specifier should resolve to. Paths starting with `./` or
         * `../` are resolved against the `baseDir` argument passed to
-        * `tjs.setImportMap()`. Mapping a key to `null` blocks the import.
+        * `neko.setImportMap()`. Mapping a key to `null` blocks the import.
         *
         * @category Modules
         */
@@ -1326,7 +1328,7 @@ declare global {
         *
         * @example
         * ```js
-        * tjs.setImportMap({
+        * neko.setImportMap({
         *     imports: {
         *         'lodash': './vendor/lodash/index.js',
         *         'lodash/': './vendor/lodash/',
@@ -1704,7 +1706,7 @@ declare global {
     interface PipeServerSocket extends AsyncDisposable {}
 
     /**
-    * txiki.js adds `Symbol.dispose` to {@link Worker}, so
+    * neko.js adds `Symbol.dispose` to {@link Worker}, so
     * `using w = new Worker(url)` terminates the worker at scope exit.
     *
     * An uncaught error in the worker (at load, in a message handler, or an

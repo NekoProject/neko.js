@@ -223,10 +223,14 @@ Object.defineProperty(tjs, 'setImportMap', {
 // Internal stuff needed by the runtime.
 Object.assign(internalPathHolder, pathModule);
 
-// tjs global.
-Object.defineProperty(globalThis, 'tjs', {
-    enumerable: true,
-    configurable: false,
-    writable: false,
-    value: Object.freeze(tjs)
-});
+Object.freeze(tjs);
+
+// "neko" is the documented name, "tjs" keeps txiki.js programs working.
+for (const name of [ 'neko', 'tjs' ]) {
+    Object.defineProperty(globalThis, name, {
+        enumerable: true,
+        configurable: false,
+        writable: false,
+        value: tjs
+    });
+}

@@ -1,6 +1,6 @@
 // Fixture for test-fetch-cookie-jar-locked.js.
 //
-// Runs in a child process whose TJS_HOME cookie jar is locked by "another
+// Runs in a child process whose NEKO_HOME cookie jar is locked by "another
 // process" (the parent created cookies.txt.LCK). A server sets a persistent
 // and a session cookie, both with Path=/; a credentialed request to a deeper
 // path reports the Cookie header it got. Prints that header as JSON.

@@ -4,17 +4,17 @@
 //
 //   openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 365 -nodes -subj '/CN=localhost'
 //
-// Run with: tjs serve --tls-cert cert.pem --tls-key key.pem examples/http-server.js
+// Run with: neko serve --tls-cert cert.pem --tls-key key.pem examples/http-server.js
 //
 // Or programmatically:
 //
-//   tjs run examples/https-server.js
+//   neko run examples/https-server.js
 //
 
-const cert = new TextDecoder().decode(await tjs.readFile('cert.pem'));
-const key = new TextDecoder().decode(await tjs.readFile('key.pem'));
+const cert = new TextDecoder().decode(await neko.readFile('cert.pem'));
+const key = new TextDecoder().decode(await neko.readFile('key.pem'));
 
-const server = tjs.serve({
+const server = neko.serve({
     port: 8443,
     tls: { cert, key },
     fetch(request) {

@@ -8,7 +8,7 @@
  * including structs, pointers, and callbacks.
  *
  * ```js
- * import { dlopen } from 'tjs:ffi';
+ * import { dlopen } from 'neko:ffi';
  *
  * const { symbols } = dlopen('c', {
  *     getpid: { returns: 'i32' },
@@ -16,9 +16,9 @@
  * console.log(`PID: ${symbols.getpid()}`);
  * ```
  *
- * @module tjs:ffi
+ * @module neko:ffi
  */
-declare module 'tjs:ffi'{
+declare module 'neko:ffi'{
     /**
      * Opaque pointer object. Stores a native `void*` with full precision.
      * Null pointers are represented as JavaScript `null`.
@@ -33,7 +33,7 @@ declare module 'tjs:ffi'{
          * `NativePointer` is not structured-cloneable, so you cannot
          * `postMessage` it directly; send `p.value` (a `bigint`, which clones
          * by value) and call `createPointer()` on the other side. It works
-         * because txiki.js Workers are threads of the **same process** and
+         * because neko.js Workers are threads of the **same process** and
          * share one address space — the address is valid on both sides.
          *
          * The address is a plain number: nothing keeps the memory it refers to
@@ -449,7 +449,7 @@ declare module 'tjs:ffi'{
      * and padding all match what the C compiler did to the same struct.
      *
      * ```js
-     * import { defineStruct } from 'tjs:ffi';
+     * import { defineStruct } from 'neko:ffi';
      *
      * // struct point { int x; int y; };
      * const Point = defineStruct([
@@ -476,7 +476,7 @@ declare module 'tjs:ffi'{
      * well, but only if the mapping declares it.
      *
      * ```js
-     * import { defineEnum, defineStruct } from 'tjs:ffi';
+     * import { defineEnum, defineStruct } from 'neko:ffi';
      *
      * // enum log_level { LOG_DEBUG, LOG_INFO, LOG_ERROR };
      * const LogLevel = defineEnum({ DEBUG: 0, INFO: 1, ERROR: 2 });
@@ -527,7 +527,7 @@ declare module 'tjs:ffi'{
      * that many elements.
      *
      * ```js
-     * import { allocStruct, defineStruct } from 'tjs:ffi';
+     * import { allocStruct, defineStruct } from 'neko:ffi';
      *
      * // struct int_list { unsigned count; int *items; };
      * const IntList = defineStruct([
@@ -712,7 +712,7 @@ declare module 'tjs:ffi'{
      * (e.g. `'i32'`, `'string'`, `'ptr'`).
      *
      * ```js
-     * import { dlopen } from 'tjs:ffi';
+     * import { dlopen } from 'neko:ffi';
      *
      * const { symbols, close } = dlopen('./libfoo.dylib', {
      *     add: { args: ['i32', 'i32'], returns: 'i32' },
@@ -761,7 +761,7 @@ declare module 'tjs:ffi'{
      * snippet, which also defines the structs and typedefs those functions use.
      *
      * ```js
-     * import { dlopenCProto, Pointer } from 'tjs:ffi';
+     * import { dlopenCProto, Pointer } from 'neko:ffi';
      *
      * const { symbols, types, close } = dlopenCProto('./libfoo.dylib', `
      *     struct point { int x; int y; };
@@ -784,8 +784,8 @@ declare module 'tjs:ffi'{
 
     /**
      * Default export: the module namespace object, with every named export as a
-     * property. Both `import ffi from 'tjs:ffi'` (then `ffi.dlopen(...)`) and
-     * `import { dlopen } from 'tjs:ffi'` are supported.
+     * property. Both `import ffi from 'neko:ffi'` (then `ffi.dlopen(...)`) and
+     * `import { dlopen } from 'neko:ffi'` are supported.
      */
     const _default: {
         AdvancedType: typeof AdvancedType;

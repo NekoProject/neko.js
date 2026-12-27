@@ -5,12 +5,12 @@ title: Networking
 
 # Networking
 
-txiki.js provides low-level networking through the WHATWG [Direct Sockets](https://wicg.github.io/direct-sockets/) API, exposed as global socket constructors. Every socket is stream-based: connecting (or accepting) resolves to a `{ readable, writable, ... }` object you read from and write to with the standard Web Streams API.
+neko.js provides low-level networking through the WHATWG [Direct Sockets](https://wicg.github.io/direct-sockets/) API, exposed as global socket constructors. Every socket is stream-based: connecting (or accepting) resolves to a `{ readable, writable, ... }` object you read from and write to with the standard Web Streams API.
 
 There are two ways to create sockets:
 
 - The **global socket classes** (`TCPSocket`, `TLSSocket`, `UDPSocket`, `PipeSocket`, and their server variants). This is the primary, example-driven API.
-- A **Promise-based** `tjs.connect()` / `tjs.listen()` shorthand in the `tjs` namespace that returns the same socket objects.
+- A **Promise-based** `neko.connect()` / `neko.listen()` shorthand in the `neko` namespace that returns the same socket objects.
 
 ## The socket model
 
@@ -114,7 +114,7 @@ await client.closed;
 By default a client trusts the embedded Mozilla CA bundle. Pass a custom `ca` (and optionally disable verification) to talk to a server with a self-signed certificate, and `sni` / `alpn` to control the handshake:
 
 ```js
-const ca = new TextDecoder().decode(await tjs.readFile('ca.pem'));
+const ca = new TextDecoder().decode(await neko.readFile('ca.pem'));
 
 const client = new TLSSocket('localhost', 8443, {
     ca,                       // trust this CA instead of the default bundle
@@ -132,8 +132,8 @@ console.log(`Negotiated ALPN: ${alpn}`);
 A TLS server requires a PEM `cert` and `key`. Accepted clients are `TLSSocket` instances with the handshake already complete:
 
 ```js
-const cert = new TextDecoder().decode(await tjs.readFile('cert.pem'));
-const key = new TextDecoder().decode(await tjs.readFile('key.pem'));
+const cert = new TextDecoder().decode(await neko.readFile('cert.pem'));
+const key = new TextDecoder().decode(await neko.readFile('key.pem'));
 
 const server = new TLSServerSocket('127.0.0.1', {
     localPort: 8443,
@@ -199,7 +199,7 @@ const client = new TLSSocket('localhost', 8443, {
 
 `TLSServerSocket` requires `cert` and `key`, and additionally accepts `ca`, `verifyPeer`, `alpn`, `localPort`, `backlog`, and `ipv6Only`.
 
-> For HTTP/HTTPS servers you usually want the higher-level [`tjs.serve()`](/docs/api/global.tjs.Function.serve) API instead of raw TLS sockets.
+> For HTTP/HTTPS servers you usually want the higher-level [`neko.serve()`](/docs/api/global.neko.Function.serve) API instead of raw TLS sockets.
 
 ## UDP
 
@@ -341,39 +341,39 @@ async function fetchBanner(host, port) {
 
 ## Promise-based API
 
-`tjs.connect()` and `tjs.listen()` are thin wrappers that construct the matching socket class and resolve its `opened` Promise — handy when the transport is dynamic. They return the *same* socket objects documented above.
+`neko.connect()` and `neko.listen()` are thin wrappers that construct the matching socket class and resolve its `opened` Promise — handy when the transport is dynamic. They return the *same* socket objects documented above.
 
 ```js
 // Connect
-const tcp = await tjs.connect('tcp', 'example.com', 80);
-const tls = await tjs.connect('tls', 'example.com', 443, { alpn: ['h2'] });
-const pipe = await tjs.connect('pipe', '/tmp/fooPipe');
-const udp = await tjs.connect('udp', '127.0.0.1', 1234);
+const tcp = await neko.connect('tcp', 'example.com', 80);
+const tls = await neko.connect('tls', 'example.com', 443, { alpn: ['h2'] });
+const pipe = await neko.connect('pipe', '/tmp/fooPipe');
+const udp = await neko.connect('udp', '127.0.0.1', 1234);
 
 // Listen
-const tcpServer = await tjs.listen('tcp', '127.0.0.1', 1234);
-const tlsServer = await tjs.listen('tls', '127.0.0.1', 8443, { cert, key });
-const pipeServer = await tjs.listen('pipe', '/tmp/fooPipe');
+const tcpServer = await neko.listen('tcp', '127.0.0.1', 1234);
+const tlsServer = await neko.listen('tls', '127.0.0.1', 8443, { cert, key });
+const pipeServer = await neko.listen('pipe', '/tmp/fooPipe');
 ```
 
 | Function | Signature |
 |----------|-----------|
-| `tjs.connect` | `connect(transport, host, port?, options?)` → `Promise<Socket>` |
-| `tjs.listen` | `listen(transport, host, port?, options?)` → `Promise<ServerSocket>` |
+| `neko.connect` | `connect(transport, host, port?, options?)` → `Promise<Socket>` |
+| `neko.listen` | `listen(transport, host, port?, options?)` → `Promise<ServerSocket>` |
 
-`transport` is one of `'tcp'`, `'tls'`, `'pipe'`, or `'udp'`. The host is resolved with [`tjs.lookup`](#dns-resolution) before connecting. TLS connect accepts the same `sni` / `alpn` / `ca` / `cert` / `key` / `verifyPeer` fields as `TLSSocket`; TLS listen requires `cert` and `key`.
+`transport` is one of `'tcp'`, `'tls'`, `'pipe'`, or `'udp'`. The host is resolved with [`neko.lookup`](#dns-resolution) before connecting. TLS connect accepts the same `sni` / `alpn` / `ca` / `cert` / `key` / `verifyPeer` fields as `TLSSocket`; TLS listen requires `cert` and `key`.
 
-See the full reference at [`tjs.connect`](/docs/api/global.tjs.Function.connect) and [`tjs.listen`](/docs/api/global.tjs.Function.listen).
+See the full reference at [`neko.connect`](/docs/api/global.neko.Function.connect) and [`neko.listen`](/docs/api/global.neko.Function.listen).
 
 ## DNS resolution
 
-`tjs.lookup()` performs a `getaddrinfo(3)` lookup. By default it returns the first match as a single `Addr` (`{ family, ip }`); pass `{ all: true }` for every result:
+`neko.lookup()` performs a `getaddrinfo(3)` lookup. By default it returns the first match as a single `Addr` (`{ family, ip }`); pass `{ all: true }` for every result:
 
 ```js
-const addr = await tjs.lookup('example.com');
+const addr = await neko.lookup('example.com');
 console.log(addr.ip, addr.family);
 
-const all = await tjs.lookup('example.com', { all: true });
+const all = await neko.lookup('example.com', { all: true });
 for (const a of all) {
     console.log(a.ip);
 }
@@ -384,7 +384,7 @@ for (const a of all) {
 | `family` | `number` | Resolve only this address family, given as a numeric `AF_*` constant (the same value reported in `Addr.family`). To simply force IPv4 or IPv6 when connecting, prefer the socket-level `dnsQueryType: 'ipv4' \| 'ipv6'` option instead. |
 | `all` | `boolean` | Return all results as an array instead of the first match |
 
-See [`tjs.lookup`](/docs/api/global.tjs.Function.lookup) for details.
+See [`neko.lookup`](/docs/api/global.neko.Function.lookup) for details.
 
 ## See also
 

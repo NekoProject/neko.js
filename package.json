@@ -1,7 +1,7 @@
 {
-  "name": "txiki.js",
+  "name": "neko.js",
   "version": "0.0.0",
-  "description": "Utilities for txiki.js",
+  "description": "Utilities for neko.js",
   "private": true,
   "scripts": {
     "docs": "pnpm --dir website build",

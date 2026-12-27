@@ -28,9 +28,30 @@ async function testCliOption() {
 }
 
 
+// Test NEKO_CA_BUNDLE env var.
+async function testEnvNekoCaBundle() {
+    const env = { ...tjs.env, NEKO_CA_BUNDLE: caPath };
+    const { status, stderr } = await runHelper([ tjs.exePath, 'run', helperPath ], env);
+
+    assert.eq(status.exit_status, 0, `NEKO_CA_BUNDLE failed: ${stderr}`);
+}
+
+
+// Test that NEKO_CA_BUNDLE takes precedence over TJS_CA_BUNDLE.
+async function testEnvNekoPrecedence() {
+    const env = { ...tjs.env, NEKO_CA_BUNDLE: caPath, TJS_CA_BUNDLE: '/nonexistent/ca.pem' };
+    const { status, stderr } = await runHelper([ tjs.exePath, 'run', helperPath ], env);
+
+    assert.eq(status.exit_status, 0, `NEKO_CA_BUNDLE precedence failed: ${stderr}`);
+}
+
+
 // Test TJS_CA_BUNDLE env var.
 async function testEnvTjsCaBundle() {
     const env = { ...tjs.env, TJS_CA_BUNDLE: caPath };
+
+    delete env.NEKO_CA_BUNDLE;
+
     const { status, stderr } = await runHelper([ tjs.exePath, 'run', helperPath ], env);
 
     assert.eq(status.exit_status, 0, `TJS_CA_BUNDLE failed: ${stderr}`);
@@ -46,9 +67,9 @@ async function testEnvSslCertFile() {
 }
 
 
-// Test that --tls-ca takes precedence over TJS_CA_BUNDLE.
+// Test that --tls-ca takes precedence over NEKO_CA_BUNDLE.
 async function testCliPrecedence() {
-    const env = { ...tjs.env, TJS_CA_BUNDLE: '/nonexistent/ca.pem' };
+    const env = { ...tjs.env, NEKO_CA_BUNDLE: '/nonexistent/ca.pem' };
     const { status, stderr } = await runHelper([
         tjs.exePath, '--tls-ca', caPath, 'run', helperPath,
     ], env);
@@ -61,6 +82,7 @@ async function testCliPrecedence() {
 async function testFailsWithoutCa() {
     const env = { ...tjs.env };
 
+    delete env.NEKO_CA_BUNDLE;
     delete env.TJS_CA_BUNDLE;
     delete env.SSL_CERT_FILE;
 
@@ -84,6 +106,7 @@ async function testWorkerInheritsCa() {
 async function testWorkerFailsWithoutCa() {
     const env = { ...tjs.env };
 
+    delete env.NEKO_CA_BUNDLE;
     delete env.TJS_CA_BUNDLE;
     delete env.SSL_CERT_FILE;
 
@@ -96,6 +119,8 @@ async function testWorkerFailsWithoutCa() {
 
 
 await testCliOption();
+await testEnvNekoCaBundle();
+await testEnvNekoPrecedence();
 await testEnvTjsCaBundle();
 await testEnvSslCertFile();
 await testCliPrecedence();

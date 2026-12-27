@@ -3,8 +3,8 @@
 
 
 const server = new UDPSocket({
-    localAddress: tjs.args[2] || '127.0.0.1',
-    localPort: Number(tjs.args[3]) || 1234,
+    localAddress: neko.args[2] || '127.0.0.1',
+    localPort: Number(neko.args[3]) || 1234,
 });
 const { readable, writable, localAddress, localPort } = await server.opened;
 

@@ -62,7 +62,7 @@ xoption(BUILD_WITH_UBSAN "Build with UndefinedBehaviorSanitizer" OFF)
 xoption(BUILD_WITH_GC_STRESS "Force a full GC before every JS allocation (QuickJS FORCE_GC_AT_MALLOC)" OFF)
 xoption(BUILD_WITH_WASM "If ON (default), build with WASM/WAMR support" ON)
 xoption(BUILD_WITH_SQLITE "If ON (default), build with SQLite (the tjs:sqlite module)" ON)
-xoption(BUILD_WITH_STRIP "If ON, strip the tjs binary after linking" OFF)
+xoption(BUILD_WITH_STRIP "If ON, strip the neko binary after linking" OFF)
 xoption(BUILD_WITH_LTO "If ON, enable link-time optimization" OFF)
 xoption(BUILD_WITH_GC_SECTIONS "If ON, compile with per-function/data sections and link with dead-code stripping" OFF)
 
@@ -209,7 +209,7 @@ add_executable(tjs-cli
 )
 target_link_libraries(tjs-cli tjs)
 set_target_properties(tjs-cli
-    PROPERTIES OUTPUT_NAME tjs
+    PROPERTIES OUTPUT_NAME neko
 )
 # On Windows with MSVC the stack size if by default 1MB, same as our engine.
 # Bump it up to 8MB.
@@ -220,7 +220,7 @@ endif()
 if(BUILD_WITH_STRIP AND CMAKE_STRIP)
     add_custom_command(TARGET tjs-cli POST_BUILD
         COMMAND ${CMAKE_STRIP} $<TARGET_FILE:tjs-cli>
-        COMMENT "Stripping tjs"
+        COMMENT "Stripping neko"
     )
 endif()
 

@@ -5,14 +5,14 @@ title: Hashing
 
 # Hashing
 
-The `tjs:hashing` module computes cryptographic hashes synchronously, with support for incremental (streaming) input and a range of algorithms including MD5, SHA-1, SHA-2, and SHA-3.
+The `neko:hashing` module computes cryptographic hashes synchronously, with support for incremental (streaming) input and a range of algorithms including MD5, SHA-1, SHA-2, and SHA-3.
 
 ## Quick start
 
 Create a hash, feed it bytes, then read the digest:
 
 ```js
-import { createHash } from 'tjs:hashing';
+import { createHash } from 'neko:hashing';
 
 const bytes = new TextEncoder().encode('hello world');
 const digest = createHash('sha256').update(bytes).digest();
@@ -40,7 +40,7 @@ Creates a `Hash` for the given algorithm. `type` is case-insensitive (`'SHA256'`
 `update()` takes bytes. To hash a string, encode it first with `TextEncoder`:
 
 ```js
-import { createHash } from 'tjs:hashing';
+import { createHash } from 'neko:hashing';
 
 const data = new TextEncoder().encode('the quick brown fox');
 const hash = createHash('sha1').update(data);
@@ -53,9 +53,9 @@ console.log(hash.digest());
 `digest()` and `bytes()` produce the same hash in two representations. Use `digest()` when you want a printable/storable string, and `bytes()` when you need the raw value (for example, to compare against another buffer or to use as a key):
 
 ```js
-import { createHash } from 'tjs:hashing';
+import { createHash } from 'neko:hashing';
 
-const data = new TextEncoder().encode('txiki.js');
+const data = new TextEncoder().encode('neko.js');
 
 const hex = createHash('sha256').update(data).digest();
 const raw = createHash('sha256').update(data).bytes();
@@ -71,10 +71,10 @@ Both methods finalize the hash and cache the result, so you can call them more t
 Because `update()` accumulates state, you can hash data incrementally instead of buffering it all in memory. This is handy for large files or data arriving in chunks:
 
 ```js
-import { createHash } from 'tjs:hashing';
+import { createHash } from 'neko:hashing';
 
 const hash = createHash('sha256');
-const file = await tjs.open('big-file.bin', 'r');
+const file = await neko.open('big-file.bin', 'r');
 const buf = new Uint8Array(65536);
 
 while (true) {
@@ -94,7 +94,7 @@ console.log(hash.digest());
 Chained calls work the same way — each `update()` adds to the running hash:
 
 ```js
-import { createHash } from 'tjs:hashing';
+import { createHash } from 'neko:hashing';
 
 const enc = new TextEncoder();
 const digest = createHash('sha512')
@@ -110,7 +110,7 @@ console.log(digest);
 `SUPPORTED_TYPES` lists every accepted algorithm name:
 
 ```js
-import { SUPPORTED_TYPES } from 'tjs:hashing';
+import { SUPPORTED_TYPES } from 'neko:hashing';
 
 console.log(SUPPORTED_TYPES);
 // [
@@ -130,7 +130,7 @@ console.log(SUPPORTED_TYPES);
 Pass any of these names to `createHash()`. You can also validate input against the list before hashing:
 
 ```js
-import { createHash, SUPPORTED_TYPES } from 'tjs:hashing';
+import { createHash, SUPPORTED_TYPES } from 'neko:hashing';
 
 function hashWith(type, bytes) {
     if (!SUPPORTED_TYPES.includes(type.toLowerCase())) {
@@ -143,16 +143,16 @@ function hashWith(type, bytes) {
 
 ## vs Web Crypto
 
-txiki.js also ships the [Web Platform Web Crypto API](../features/web-platform-apis.md) via `crypto.subtle.digest()`. The two cover different needs:
+neko.js also ships the [Web Platform Web Crypto API](../features/web-platform-apis.md) via `crypto.subtle.digest()`. The two cover different needs:
 
-| | `tjs:hashing` | `crypto.subtle.digest()` |
+| | `neko:hashing` | `crypto.subtle.digest()` |
 | --- | --- | --- |
 | Style | Synchronous | Asynchronous (returns a `Promise`) |
 | Input | Streaming via repeated `update()` | One-shot — whole buffer at once |
 | Output | Hex string or `Uint8Array` | `ArrayBuffer` (raw bytes) |
 | Algorithms | Includes MD5 and SHA-3 | SHA-1, SHA-256, SHA-384, SHA-512 only |
 
-Reach for `tjs:hashing` when you want a synchronous call, need to stream data through `update()`, or need MD5 or SHA-3. Reach for Web Crypto when you want standards-compatible code that also runs in browsers:
+Reach for `neko:hashing` when you want a synchronous call, need to stream data through `update()`, or need MD5 or SHA-3. Reach for Web Crypto when you want standards-compatible code that also runs in browsers:
 
 ```js
 const data = new TextEncoder().encode('hello world');

@@ -28,7 +28,7 @@
 #include <string.h>
 
 #define TJS__UA_STRING                                                                                                 \
-    "txiki.js/" STRINGIFY(TJS_VERSION_MAJOR) "." STRINGIFY(TJS_VERSION_MINOR) "." STRINGIFY(TJS_VERSION_PATCH)         \
+    "neko.js/" STRINGIFY(TJS_VERSION_MAJOR) "." STRINGIFY(TJS_VERSION_MINOR) "." STRINGIFY(TJS_VERSION_PATCH)          \
         TJS_VERSION_SUFFIX
 
 #define TJS_LWS_HTTP_PROTOCOL_NAME "tjs-http"

@@ -1,6 +1,6 @@
 // Sample WebSocket echo server.
 //
-// Run with: tjs serve examples/ws-echo-server.js
+// Run with: neko serve examples/ws-echo-server.js
 //
 // Connect with: websocat ws://localhost:8000
 //

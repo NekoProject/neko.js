@@ -34,7 +34,7 @@
 #endif
 
 #define TJS__UA_STRING                                                                                                 \
-    "txiki.js/" STRINGIFY(TJS_VERSION_MAJOR) "." STRINGIFY(TJS_VERSION_MINOR) "." STRINGIFY(TJS_VERSION_PATCH)         \
+    "neko.js/" STRINGIFY(TJS_VERSION_MAJOR) "." STRINGIFY(TJS_VERSION_MINOR) "." STRINGIFY(TJS_VERSION_PATCH)          \
         TJS_VERSION_SUFFIX
 
 extern const struct lws_protocols tjs_ws_protocol;

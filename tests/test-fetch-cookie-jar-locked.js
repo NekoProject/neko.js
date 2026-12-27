@@ -7,7 +7,7 @@ import path from 'tjs:path';
 // (patches/lws-cache-l1-serves-when-jar-busy.patch).
 //
 // The cookie jar path is a process-level singleton fixed at startup from
-// TJS_HOME, so the requests run in a child process with an isolated TJS_HOME
+// NEKO_HOME, so the requests run in a child process with an isolated NEKO_HOME
 // whose jar we hold locked for the whole run.
 
 const tmpHome = await tjs.makeTempDir('tjs-cookie-jar-XXXXXX');
@@ -24,7 +24,7 @@ try {
     const proc = tjs.spawn(args, {
         stdout: 'pipe',
         stderr: 'pipe',
-        env: { ...tjs.env, TJS_HOME: tmpHome },
+        env: { ...tjs.env, NEKO_HOME: tmpHome },
     });
     const [ status, stdout, stderr ] = await Promise.all([ proc.wait(), proc.stdout.text(), proc.stderr.text() ]);
 

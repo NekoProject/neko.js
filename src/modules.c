@@ -137,6 +137,7 @@ JSModuleDef *tjs_module_loader(JSContext *ctx, const char *module_name, void *op
     static const char http[] = "http://";
     static const char https[] = "https://";
     static const char tjs_prefix[] = "tjs:";
+    static const char neko_prefix[] = "neko:";
     static const char tjs_internal_prefix[] = "tjs:internal/";
 
     JSModuleDef *m;
@@ -159,6 +160,12 @@ JSModuleDef *tjs_module_loader(JSContext *ctx, const char *module_name, void *op
     }
 
     if (strncmp(tjs_prefix, module_name, strlen(tjs_prefix)) == 0) {
+        return tjs__load_builtin(ctx, module_name);
+    }
+
+    /* The normalizer already renamed the neko: modules that exist, so this throws
+     * instead of treating the name as a file path. */
+    if (strncmp(neko_prefix, module_name, strlen(neko_prefix)) == 0) {
         return tjs__load_builtin(ctx, module_name);
     }
 
@@ -422,6 +429,21 @@ char *tjs__file_url_to_path(JSContext *ctx, const char *url) {
     return out;
 }
 
+/* QuickJS caches modules by their normalized name, so neko:x has to become tjs:x
+ * here for both specifiers to load a single instance. */
+static char *tjs__dup_module_name(JSContext *ctx, const char *name) {
+    static const char neko_prefix[] = "neko:";
+
+    if (strncmp(neko_prefix, name, strlen(neko_prefix)) == 0) {
+        const char *builtin = tjs__find_public_builtin(name + strlen(neko_prefix));
+        if (builtin) {
+            name = builtin;
+        }
+    }
+
+    return js_strdup(ctx, name);
+}
+
 char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *name, void *opaque) {
     char *filename, *p;
     const char *r;
@@ -454,8 +476,8 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
                 if (!resolved) {
                     return NULL;
                 }
-                char *ret =
-                    tjs__is_file_url(resolved) ? tjs__file_url_to_path(ctx, resolved) : js_strdup(ctx, resolved);
+                char *ret = tjs__is_file_url(resolved) ? tjs__file_url_to_path(ctx, resolved)
+                                                       : tjs__dup_module_name(ctx, resolved);
                 JS_FreeCString(ctx, resolved);
                 return ret;
             }
@@ -471,8 +493,8 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
         if (tjs__is_file_url(name)) {
             return tjs__file_url_to_path(ctx, name);
         }
-        /* if no initial dot and no import map match, the module name is not modified */
-        return js_strdup(ctx, name);
+        /* if no initial dot and no import map match, only neko: names are modified */
+        return tjs__dup_module_name(ctx, name);
     }
 
     r = strrchr(base_name, TJS__PATHSEP);

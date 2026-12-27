@@ -5,7 +5,7 @@ title: Modules
 
 # Modules
 
-txiki.js uses standard ES modules. Every `.js` file is treated as a module, and you can import from local files, HTTP URLs, the standard library, and more.
+neko.js uses standard ES modules. Every `.js` file is treated as a module, and you can import from local files, HTTP URLs, the standard library, and more.
 
 ## Local imports
 
@@ -18,14 +18,14 @@ import config from '../config.js';
 
 File extensions are always required — there is no automatic `.js` resolution or `index.js` lookup.
 
-## Standard library (`tjs:`)
+## Standard library (`neko:`)
 
-Built-in modules are imported with the `tjs:` prefix:
+Built-in modules are imported with the `neko:` prefix:
 
 ```javascript
-import assert from 'tjs:assert';
-import path from 'tjs:path';
-import { Database } from 'tjs:sqlite';
+import assert from 'neko:assert';
+import path from 'neko:path';
+import { Database } from 'neko:sqlite';
 ```
 
 See the [Standard Library](../features/standard-library.md) for the full list.
@@ -84,7 +84,7 @@ All three types expose their value as the `default` export.
 ### CLI flag
 
 ```bash
-tjs run --import-map import-map.json app.js
+neko run --import-map import-map.json app.js
 ```
 
 ### TPK app packages
@@ -104,10 +104,10 @@ For [TPK app packages](app-packages.md), add `imports` and `scopes` directly to 
 
 ### Programmatic
 
-Use `tjs.setImportMap(map, baseDir)` to install a map from JavaScript — handy when the map is computed at runtime or shipped in a non-JSON form. Relative targets in `map` are resolved against `baseDir`:
+Use `neko.setImportMap(map, baseDir)` to install a map from JavaScript — handy when the map is computed at runtime or shipped in a non-JSON form. Relative targets in `map` are resolved against `baseDir`:
 
 ```javascript
-tjs.setImportMap({
+neko.setImportMap({
     imports: {
         'lodash': './vendor/lodash/index.js',
         'lodash/': './vendor/lodash/',
@@ -122,7 +122,7 @@ tjs.setImportMap({
 const _ = await import('lodash');
 ```
 
-`tjs.setImportMap()` must be called *before* the affected `import` / `import()` runs — already-resolved modules are not retroactively remapped. Calling it again replaces the previous map.
+`neko.setImportMap()` must be called *before* the affected `import` / `import()` runs — already-resolved modules are not retroactively remapped. Calling it again replaces the previous map.
 
 ### Format
 
@@ -183,5 +183,5 @@ Files inside `./legacy/` resolve `pkg` to v1, while everything else gets v2. The
 
 - Only one import map can be active at a time.
 - The import map must be set before any modules are loaded.
-- `tjs:*` built-in modules are not affected by import maps unless explicitly mapped.
+- `neko:*` built-in modules are not affected by import maps unless explicitly mapped.
 - Unmatched specifiers fall through to default resolution.

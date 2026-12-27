@@ -5,7 +5,7 @@ title: FFI (Native Libraries)
 
 # FFI (Native Libraries)
 
-The `tjs:ffi` module lets you call functions in native shared libraries directly
+The `neko:ffi` module lets you call functions in native shared libraries directly
 from JavaScript — no C compiler, no build step, no bindings to maintain. It is
 built on [libffi](https://sourceware.org/libffi/) and supports scalar types,
 strings, buffers, pointers, structs, and callbacks.
@@ -16,12 +16,12 @@ strings, buffers, pointers, structs, and callbacks.
 
 ## Loading a library
 
-[`dlopen`](/docs/api/tjs-ffi.Function.dlopen) is the way in: give it a library
+[`dlopen`](/docs/api/neko-ffi.Function.dlopen) is the way in: give it a library
 path and a description of the symbols you want, and it returns ready-to-call
 functions.
 
 ```javascript
-import { dlopen } from 'tjs:ffi';
+import { dlopen } from 'neko:ffi';
 
 const { symbols, close } = dlopen('c', {
     getpid: { returns: 'i32' },
@@ -44,10 +44,10 @@ on Linux — and the alias saves you from writing that out.
 Anything else is passed to the platform's loader unchanged: a path opens that
 file, a bare name goes through the usual library search path. For your own
 libraries, build the path with the platform-specific
-[`suffix`](/docs/api/tjs-ffi.Variable.suffix):
+[`suffix`](/docs/api/neko-ffi.Variable.suffix):
 
 ```javascript
-import { suffix } from 'tjs:ffi';
+import { suffix } from 'neko:ffi';
 
 const path = `./libmystuff.${suffix}`; // dylib / so / dll
 ```
@@ -66,7 +66,7 @@ under whichever JS name you like via [`name`](#binding-a-symbol-more-than-once).
 ## Types
 
 Each argument and the return value need a type. Types can be given as string
-aliases or as objects from the [`types`](/docs/api/tjs-ffi.Variable.types) table.
+aliases or as objects from the [`types`](/docs/api/neko-ffi.Variable.types) table.
 
 | Alias | C type |
 |-------|--------|
@@ -79,7 +79,7 @@ aliases or as objects from the [`types`](/docs/api/tjs-ffi.Variable.types) table
 | `'bool_u8'`, `'bool_u32'` | a C flag as a JS boolean, one or four bytes wide |
 | `'void'` | `void` (return only) |
 
-See [`TypeAlias`](/docs/api/tjs-ffi.TypeAlias.TypeAlias) for the full list.
+See [`TypeAlias`](/docs/api/neko-ffi.TypeAlias.TypeAlias) for the full list.
 `returns` defaults to `'void'` and `args` to `[]`.
 
 `'buffer'` can only be used as an argument: a returned `void *` has no known
@@ -97,7 +97,7 @@ NUL-terminated `char *`, and `'string'` return values are read back into a JS
 string. For raw memory, pass a `Uint8Array` as a `'buffer'`:
 
 ```javascript
-import { dlopen, bufferToString } from 'tjs:ffi';
+import { dlopen, bufferToString } from 'neko:ffi';
 
 const { symbols } = dlopen('c', {
     // int snprintf(char *str, size_t size, const char *format, ...);
@@ -109,9 +109,9 @@ symbols.snprintf(out, out.length, 'hello');
 console.log(bufferToString(out)); // "hello"
 ```
 
-[`bufferToString`](/docs/api/tjs-ffi.Function.bufferToString) reads a
+[`bufferToString`](/docs/api/neko-ffi.Function.bufferToString) reads a
 NUL-terminated `char *` out of a buffer; its inverse,
-[`stringToBuffer`](/docs/api/tjs-ffi.Function.stringToBuffer), encodes a JS
+[`stringToBuffer`](/docs/api/neko-ffi.Function.stringToBuffer), encodes a JS
 string into a `Uint8Array` you can pass as a `'buffer'`.
 
 ### Variadic functions
@@ -130,7 +130,7 @@ C symbol to resolve. `name` separates the two, which is what lets the same C
 symbol be bound twice:
 
 ```javascript
-import { dlopen, bufferToString } from 'tjs:ffi';
+import { dlopen, bufferToString } from 'neko:ffi';
 
 const { symbols, close } = dlopen('c', {
     // int snprintf(char *str, size_t size, const char *format, ...);
@@ -161,7 +161,7 @@ missing, the property is left out of `symbols` altogether, so `in` tells you
 whether the library you got has it.
 
 ```javascript
-import { dlopen } from 'tjs:ffi';
+import { dlopen } from 'neko:ffi';
 
 const { symbols, close } = dlopen('c', {
     strlen: { args: ['string'], returns: 'size_t' },
@@ -185,11 +185,11 @@ declared wrong still throws.
 
 An entry with `type` — instead of `args` / `returns` — declares a *data* symbol,
 i.e. a global variable. It binds to a level-1
-[`Pointer`](/docs/api/tjs-ffi.Class.Pointer) at the variable's address rather
+[`Pointer`](/docs/api/neko-ffi.Class.Pointer) at the variable's address rather
 than to a callable, so `deref()` reads its current value:
 
 ```javascript
-import { dlopen, suffix } from 'tjs:ffi';
+import { dlopen, suffix } from 'neko:ffi';
 
 const { symbols, close } = dlopen(`./libmystuff.${suffix}`, {
     // int mystuff_version;
@@ -213,7 +213,7 @@ reached by rebuilding the pointer at the same address with the level it really
 has:
 
 ```javascript
-import { dlopen, Pointer, types, suffix } from 'tjs:ffi';
+import { dlopen, Pointer, types, suffix } from 'neko:ffi';
 
 const { symbols, close } = dlopen(`./libmystuff.${suffix}`, {
     // int *mystuff_count_ptr;
@@ -232,12 +232,12 @@ keeps the library loaded, and the rebuilt pointer carries no such tie.
 
 ## Structs
 
-[`defineStruct`](/docs/api/tjs-ffi.Function.defineStruct) describes a C struct as
+[`defineStruct`](/docs/api/neko-ffi.Function.defineStruct) describes a C struct as
 a list of `[ name, type ]` fields and hands back a type that packs a plain JS
 object into struct bytes and unpacks them back again:
 
 ```javascript
-import { defineStruct } from 'tjs:ffi';
+import { defineStruct } from 'neko:ffi';
 
 // struct point { int x; int y; };
 const Point = defineStruct([
@@ -253,7 +253,7 @@ console.log(Point.size, Point.align); // 8 4
 
 The layout is libffi's, so the offsets, the padding, the size and the alignment
 are the ones the platform's C compiler produced rather than a guess.
-[`describe()`](/docs/api/tjs-ffi.Interface.StructDef) reports it field by field,
+[`describe()`](/docs/api/neko-ffi.Interface.StructDef) reports it field by field,
 which is where to look first when a struct does not agree with C:
 
 ```javascript
@@ -281,7 +281,7 @@ argument or return type — the struct is then passed and returned by value, and
 `pack` / `unpack` happen for you:
 
 ```javascript
-import { dlopen, defineStruct, suffix } from 'tjs:ffi';
+import { dlopen, defineStruct, suffix } from 'neko:ffi';
 
 // struct point { int x; int y; };
 const Point = defineStruct([['x', 'i32'], ['y', 'i32']]);
@@ -319,11 +319,11 @@ console.log(Point.unpack(p)); // { x: 6, y: 8 }
 
 Holding the bytes is what lets you pass the same struct twice, or read it back
 after several calls. When you don't care about them, declare the parameter as a
-[`PointerType`](/docs/api/tjs-ffi.Class.PointerType) and let
-[`Pointer.createRef`](/docs/api/tjs-ffi.Class.Pointer) pack and `deref()` unpack:
+[`PointerType`](/docs/api/neko-ffi.Class.PointerType) and let
+[`Pointer.createRef`](/docs/api/neko-ffi.Class.Pointer) pack and `deref()` unpack:
 
 ```javascript
-import { Pointer, PointerType } from 'tjs:ffi';
+import { Pointer, PointerType } from 'neko:ffi';
 
 const lib = dlopen(`./libmystuff.${suffix}`, {
     scale_point: { args: [new PointerType(Point), 'f64'] },
@@ -470,12 +470,12 @@ expects a C string still finds its NUL.
 
 ### Enums
 
-[`defineEnum`](/docs/api/tjs-ffi.Function.defineEnum) maps member names to
+[`defineEnum`](/docs/api/neko-ffi.Function.defineEnum) maps member names to
 values, in both directions: a field of that type packs from a name and unpacks
 back to one.
 
 ```javascript
-import { dlopen, defineEnum, defineStruct, suffix } from 'tjs:ffi';
+import { dlopen, defineEnum, defineStruct, suffix } from 'neko:ffi';
 
 // enum log_level { LOG_DEBUG, LOG_INFO, LOG_ERROR };
 const LogLevel = defineEnum({ DEBUG: 0, INFO: 1, ERROR: 2 });
@@ -568,13 +568,13 @@ and [`asPointer`](#nested-structs) puts a nested struct behind a pointer.
 ### Letting C fill a struct in
 
 When the callee is the one filling the struct in,
-[`allocStruct`](/docs/api/tjs-ffi.Function.allocStruct) hands out zeroed struct
+[`allocStruct`](/docs/api/neko-ffi.Function.allocStruct) hands out zeroed struct
 bytes with a buffer allocated for each named array field and its address and
 count already written — the shape such a function expects to be handed. Reading
 the result back is a plain `unpack`:
 
 ```javascript
-import { dlopen, allocStruct, defineStruct, suffix } from 'tjs:ffi';
+import { dlopen, allocStruct, defineStruct, suffix } from 'neko:ffi';
 
 // struct int_list { unsigned count; int *items; };
 const IntList = defineStruct([
@@ -611,7 +611,7 @@ thousand. Three methods work in storage the caller owns instead:
 `packListInto(objects, buf, offset)` writes a run of structs into one buffer.
 
 ```javascript
-import { dlopen, defineStruct, Pointer, PointerType, types, suffix } from 'tjs:ffi';
+import { dlopen, defineStruct, Pointer, PointerType, types, suffix } from 'neko:ffi';
 
 // struct sample { uint32_t code; float value; };
 const Sample = defineStruct([['code', 'u32'], ['value', 'f32']]);
@@ -663,12 +663,12 @@ rather than being clamped.
 
 An array *member* — `int cells[4]`, `char name[8]` — is not the pointer above but
 storage inside the struct, and it is declared with the type that describes it:
-[`ArrayType`](/docs/api/tjs-ffi.Class.ArrayType) for the elements, and
-[`StaticStringType`](/docs/api/tjs-ffi.Class.StaticStringType) for a `char[N]`
+[`ArrayType`](/docs/api/neko-ffi.Class.ArrayType) for the elements, and
+[`StaticStringType`](/docs/api/neko-ffi.Class.StaticStringType) for a `char[N]`
 holding a string, which converts to and from a JS string.
 
 ```javascript
-import { dlopen, defineStruct, ArrayType, StaticStringType, types, suffix } from 'tjs:ffi';
+import { dlopen, defineStruct, ArrayType, StaticStringType, types, suffix } from 'neko:ffi';
 
 // struct grid { char name[8]; int cells[4]; };
 const Grid = defineStruct([
@@ -693,7 +693,7 @@ A string longer than the member is a `RangeError`, not a truncation.
 
 ### Where `StructType` still fits
 
-[`StructType`](/docs/api/tjs-ffi.Class.StructType) is the libffi-facing layer
+[`StructType`](/docs/api/neko-ffi.Class.StructType) is the libffi-facing layer
 `defineStruct` builds its layout on, and it is still exported. The one place you
 meet it is [`dlopenCProto`](#declaring-symbols-from-c-prototypes): it parses a
 header at runtime and hands its structs back as `StructType` instances, which
@@ -707,12 +707,12 @@ counted arrays, defaults, optional fields.
 
 ## Callbacks
 
-Wrap a JS function in a [`JSCallback`](/docs/api/tjs-ffi.Class.JSCallback) to
+Wrap a JS function in a [`JSCallback`](/docs/api/neko-ffi.Class.JSCallback) to
 pass it where C expects a function pointer. Declare the parameter as
 `types.jscallback()`:
 
 ```javascript
-import { dlopen, JSCallback, types, suffix } from 'tjs:ffi';
+import { dlopen, JSCallback, types, suffix } from 'neko:ffi';
 
 const { symbols, close } = dlopen(`./libmystuff.${suffix}`, {
     // int call_it(int (*fn)(int), int arg);
@@ -739,7 +739,7 @@ is the raw pointer to pass along. Declare the parameter as `'ptr'`, since
 `types.jscallback()` accepts nothing but a `JSCallback`:
 
 ```javascript
-import { dlopen, suffix } from 'tjs:ffi';
+import { dlopen, suffix } from 'neko:ffi';
 
 const { symbols, close } = dlopen(`./libmystuff.${suffix}`, {
     // int call_it(int (*fn)(int), int arg);
@@ -762,12 +762,12 @@ for it with `args` / `returns` — `name` lets both live in the same map.
 ## Pointers
 
 Functions that return or accept pointers work with
-[`NativePointer`](/docs/api/tjs-ffi.Interface.NativePointer), an opaque handle to
+[`NativePointer`](/docs/api/neko-ffi.Interface.NativePointer), an opaque handle to
 a native address. You can offset it, compare it, and read typed values out of it
-with the [`read`](/docs/api/tjs-ffi.Variable.read) helpers:
+with the [`read`](/docs/api/neko-ffi.Variable.read) helpers:
 
 ```javascript
-import { read } from 'tjs:ffi';
+import { read } from 'neko:ffi';
 
 const p = symbols.get_thing();   // returns a NativePointer
 const first = read.i32(p);       // read an int32 at p
@@ -784,20 +784,20 @@ value: results above `Number.MAX_SAFE_INTEGER` (2⁵³−1) lose precision, and 
 `u64` with its high bit set reads back negative. For exact 64-bit values, read
 the raw bytes with `toUint8Array` instead.
 
-To go the other way, [`bufferToPointer`](/docs/api/tjs-ffi.Function.bufferToPointer)
+To go the other way, [`bufferToPointer`](/docs/api/neko-ffi.Function.bufferToPointer)
 gives you a pointer to a `Uint8Array`'s memory.
 
 ### Passing pointers between threads
 
 A `NativePointer` is not [structured-cloneable](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Transferable_objects),
 so you cannot `postMessage` it to a `Worker` directly.
-Instead, send its address — [`pointer.value`](/docs/api/tjs-ffi.Interface.NativePointer),
+Instead, send its address — [`pointer.value`](/docs/api/neko-ffi.Interface.NativePointer),
 a `bigint` that clones by value — and rebuild the pointer on the other side with
-[`createPointer`](/docs/api/tjs-ffi.Function.createPointer):
+[`createPointer`](/docs/api/neko-ffi.Function.createPointer):
 
 ```javascript
 // main.js
-import { dlopen, suffix } from 'tjs:ffi';
+import { dlopen, suffix } from 'neko:ffi';
 
 const { symbols } = dlopen(`./libfoo.${suffix}`, {
     make_thing: { args: [], returns: 'ptr' },
@@ -810,7 +810,7 @@ worker.postMessage({ addr: thing.value });   // send the bigint, not the pointer
 
 ```javascript
 // worker.js
-import { createPointer } from 'tjs:ffi';
+import { createPointer } from 'neko:ffi';
 
 self.onmessage = e => {
     const thing = createPointer(e.data.addr); // same address, valid here
@@ -830,16 +830,16 @@ Two notable things the runtime does **not** do for you, both essential:
 
 ### Typed pointers
 
-[`Pointer`](/docs/api/tjs-ffi.Class.Pointer) pairs an address with the type it
+[`Pointer`](/docs/api/neko-ffi.Class.Pointer) pairs an address with the type it
 points at, so you can pass values by reference and read them back without
-juggling offsets. [`Pointer.createRef(type, value)`](/docs/api/tjs-ffi.Class.Pointer)
+juggling offsets. [`Pointer.createRef(type, value)`](/docs/api/neko-ffi.Class.Pointer)
 allocates a buffer holding `value` and returns a pointer to it (it keeps the
 buffer alive while the `Pointer` is reachable); `createRefFromBuf(type, buf)`
-wraps an existing buffer. Use a [`PointerType`](/docs/api/tjs-ffi.Class.PointerType)
+wraps an existing buffer. Use a [`PointerType`](/docs/api/neko-ffi.Class.PointerType)
 as the argument/return type to declare a `T *` parameter:
 
 ```javascript
-import { dlopen, PointerType, Pointer, defineStruct, types } from 'tjs:ffi';
+import { dlopen, PointerType, Pointer, defineStruct, types } from 'neko:ffi';
 
 const Tm = defineStruct([
     ['sec', 'int'], ['min', 'int'], ['hour', 'int'],
@@ -895,7 +895,7 @@ got a pointer into — keep a reference to that object alive for as long as any
 view over its memory is in use, so the garbage collector can't reclaim it:
 
 ```javascript
-import { bufferToPointer } from 'tjs:ffi';
+import { bufferToPointer } from 'neko:ffi';
 
 const src = new Uint8Array([1, 2, 3, 4]);
 const view = bufferToPointer(src).toUint8Array(src.length);
@@ -906,7 +906,7 @@ console.log(src[0]); // 42 — same memory; keep `src` reachable while `view` li
 
 ### Freeing native memory
 
-`tjs:ffi` never frees native memory for you. If a library hands you a buffer that
+`neko:ffi` never frees native memory for you. If a library hands you a buffer that
 *you* must free, you have two options.
 
 For deterministic cleanup, free it yourself when you're done:
@@ -935,7 +935,7 @@ registry.register(view, p); // free(p) runs after `view` is collected
 ### Invalidating a view
 
 The buffer returned by these methods (and the `.buffer` of a `Uint8Array` view)
-is an [`ExternalArrayBuffer`](/docs/api/tjs-ffi.Interface.ExternalArrayBuffer) — a
+is an [`ExternalArrayBuffer`](/docs/api/neko-ffi.Interface.ExternalArrayBuffer) — a
 real `ArrayBuffer` with one extra method, `detach()`. After you free the native
 memory, call it to neutralize the view so later access reads empty instead of
 touching freed memory:
@@ -954,13 +954,13 @@ bytes, so it is safe to call *after* the memory is gone. For a view returned as 
 ## Declaring symbols from C prototypes
 
 Instead of describing each symbol by hand, you can paste C declarations and let
-[`dlopenCProto`](/docs/api/tjs-ffi.Function.dlopenCProto) do it for you: it binds
+[`dlopenCProto`](/docs/api/neko-ffi.Function.dlopenCProto) do it for you: it binds
 every function the header declares and hands back the types it defines along the
 way. `symbols` is exactly what `dlopen` returns; `types` is a `Map` keyed by the
 name each type was declared under, e.g. `'struct point'`.
 
 ```javascript
-import { dlopenCProto, Pointer, suffix } from 'tjs:ffi';
+import { dlopenCProto, Pointer, suffix } from 'neko:ffi';
 
 const { symbols, types, close } = dlopenCProto(`./libmystuff.${suffix}`, `
     struct point { int x; int y; };
@@ -989,11 +989,11 @@ Describe the struct with `defineStruct` too when you want those.
 ## Error handling
 
 Many libc-style functions report failure by setting `errno`. Read it with
-[`errno()`](/docs/api/tjs-ffi.Function.errno) and turn a code into a message
-with [`strerror()`](/docs/api/tjs-ffi.Function.strerror):
+[`errno()`](/docs/api/neko-ffi.Function.errno) and turn a code into a message
+with [`strerror()`](/docs/api/neko-ffi.Function.strerror):
 
 ```javascript
-import { dlopen, errno, strerror } from 'tjs:ffi';
+import { dlopen, errno, strerror } from 'neko:ffi';
 
 const { symbols, close } = dlopen('c', {
     chdir: { args: ['string'], returns: 'int' },
@@ -1013,7 +1013,7 @@ handle, and both results implement `Symbol.dispose` as an alias for it, so
 `using` closes the library at scope exit:
 
 ```javascript
-import { dlopen } from 'tjs:ffi';
+import { dlopen } from 'neko:ffi';
 
 {
     using lib = dlopen('c', {

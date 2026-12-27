@@ -1,5 +1,5 @@
 {
-  description = "neko.js, a tiny JavaScript runtime";
+  description = "neko.js, a nimble JavaScript runtime";
 
   inputs = {
     # Deliberately not shared with .nix/, which has its own lock: the devshell
@@ -83,7 +83,7 @@
           # CMakeLists.txt has no install() rules.
           installPhase = ''
             runHook preInstall
-            install -Dm755 tjs -t $out/bin
+            install -Dm755 neko -t $out/bin
             runHook postInstall
           '';
 
@@ -91,9 +91,9 @@
           nativeInstallCheckInputs = [ versionCheckHook ];
 
           meta = {
-            description = "Tiny JavaScript runtime built on QuickJS-ng and libuv";
+            description = "Nimble JavaScript runtime built on QuickJS-ng and libuv";
             license = lib.licenses.mit;
-            mainProgram = "tjs";
+            mainProgram = "neko";
             platforms = systems;
           };
         };

@@ -3,23 +3,23 @@ function logStatus(s) {
     console.log(JSON.stringify(s));
 }
 
-const exe = tjs.exePath;
+const exe = neko.exePath;
 
 let args, status, proc, input, data, encoder = new TextEncoder(), decoder = new TextDecoder();
 
 args = [exe, '-e', 'console.log(1+1)'];
-proc = tjs.spawn(args);
+proc = neko.spawn(args);
 console.log(`proc PID: ${proc.pid}`);
 status = await proc.wait();
 logStatus(status);
 
 args = ['curl', '-s', '-i', 'https://bellard.org/quickjs/'];
-proc = tjs.spawn(args);
+proc = neko.spawn(args);
 console.log(`proc PID: ${proc.pid}`);
 status = await proc.wait();
 logStatus(status);
 
-proc = tjs.spawn('cat');
+proc = neko.spawn('cat');
 console.log(`proc PID: ${proc.pid}`);
 proc.kill('SIGTERM');
 status = await proc.wait();
@@ -27,13 +27,13 @@ logStatus(status);
 status = await proc.wait();
 logStatus(status);
 
-args = [exe, '-e', 'console.log(JSON.stringify(tjs.env))'];
-proc = tjs.spawn(args, { env: { FOO: 'BAR', SPAM: 'EGGS'} });
+args = [exe, '-e', 'console.log(JSON.stringify(neko.env))'];
+proc = neko.spawn(args, { env: { FOO: 'BAR', SPAM: 'EGGS'} });
 console.log(`proc PID: ${proc.pid}`);
 status = await proc.wait();
 logStatus(status);
 
-proc = tjs.spawn('cat', { stdin: 'pipe', stdout: 'pipe' });
+proc = neko.spawn('cat', { stdin: 'pipe', stdout: 'pipe' });
 console.log(`proc PID: ${proc.pid}`);
 const writer = proc.stdin.getWriter();
 const reader = proc.stdout.getReader();

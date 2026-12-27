@@ -6,7 +6,7 @@
  * Based on the [ipaddr.js](https://github.com/whitequark/ipaddr.js) library.
  *
  * ```js
- * import ipaddr from 'tjs:ipaddr';
+ * import ipaddr from 'neko:ipaddr';
  *
  * const addr = ipaddr.parse('192.168.1.1');
  * console.log(addr.kind());  // 'ipv4'
@@ -14,10 +14,10 @@
  * console.log(ipaddr.isValid('::1')); // true
  * ```
  *
- * @module tjs:ipaddr
+ * @module neko:ipaddr
  */
 
-declare module 'tjs:ipaddr'{
+declare module 'neko:ipaddr'{
     type IPvXRangeDefaults = 'unicast' | 'unspecified' | 'multicast' | 'linkLocal' | 'loopback' | 'reserved';
     type IPv4Range = IPvXRangeDefaults | 'broadcast' | 'carrierGradeNat' | 'private';
     type IPv6Range = IPvXRangeDefaults | 'uniqueLocal' | 'ipv4Mapped' | 'rfc6145' | 'rfc6052' | '6to4' | 'teredo';
@@ -34,7 +34,7 @@ declare module 'tjs:ipaddr'{
         toString(): string;
     }
 
-    // NOTE: `tjs:ipaddr` exposes a single default export (the ipaddr.js object).
+    // NOTE: `neko:ipaddr` exposes a single default export (the ipaddr.js object).
     // The functions and classes below are declared without `export` because they
     // are reachable as members of that default object, not as named module
     // exports (importing them by name throws at runtime).
@@ -102,7 +102,7 @@ declare module 'tjs:ipaddr'{
 
     // Type-only exports: these classes are reachable as members of the default
     // export at runtime, but exporting their *types* lets TypeScript consumers
-    // reference them (e.g. `import type { IPv4 } from 'tjs:ipaddr'`).
+    // reference them (e.g. `import type { IPv4 } from 'neko:ipaddr'`).
     export type { IP, IPv4, IPv6, RangeList, IPvXRangeDefaults, IPv4Range, IPv6Range };
 
     export default ipaddr;

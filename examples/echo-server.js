@@ -1,7 +1,7 @@
 // Sample TCP echo server.
 //
 
-import getopts from 'tjs:getopts';
+import getopts from 'neko:getopts';
 
 
 async function handleConnection(conn) {
@@ -13,7 +13,7 @@ async function handleConnection(conn) {
     console.log('connection closed!');
 }
 
-const options = getopts(tjs.args.slice(2), {
+const options = getopts(neko.args.slice(2), {
     alias: {
         listen: 'l',
         port: 'p'

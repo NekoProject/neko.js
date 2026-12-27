@@ -6,7 +6,7 @@
 //   npx esbuild benchmark/hashing.js --bundle --outfile=/tmp/bench-hashing.js \
 //     --external:'tjs:*' --external:buffer --external:crypto \
 //     --target=esnext --platform=neutral --format=esm --main-fields=main,module
-//   ./build/tjs run /tmp/bench-hashing.js
+//   ./build/neko run /tmp/bench-hashing.js
 //
 
 import md5 from 'js-md5';

@@ -7,20 +7,20 @@
  * such as filesystem operations, environment variables, and command-line arguments.
  *
  * ```js
- * import { WASI } from 'tjs:wasi';
+ * import { WASI } from 'neko:wasi';
  *
  * const wasi = new WASI({ version: 'wasi_snapshot_preview1' });
  * const { instance } = await WebAssembly.instantiate(
- *     await tjs.readFile('module.wasm'),
+ *     await neko.readFile('module.wasm'),
  *     wasi.getImportObject(),
  * );
  * wasi.start(instance);
  * ```
  *
- * @module tjs:wasi
+ * @module neko:wasi
  */
 
-declare module 'tjs:wasi' {
+declare module 'neko:wasi' {
     export type WASIVersion = 'wasi_unstable' | 'wasi_snapshot_preview1';
 
     export interface WASIOptions {

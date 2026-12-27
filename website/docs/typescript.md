@@ -5,18 +5,18 @@ title: TypeScript
 
 # TypeScript
 
-txiki.js provides TypeScript type definitions via the [@txikijs/types](https://www.npmjs.com/package/@txikijs/types) npm package.
+neko.js provides TypeScript type definitions via the [@neko.js/types](https://www.npmjs.com/package/@neko.js/types) npm package.
 
 ## Installation
 
 ```bash
-npm install @txikijs/types --save-dev
+npm install @neko.js/types --save-dev
 ```
 
-This package includes type definitions for all txiki.js APIs, enabling autocompletion and type checking in your editor.
+This package includes type definitions for all neko.js APIs, enabling autocompletion and type checking in your editor.
 
 ## Transpiling
 
-txiki.js doesn't run TypeScript directly, `.ts` files need to be transpiled to JavaScript first. The recommended approach is to use [esbuild](https://esbuild.github.io/), which handles both TypeScript type stripping and bundling in a single fast step.
+neko.js doesn't run TypeScript directly, `.ts` files need to be transpiled to JavaScript first. The recommended approach is to use [esbuild](https://esbuild.github.io/), which handles both TypeScript type stripping and bundling in a single fast step.
 
 See the [Code Bundling](guides/code-bundling.md) guide for the full setup.

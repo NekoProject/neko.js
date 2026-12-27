@@ -310,6 +310,9 @@ void tjs__worker_post_error(JSContext *ctx, JSValueConst error);
  * fires) and, unless the event was canceled, forward it to the parent. No-op on
  * the main runtime. */
 void tjs__worker_handle_uncaught(JSContext *ctx, JSValueConst exc);
+/* Maps the part after `neko:` to the registered `tjs:` module name. Returns NULL
+ * if there is no such module or it is internal. */
+const char *tjs__find_public_builtin(const char *name);
 JSModuleDef *tjs__load_builtin(JSContext *ctx, const char *name);
 int tjs__load_file(JSContext *ctx, TBuf *dbuf, const char *filename);
 int tjs_module_attr_checker(JSContext *ctx, void *opaque, JSValueConst attributes);

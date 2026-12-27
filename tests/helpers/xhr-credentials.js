@@ -1,6 +1,6 @@
 // Fixture for test-xhr-credentials.js.
 //
-// Runs in a child process with an isolated TJS_HOME, so no other tjs process
+// Runs in a child process with an isolated NEKO_HOME, so no other tjs process
 // holds the cookie jar's lock while the cookie is persisted.
 
 import assert from 'tjs:assert';
@@ -10,7 +10,7 @@ import { createEchoServer } from './echo-server.js';
 
 const { server, baseUrl } = createEchoServer();
 
-const cookieJarPath = path.join(tjs.env.TJS_HOME, 'cookies.txt');
+const cookieJarPath = path.join(tjs.env.NEKO_HOME, 'cookies.txt');
 
 const cookieValue = Math.random().toString();
 // Use an explicit Expires so the cookie jar stores it (session cookies are not persisted).

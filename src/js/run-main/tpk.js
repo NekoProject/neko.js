@@ -137,6 +137,9 @@ export async function runTpk(exef, exeSize) {
 
     await assertCachedFile(mainFile, cacheDir);
 
+    // NEKO_HOME takes precedence, so with TJS_HOME alone the app would use a
+    // NEKO_HOME inherited from the environment.
+    tjs.env.NEKO_HOME = cacheDir;
     tjs.env.TJS_HOME = cacheDir;
 
     if (manifest.imports || manifest.scopes) {
@@ -201,7 +204,7 @@ async function readAppDir() {
     try {
         manifestData = await tjs.readFile(manifestPath);
     } catch (e) {
-        throw new Error(`'${manifestPath}' not found. Run 'tjs app init' first.`, { cause: e });
+        throw new Error(`'${manifestPath}' not found. Run 'neko app init' first.`, { cause: e });
     }
 
     const manifest = JSON.parse(new TextDecoder().decode(manifestData));

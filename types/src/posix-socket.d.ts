@@ -7,7 +7,7 @@
  * NOTE: Not available on Windows.
  *
  * ```js
- * import { PosixSocket } from 'tjs:posix-socket';
+ * import { PosixSocket } from 'neko:posix-socket';
  *
  * const { AF_INET, SOCK_STREAM, IPPROTO_TCP } = PosixSocket.defines;
  * const sock = new PosixSocket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -16,9 +16,9 @@
  * sock.listen(128);
  * ```
  *
- * @module tjs:posix-socket
+ * @module neko:posix-socket
  */
-declare module 'tjs:posix-socket' {
+declare module 'neko:posix-socket' {
     export class PosixSocket {
         constructor(domain: number, type: number, protocol: number);
 

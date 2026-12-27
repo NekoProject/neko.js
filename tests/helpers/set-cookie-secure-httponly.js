@@ -1,7 +1,7 @@
 // Fixture for test-fetch-cookie-secure-httponly.js (issue #1064).
 //
-// Runs in a child process with an isolated TJS_HOME so the cookie jar it
-// writes can be inspected without touching the user's real ~/.tjs. Replays
+// Runs in a child process with an isolated NEKO_HOME so the cookie jar it
+// writes can be inspected without touching the user's real ~/.neko. Replays
 // the repro from the issue: a credentialed request against a server whose
 // Set-Cookie carries the Secure and HttpOnly flags. The server is https: a
 // Secure cookie is only stored when it was set over a secure connection

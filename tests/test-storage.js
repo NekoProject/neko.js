@@ -2,7 +2,7 @@ import assert from 'tjs:assert';
 import path from 'tjs:path';
 
 
-if (tjs.env.TJS_HOME) {
+if (tjs.env.NEKO_HOME) {
     // This is the second test.
     assert.eq(globalThis.localStorage.getItem('foo'), '123');
 
@@ -22,7 +22,7 @@ const args = [
     'run',
     import.meta.path
 ];
-const proc = tjs.spawn(args, { env: { TJS_HOME: path.join(import.meta.dirname, 'fixtures') } });
+const proc = tjs.spawn(args, { env: { NEKO_HOME: path.join(import.meta.dirname, 'fixtures') } });
 const status = await proc.wait();
 
 assert.ok(status.exit_status === 0 && status.term_signal === null, 'succeeded')

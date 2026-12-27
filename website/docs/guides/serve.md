@@ -5,12 +5,12 @@ title: Serving HTTP
 
 # Serving HTTP
 
-txiki.js includes a high-performance HTTP/HTTPS server with WebSocket support. The quickest way to stand one up is the `tjs serve` command, which runs a module that default-exports a `fetch` handler.
+neko.js includes a high-performance HTTP/HTTPS server with WebSocket support. The quickest way to stand one up is the `neko serve` command, which runs a module that default-exports a `fetch` handler.
 
-## `tjs serve`
+## `neko serve`
 
 ```bash
-tjs serve app.js
+neko serve app.js
 ```
 
 The module must `export default` an object with a `fetch` method (and, optionally, `websocket` handlers):
@@ -63,7 +63,7 @@ export default {
 To accept WebSocket connections, call `server.upgrade(request)` from the `fetch` handler when an upgrade is requested, and provide a `websocket` object with event handlers:
 
 ```js
-// ws-echo-server.js — run with: tjs serve ws-echo-server.js
+// ws-echo-server.js — run with: neko serve ws-echo-server.js
 export default {
     fetch(request, { server }) {
         if (request.headers.get('upgrade') === 'websocket') {
@@ -108,20 +108,20 @@ openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 365 -node
 Then serve over HTTPS:
 
 ```bash
-tjs serve --tls-cert cert.pem --tls-key key.pem app.js
+neko serve --tls-cert cert.pem --tls-key key.pem app.js
 ```
 
 The startup log reflects the `https://` scheme.
 
 ## Programmatic API
 
-`tjs serve` is a thin wrapper around [`tjs.serve()`](/docs/api/global.tjs.Function.serve), which you can call directly for full control — custom bind address, TLS configuration as in-memory PEM strings, graceful shutdown, and more:
+`neko serve` is a thin wrapper around [`neko.serve()`](/docs/api/global.neko.Function.serve), which you can call directly for full control — custom bind address, TLS configuration as in-memory PEM strings, graceful shutdown, and more:
 
 ```js
-const cert = new TextDecoder().decode(await tjs.readFile('cert.pem'));
-const key = new TextDecoder().decode(await tjs.readFile('key.pem'));
+const cert = new TextDecoder().decode(await neko.readFile('cert.pem'));
+const key = new TextDecoder().decode(await neko.readFile('key.pem'));
 
-const server = tjs.serve({
+const server = neko.serve({
     port: 8443,
     tls: { cert, key },
     fetch(request) {
@@ -135,10 +135,10 @@ console.log(`Listening on https://localhost:${server.port}/`);
 A shorthand form accepts just the `fetch` handler:
 
 ```js
-const server = tjs.serve((request) => new Response('Hello!'));
+const server = neko.serve((request) => new Response('Hello!'));
 ```
 
-The returned [`Server`](/docs/api/global.tjs.Interface.Server) exposes `server.port` and `await server.close()`. It is also async-disposable, so `await using server = tjs.serve(...)` closes it automatically at the end of the scope. See [`ServeOptions`](/docs/api/global.tjs.Interface.ServeOptions) for the full set of options, including the [`TlsOptions`](/docs/api/global.tjs.Interface.TlsOptions) `ca`, `passphrase`, and `requestCert` fields for mutual TLS.
+The returned [`Server`](/docs/api/global.neko.Interface.Server) exposes `server.port` and `await server.close()`. It is also async-disposable, so `await using server = neko.serve(...)` closes it automatically at the end of the scope. See [`ServeOptions`](/docs/api/global.neko.Interface.ServeOptions) for the full set of options, including the [`TlsOptions`](/docs/api/global.neko.Interface.TlsOptions) `ca`, `passphrase`, and `requestCert` fields for mutual TLS.
 
 ### HTTP/2
 
@@ -147,7 +147,7 @@ HTTPS connections negotiate HTTP/2 automatically via ALPN: a client that adverti
 To restrict which protocols the server offers, set `tls.alpn` to a list in preference order. For example, `alpn: ['h2']` requires HTTP/2 — a client that cannot speak it has no protocol in common and fails the TLS handshake instead of downgrading:
 
 ```js
-tjs.serve({
+neko.serve({
     tls: { cert, key, alpn: ['h2'] },
     fetch(request) {
         return new Response('HTTP/2 only\n');
@@ -165,7 +165,7 @@ three versions. HTTP/3 requires TLS (QUIC is always encrypted), so the `tls`
 option is mandatory.
 
 ```js
-tjs.serve({
+neko.serve({
     tls: { cert, key },
     http3: true,
     fetch(request) {

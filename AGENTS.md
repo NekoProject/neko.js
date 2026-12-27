@@ -4,9 +4,26 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-neko.js is a fork of [txiki.js](https://github.com/saghul/txiki.js), a small JavaScript runtime built on QuickJS-ng (JS engine), libuv (platform I/O), and libwebsockets (HTTP/WebSocket). It targets WinterTC compliance and provides Web Platform APIs, plus a `tjs:*` standard library and standalone executables (`tjs compile`). Supported platforms are Linux, macOS and Windows; CI also builds for Alpine (musl) and Android.
+neko.js is a fork of [txiki.js](https://github.com/saghul/txiki.js), a small JavaScript runtime built on QuickJS-ng (JS engine), libuv (platform I/O), and libwebsockets (HTTP/WebSocket). It targets WinterTC compliance and provides Web Platform APIs, plus a `neko:*` standard library and standalone executables (`neko compile`). Supported platforms are Linux, macOS and Windows; CI also builds for Alpine (musl) and Android.
 
-The code, binary and docs still use the upstream names (`tjs`, `TJS_*`, txiki.js); the rename is tracked in NJS-1. A `(#1234)` in a commit subject is an upstream pull request. This project's own issues are written `NJS-N`.
+A `(#1234)` in a commit subject is an upstream pull request. This project's own issues are written `NJS-N`.
+
+## Naming
+
+neko.js keeps the upstream names internally so that txiki.js changes still merge.
+
+| Where | Name |
+|---|---|
+| Anything a user sees: binary, `website/`, `types/`, `examples/`, `README.md`, CLI messages, User-Agent | `neko`, `neko.js`, `neko:*`, `NEKO_*` |
+| C symbols, CMake targets, file names, `src/js/`, code comments, license headers | `tjs`, `TJS_*`, txiki.js |
+| Existing tests | `tjs`: they are the compatibility suite for the alias. Tests for neko.js-only behavior use `neko` |
+
+`neko` and `tjs` are the same global object. The module normalizer (`modules.c`) maps `neko:x` to the
+builtin `tjs:x`, so both specifiers load one instance. Each `NEKO_*` variable falls back to its `TJS_*` name.
+
+After merging upstream, rename what it added to the user-facing files, run `make js`, and check:
+
+    git grep -nPi 'txiki|\btjs\b' -- website types examples README.md
 
 ## Issues and Delivery
 
@@ -17,9 +34,9 @@ Label an issue with each area it touches:
 | Label | Covers |
 |---|---|
 | `area:runtime` | C core in `src/`: runtime lifecycle, module loader, workers, WebAssembly, Web Crypto and the `mod_*.c` modules outside `area:net` |
-| `area:net` | HTTP, WebSocket, TLS, DNS and sockets: the C code and the JS built on it (`fetch`, `tjs.serve`, Direct Sockets) |
-| `area:js` | The rest of `src/js/`: polyfills, the `tjs` global and the `tjs:*` standard library |
-| `area:cli` | `tjs` options and subcommands, the test runner and the REPL (`src/cli.c`, `src/js/run-main/`, `src/js/run-repl/`) |
+| `area:net` | HTTP, WebSocket, TLS, DNS and sockets: the C code and the JS built on it (`fetch`, `neko.serve`, Direct Sockets) |
+| `area:js` | The rest of `src/js/`: polyfills, the `neko` global and the `neko:*` standard library |
+| `area:cli` | `neko` options and subcommands, the test runner and the REPL (`src/cli.c`, `src/js/run-main/`, `src/js/run-repl/`) |
 | `area:docs` | `website/`, `types/`, `README.md` and `AGENTS.md` |
 | `area:build` | CMake, Makefile, Nix, Docker, CI, `deps/` and `patches/` |
 
@@ -32,7 +49,7 @@ CI runs on pull requests only, so a branch merged directly into `master` is neve
 A new clone or worktree needs its submodules first: `git submodule update --init --recursive --depth 1`.
 
 ```bash
-make                # Build (Release). Output: build/tjs
+make                # Build (Release). Output: build/neko
 make debug          # Build (Debug)
 make js             # Rebuild JS bundles only (after editing src/js/)
 make test           # Run all tests
@@ -57,9 +74,9 @@ MIMALLOC=OFF make             # Disable mimalloc (required for ASAN)
 BUILD_WITH_ASAN=ON MIMALLOC=OFF make  # Enable AddressSanitizer (must disable mimalloc)
 BUILD_WITH_UBSAN=ON make      # Enable UndefinedBehaviorSanitizer (Linux/macOS only)
 BUILD_WITH_GC_STRESS=ON make  # Force a full GC before every JS allocation (GC stress)
-BUILD_WITH_WASM=OFF make      # Disable WebAssembly / WAMR (drops the WebAssembly global and tjs:wasi)
-BUILD_WITH_FFI=OFF make       # Disable libffi (drops the tjs:ffi module)
-BUILD_WITH_SQLITE=OFF make    # Disable SQLite (drops the tjs:sqlite module; localStorage falls back to in-memory)
+BUILD_WITH_WASM=OFF make      # Disable WebAssembly / WAMR (drops the WebAssembly global and neko:wasi)
+BUILD_WITH_FFI=OFF make       # Disable libffi (drops the neko:ffi module)
+BUILD_WITH_SQLITE=OFF make    # Disable SQLite (drops the neko:sqlite module; localStorage falls back to in-memory)
 ```
 
 #### Size-optimized builds
@@ -86,14 +103,14 @@ ASAN and mimalloc are mutually exclusive. UBSAN is not supported on MSVC.
 ```bash
 cmake -B build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_WITH_ASAN=ON -DBUILD_WITH_MIMALLOC=OFF
 cmake --build build-asan
-./build-asan/tjs test tests/
+./build-asan/neko test tests/
 ```
 
 **UBSAN** (UndefinedBehaviorSanitizer): Detects undefined behavior (misaligned access, integer overflow, etc.).
 ```bash
 cmake -B build-ubsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_WITH_UBSAN=ON
 cmake --build build-ubsan
-UBSAN_OPTIONS="halt_on_error=1:suppressions=$(pwd)/ubsan.supp" ./build-ubsan/tjs test tests/
+UBSAN_OPTIONS="halt_on_error=1:suppressions=$(pwd)/ubsan.supp" ./build-ubsan/neko test tests/
 ```
 
 UBSAN requires a suppressions file (`ubsan.supp`) for known issues in vendored dependencies (WAMR alignment). Fix UBSan issues in our own code (`src/`) rather than adding suppression rules.
@@ -104,10 +121,10 @@ UBSAN requires a suppressions file (`ubsan.supp`) for known issues in vendored d
 ```bash
 cmake -B build-gcstress -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_WITH_GC_STRESS=ON -DBUILD_WITH_ASAN=ON -DBUILD_WITH_MIMALLOC=OFF
 cmake --build build-gcstress
-TJS_GC_STRESS=1 ./build-gcstress/tjs test tests/
+TJS_GC_STRESS=1 ./build-gcstress/neko test tests/
 ```
 
-Set `TJS_GC_STRESS=1` when running the test suite against a GC-stress build: a full GC before every allocation starves the event loop, so a handful of timing-sensitive tests (e.g. `test-performance`) skip themselves when that variable is set rather than failing on wall-clock assertions. The first `tjs bundle` call (esbuild download) is implemented in JS and is pathologically slow under GC stress, so the CI job warms the shared `~/.tjs` esbuild cache with a normal build first.
+Set `TJS_GC_STRESS=1` when running the test suite against a GC-stress build: a full GC before every allocation starves the event loop, so a handful of timing-sensitive tests (e.g. `test-performance`) skip themselves when that variable is set rather than failing on wall-clock assertions. The first `neko bundle` call (esbuild download) is implemented in JS and is pathologically slow under GC stress, so the CI job warms the shared `~/.neko` esbuild cache with a normal build first.
 
 GC stress is orthogonal to the allocator and the sanitizers; it just changes the GC trigger threshold. It makes execution drastically slower (a full GC per allocation), so the CI job runs it on Linux only.
 
@@ -115,7 +132,7 @@ GC stress is orthogonal to the allocator and the sanitizers; it just changes the
 
 ```bash
 nix develop ./.nix            # Devshell with everything the commands above need (direnv loads it too)
-nix build                     # Package from the root flake. Output: result/bin/tjs
+nix build                     # Package from the root flake. Output: result/bin/neko
 scripts/sync-nix-deps.sh      # Run after bumping a deps/ submodule, then commit flake.nix and flake.lock
 ```
 
@@ -128,17 +145,17 @@ editing `src/js/`. Flakes only see files git tracks; `git add` new ones first.
 ## Running Tests
 
 ```bash
-./build/tjs test tests/                    # All tests
-./build/tjs run tests/test-something.js    # Single test file (use "run", not "test")
-VERBOSE_TESTS=1 ./build/tjs test tests/    # Verbose output
+./build/neko test tests/                    # All tests
+./build/neko run tests/test-something.js    # Single test file (use "run", not "test")
+VERBOSE_TESTS=1 ./build/neko test tests/    # Verbose output
 ```
 
-Test files must be named `test-*.js` and live in `tests/`. They use `tjs:assert` for assertions.
+Test files must be named `test-*.js` and live in `tests/`. They use `tjs:assert` or `neko:assert` for assertions (see [Naming](#naming)).
 
 **One test, one file.** Each test file should cover a single feature or behavior. Prefer
 splitting distinct behaviors into separate `test-*.js` files (e.g. `test-fetch-h2-post-body.js`,
 `test-fetch-h2-empty-body.js`) over accumulating many unrelated cases in one file — a focused
-file is easier to run in isolation (`tjs run tests/test-foo.js`) and makes a failure point
+file is easier to run in isolation (`neko run tests/test-foo.js`) and makes a failure point
 directly at the behavior that broke.
 
 ### Feature-gated tests
@@ -146,7 +163,7 @@ directly at the behavior that broke.
 When a test file requires a feature that can be compiled out (e.g. `BUILD_WITH_WASM=OFF`),
 add its filename or glob to the matching feature key in `tests/feature-skip.json`. The test
 runner reads this file and skips matched tests on builds where the feature is absent
-(detected via `tjs.engine.features`). Only `*` wildcards at a single position are supported
+(detected via `neko.engine.features`). Only `*` wildcards at a single position are supported
 (no `**`, no `?`).
 
 ## Architecture
@@ -155,7 +172,7 @@ runner reads this file and skips matched tests on builds where the feature is ab
 
 **C layer** (`src/`): Native modules (`mod_*.c`) expose low-level APIs to JS via QuickJS bindings. Key files:
 - `vm.c` / `private.h` — TJSRuntime lifecycle (QuickJS runtime + libuv loop); `tjs__bootstrap_core` registers all native modules
-- `modules.c` — ES module resolution and loading (`tjs:*`, files, HTTP imports, import attributes)
+- `modules.c` — ES module resolution and loading (`neko:*` and `tjs:*`, files, HTTP imports, import attributes)
 - `builtins.c` — Table of the `tjs:*` standard library modules, embedded as bytecode
 - `cli.c` — Entry point; arguments are parsed in `src/js/run-main/index.js`
 - `mod_*.c` — Native module implementations (fs, os, process, dns, udp, tls, sqlite3, ffi, etc.)
@@ -166,8 +183,8 @@ runner reads this file and skips matched tests on builds where the feature is ab
 
 **JS layer** (`src/js/`): Builds on C APIs to implement Web Platform interfaces.
 - `polyfills/` — Browser API polyfills (EventTarget, fetch, WebSocket, console, crypto, etc.). **Import order in `index.js` matters** — dependencies before dependents.
-- `core/` — Initializes the `tjs` global object
-- `stdlib/` — Standard library modules importable as `tjs:modulename` (path, sqlite, ffi, hashing, etc.)
+- `core/` — Initializes the global object, `neko` and its alias `tjs`
+- `stdlib/` — Standard library modules importable as `neko:modulename` (path, sqlite, ffi, hashing, etc.)
 - `internal/` — Modules shared between the bundles
 - `run-main/` — CLI argument parsing and subcommands (test runner, bundler, compiler)
 - `run-repl/` — REPL implementation
@@ -175,7 +192,7 @@ runner reads this file and skips matched tests on builds where the feature is ab
 
 ### Runtime Startup and Workers
 
-`TJS_NewRuntimeInternal` (`vm.c`) collects every native module's functions into one object, `tjs:internal/core`, then evaluates the `polyfills` bundle and the `core` bundle, which creates the frozen `tjs` global. The main runtime continues with `run-main`; a Worker continues with `worker-bootstrap` and then its script. Only `tjs:` modules can import `tjs:internal/*`, so tests cannot reach it.
+`TJS_NewRuntimeInternal` (`vm.c`) collects every native module's functions into one object, `tjs:internal/core`, then evaluates the `polyfills` bundle and the `core` bundle, which creates the frozen `neko` global and its `tjs` alias. The main runtime continues with `run-main`; a Worker continues with `worker-bootstrap` and then its script. Only `tjs:` modules can import `tjs:internal/*`, so tests cannot reach it.
 
 Each Worker is a full `TJSRuntime` on its own thread, with its own JS heap, libuv loop and lws context. Keep mutable state in `TJSRuntime`. Process-wide library setup goes in `tjs__global_init`, which runs once. A CLI setting that Workers should inherit has to be copied in `worker_entry` (`worker.c`).
 
@@ -185,7 +202,7 @@ In libuv and lws callbacks, call JS event handlers through `tjs_call_handler`, w
 
 - **Native module:** add the source to `CMakeLists.txt`, declare its init function in `private.h` and call it from `tjs__bootstrap_core`.
 - **Standard library module:** `make js` picks up `src/js/stdlib/<name>.js` by itself, but `builtins.c` must include the generated C file and list the module.
-- **Types:** the website's API reference is generated from `types/src/`, so a public API change needs its `.d.ts` updated. New files are referenced from `types/src/index.d.ts`. The guides are in `website/docs/`.
+- **Types:** the website's API reference is generated from `types/src/`, so a public API change needs its `.d.ts` updated. New files are referenced from `types/src/index.d.ts`, and a new standard library module also needs its `tjs:*` declaration in `types/src/tjs-modules.d.ts`. The guides are in `website/docs/`.
 
 ### JS Bundle Pipeline
 
@@ -207,7 +224,7 @@ CMake applies `patches/*.patch` to mbedtls and libwebsockets when it configures,
 - C code follows `.clang-format` style; run `make format` before committing
 - Prefer `Promise.withResolvers()` for deferred promises
 - Platform-specific C code uses `#ifdef _WIN32` / `#ifndef _WIN32` guards
-- Stdlib modules are imported as `tjs:modulename` (e.g., `import assert from 'tjs:assert'`)
+- `src/js/` imports stdlib modules as `tjs:modulename` (e.g., `import assert from 'tjs:assert'`)
 - Comment only what the code can't say itself. Add a comment when the *why* is
   non-obvious — an unusual approach, a subtle invariant, a workaround, a non-local
   consequence. Do **not** add comments that restate what the code plainly does; if

@@ -5,16 +5,16 @@
  * Assertions throw on failure, making them suitable for use in test suites.
  *
  * ```js
- * import assert from 'tjs:assert';
+ * import assert from 'neko:assert';
  *
  * assert.eq(1 + 1, 2, 'math works');
  * assert.ok(true, 'is truthy');
  * assert.throws(() => { throw new Error('boom'); }, /boom/);
  * ```
  *
- * @module tjs:assert
+ * @module neko:assert
  */
-declare module 'tjs:assert'{
+declare module 'neko:assert'{
     export interface IAssertionResult<T> {
         pass: boolean;
         actual: unknown;
