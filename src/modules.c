@@ -547,6 +547,10 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
             }
             JS_FreeValue(ctx, result);
         }
+        /* In a module that came over HTTP, /x.js is on its server, and //host/x.js on another. */
+        if (name[0] == '/' && tjs__is_http_url(base_name)) {
+            return tjs__http_module_name(ctx, name, base_name);
+        }
         return tjs__module_name(ctx, name);
     }
 

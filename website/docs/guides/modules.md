@@ -41,6 +41,8 @@ import data from 'https://example.com/api/config.js';
 
 The module is fetched synchronously during module resolution. The URL is used as the module identifier for caching — the same URL won't be fetched twice.
 
+In a module that was imported this way, relative specifiers and those that start with `/` or `//` are resolved against its URL, as in a browser.
+
 ## Import attributes
 
 Import attributes let you import non-JavaScript files as modules. The `type` attribute controls how the file is interpreted.
