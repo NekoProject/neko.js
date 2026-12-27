@@ -139,6 +139,24 @@ class Blob {
      * @return {Promise<ArrayBuffer>}
      */
     async arrayBuffer () {
+        const { buffer } = await this.#read();
+
+        return buffer;
+    }
+
+    /**
+     * The bytes() method in the Blob interface returns a Promise
+     * that resolves with the contents of the blob in a Uint8Array.
+     *
+     * @return {Promise<Uint8Array>}
+     */
+    async bytes () {
+        return this.#read();
+    }
+
+    // Not bytes() itself, which a caller may have replaced with a polyfill
+    // built on arrayBuffer().
+    async #read () {
         const data = new Uint8Array(this.size);
         let offset = 0;
 
@@ -147,7 +165,7 @@ class Blob {
             offset += chunk.length;
         }
 
-        return data.buffer;
+        return data;
     }
 
     stream () {

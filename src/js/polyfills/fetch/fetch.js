@@ -408,7 +408,7 @@ export function fetch(input, init) {
         const streaming = request.bodySize === -1;
 
         const bodyReady = request.bodySize > 0
-            ? request.arrayBuffer().then(buf => new Uint8Array(buf))
+            ? request.bytes()
             : Promise.resolve(null);
 
         bodyReady.then(function(bodyBytes) {

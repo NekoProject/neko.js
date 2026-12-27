@@ -53,7 +53,7 @@ async function readAllChunks(stream) {
         offset += chunk.byteLength;
     }
 
-    return result.buffer;
+    return result;
 }
 
 function consumeBody(state) {
@@ -66,6 +66,23 @@ function consumeBody(state) {
     }
 
     state.used = true;
+}
+
+// arrayBuffer() and bytes() share this instead of calling each other: a caller
+// may have replaced bytes() with a polyfill built on arrayBuffer().
+function readBytes(target) {
+    const state = target[kBodyState];
+    const rejected = consumeBody(state);
+
+    if (rejected) {
+        return rejected;
+    }
+
+    if (state.stream === null) {
+        return Promise.resolve(new Uint8Array(0));
+    }
+
+    return readAllChunks(state.stream);
 }
 
 // Build the body state for a Request/Response and apply default content-type
@@ -223,24 +240,17 @@ const bodyMixin = {
             return Promise.resolve(new Blob([], { type: contentType }));
         }
 
-        return readAllChunks(state.stream).then(buffer =>
-            new Blob([ buffer ], { type: contentType })
+        return readAllChunks(state.stream).then(bytes =>
+            new Blob([ bytes ], { type: contentType })
         );
     },
 
     arrayBuffer() {
-        const state = this[kBodyState];
-        const rejected = consumeBody(state);
+        return readBytes(this).then(bytes => bytes.buffer);
+    },
 
-        if (rejected) {
-            return rejected;
-        }
-
-        if (state.stream === null) {
-            return Promise.resolve(new ArrayBuffer(0));
-        }
-
-        return readAllChunks(state.stream);
+    bytes() {
+        return readBytes(this);
     },
 
     text() {
@@ -255,8 +265,8 @@ const bodyMixin = {
             return Promise.resolve('');
         }
 
-        return readAllChunks(state.stream).then(buffer =>
-            new TextDecoder().decode(buffer)
+        return readAllChunks(state.stream).then(bytes =>
+            new TextDecoder().decode(bytes)
         );
     },
 
@@ -270,9 +280,7 @@ const bodyMixin = {
                 return Promise.reject(new TypeError('Failed to parse body as FormData: missing multipart boundary'));
             }
 
-            return this.arrayBuffer().then(buffer =>
-                parseMultipart(new Uint8Array(buffer), boundary)
-            );
+            return readBytes(this).then(bytes => parseMultipart(bytes, boundary));
         }
 
         return this.text().then(decode);
