@@ -4,7 +4,9 @@ import core from 'tjs:internal/core';
 
 import { HttpClient } from '../http-client.js';
 
+import { initBody } from './body.js';
 import { Headers, entriesToSend } from './headers.js';
+import { checkIntegrity } from './integrity.js';
 import { Request } from './request.js';
 import { Response, createResponse, nullBodyStatuses } from './response.js';
 
@@ -388,6 +390,26 @@ function sendRequest(request, opts) {
     });
 }
 
+// With an integrity option, nobody may see a part of the body before all of it was checked.
+// https://fetch.spec.whatwg.org/#concept-main-fetch
+async function checkResponse(response, { integrity, signal }) {
+    if (integrity === '') {
+        return response;
+    }
+
+    if (response.body === null) {
+        throw new TypeError('Network request failed: the response has no body to check with the integrity option');
+    }
+
+    const bytes = await response.bytes();
+
+    await checkIntegrity(bytes, integrity);
+    signal?.throwIfAborted();
+    initBody(response, bytes);
+
+    return response;
+}
+
 export function fetch(input, init) {
     return new Promise(function(resolve, reject) {
         // The caller may change init once we return, so whatever is needed later is read here.
@@ -429,9 +451,12 @@ export function fetch(input, init) {
         signal?.addEventListener('abort', onEarlyAbort);
 
         if (fetchLocal) {
-            fetchLocal(request).then(resolve, reject).finally(function() {
-                signal?.removeEventListener('abort', onEarlyAbort);
-            });
+            fetchLocal(request)
+                .then(response => checkResponse(response, request))
+                .then(resolve, reject)
+                .finally(function() {
+                    signal?.removeEventListener('abort', onEarlyAbort);
+                });
 
             return;
         }
@@ -449,7 +474,9 @@ export function fetch(input, init) {
                 return;
             }
 
-            sendRequest(request, { allowInsecure, bodyBytes, streaming, contentLength }).then(resolve, reject);
+            sendRequest(request, { allowInsecure, bodyBytes, streaming, contentLength })
+                .then(response => checkResponse(response, request))
+                .then(resolve, reject);
         }).catch(function(e) {
             signal?.removeEventListener('abort', onEarlyAbort);
             reject(e);

@@ -24,7 +24,7 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 | [Encoding API](https://developer.mozilla.org/en-US/docs/Web/API/Encoding_API) | `TextEncoder` / `TextDecoder`, plus the streaming [`TextEncoderStream`](https://developer.mozilla.org/en-US/docs/Web/API/TextEncoderStream) / [`TextDecoderStream`](https://developer.mozilla.org/en-US/docs/Web/API/TextDecoderStream) |
 | [EventSource](https://developer.mozilla.org/en-US/docs/Web/API/EventSource) | Server-Sent Events over `fetch`; no CORS (`withCredentials` is a no-op) |
 | [EventTarget](https://developer.mozilla.org/en-US/docs/Web/API/EventTarget) | |
-| [fetch](https://fetch.spec.whatwg.org/) | See [HTTP connections](#http-connections) and [Request headers](#request-headers) |
+| [fetch](https://fetch.spec.whatwg.org/) | See [HTTP connections](#http-connections), [Request headers](#request-headers) and [Integrity](#integrity) |
 | [File](https://developer.mozilla.org/en-US/docs/Web/API/File) | |
 | [FileReader](https://developer.mozilla.org/en-US/docs/Web/API/FileReader) | |
 | [FormData](https://developer.mozilla.org/en-US/docs/Web/API/FormData) | |
@@ -66,6 +66,24 @@ Each [Worker](https://developer.mozilla.org/en-US/docs/Web/API/Worker) has its o
 - A `ReadableStream` body has no known length, so over HTTP/1.1 it is sent chunked. If you know the length, set `Content-Length`, and the body is sent with that instead.
 
 neko.js has no HTTP cache. The `cache` option of `fetch` only adds the headers that ask caches on the way for a fresh response: `Cache-Control: max-age=0` for `no-cache`, and `Cache-Control: no-cache` with `Pragma: no-cache` for `no-store` and `reload`. A header of that name you set yourself is kept.
+
+## Integrity
+
+With the [`integrity`](https://developer.mozilla.org/en-US/docs/Web/API/RequestInit#integrity) option, `fetch` checks that the content is the one you expect. If the server returns anything else, `fetch` rejects with a `TypeError` that contains the actual hash.
+
+```js
+const response = await fetch('https://cdn.example.com/plugin.wasm', {
+    integrity: 'sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC',
+});
+```
+
+The value has the same format as the `integrity` attribute in HTML, and is checked as in Node.js:
+
+- The algorithms are `sha256`, `sha384` and `sha512`. The hash is that of the decompressed content, in Base64.
+- You can give several values, separated by spaces. Only those with the strongest algorithm count, and one of them has to match.
+- Values with another algorithm are ignored. If there is no other value, for example because of a typo, the content is not checked.
+- `fetch` only resolves once all of the content has arrived and has been checked, so all of it is kept in memory.
+- A response without a body, such as the answer to a `HEAD` request, makes `fetch` reject.
 
 ## URLs with a user name and password
 

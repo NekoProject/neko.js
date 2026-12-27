@@ -12,6 +12,7 @@ export class Request {
             this.credentials = input.credentials;
             this.redirect = input.redirect;
             this.cache = input.cache;
+            this.integrity = input.integrity;
 
             if (!options.headers) {
                 this.headers = copyHeaders(input.headers);
@@ -26,6 +27,7 @@ export class Request {
         this.credentials = options.credentials || this.credentials || 'same-origin';
         this.redirect = options.redirect || this.redirect || 'follow';
         this.cache = options.cache || this.cache || 'default';
+        this.integrity = `${options.integrity !== undefined ? options.integrity : this.integrity ?? ''}`;
 
         if (options.headers || !this.headers) {
             this.headers = new Headers(options.headers);
