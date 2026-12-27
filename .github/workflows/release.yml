@@ -99,8 +99,9 @@ jobs:
         with:
           name: neko-${{ matrix.target }}.zip
           skip-decompress: true
+      # The Windows runners have no unzip.
       - name: Unpack
-        run: unzip "neko-$TARGET.zip"
+        run: if [ "$RUNNER_OS" = Windows ]; then 7z x "neko-$TARGET.zip"; else unzip "neko-$TARGET.zip"; fi
       - name: Smoke test
         run: scripts/smoke-test.sh ${{ matrix.smoke-test-args }} "neko-$TARGET/neko"
 
