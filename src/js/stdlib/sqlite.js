@@ -15,20 +15,20 @@ class Database {
     #handle;
     #readBigInts;
 
-    constructor(dbName = ':memory:', options = { create: true, readOnly: false }) {
-        const { readBigInts = false } = options;
-        let flags = 0;
-
+    constructor(dbName = ':memory:', { create = true, readOnly = false, readBigInts = false } = {}) {
         this.#readBigInts = checkReadBigInts(readBigInts);
 
-        if (options.create) {
-            flags |= sqlite3.SQLITE_OPEN_CREATE;
-        }
+        let flags;
 
-        if (options.readOnly) {
-            flags |= sqlite3.SQLITE_OPEN_READONLY;
+        if (readOnly) {
+            // SQLite refuses to combine this with SQLITE_OPEN_CREATE.
+            flags = sqlite3.SQLITE_OPEN_READONLY;
         } else {
-            flags |= sqlite3.SQLITE_OPEN_READWRITE;
+            flags = sqlite3.SQLITE_OPEN_READWRITE;
+
+            if (create) {
+                flags |= sqlite3.SQLITE_OPEN_CREATE;
+            }
         }
 
         this.#handle = sqlite3.open(dbName, flags);

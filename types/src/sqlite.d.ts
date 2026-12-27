@@ -108,7 +108,8 @@ declare module 'neko:sqlite'{
     export interface IDatabaseOptions {
         /**
          * Whether the database needs to be created if it doesn't exist.
-         * Defaults to `true`.
+         * Defaults to `true`. Has no effect with {@link readOnly}, which never
+         * creates one.
          */
         create?: boolean;
 
