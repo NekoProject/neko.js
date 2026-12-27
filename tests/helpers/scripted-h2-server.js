@@ -5,6 +5,7 @@
 //   n         counts the requests over all connections, from 1
 //   conn      { id, send(...frames), close() }; id counts the connections from 1
 //   sid       the stream
+//   block     its header block, as HPACK has it
 //   bodyLen   how many bytes of body came
 // onHeaders(req) is called when only its headers are there.
 // credit: false keeps the server from ever extending the client's send window.
@@ -105,13 +106,14 @@ export async function createScriptedH2Server({ onHeaders, onRequest, credit = tr
                 const type = buf[3];
                 const flags = buf[4];
                 const sid = new DataView(buf.buffer, buf.byteOffset + 5, 4).getUint32(0) & 0x7fffffff;
+                const payload = buf.subarray(9, 9 + len);
 
                 buf = buf.subarray(9 + len);
 
                 if (type === SETTINGS && !(flags & ACK)) {
                     conn.send(frame(SETTINGS, ACK, 0));
                 } else if (type === HEADERS) {
-                    const req = { n: ++state.requests, conn, sid, bodyLen: 0 };
+                    const req = { n: ++state.requests, conn, sid, block: payload, bodyLen: 0 };
 
                     requests.set(sid, req);
                     onHeaders?.(req);

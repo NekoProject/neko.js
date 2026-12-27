@@ -576,6 +576,9 @@ static struct lws_vhost *tjs__create_client_vhost(TJSRuntime *qrt, const char *n
     /* As many HTTP/1.1 connections to a server as there are requests at once,
      * like Node: none waits behind a response that may never end. */
     vinfo.client_h1_parallel = 1;
+    /* fetch takes any method that is a token. Without this lws knows only eight,
+     * and "RAW" and some others have a meaning of their own to it. */
+    vinfo.client_any_http_method = 1;
 
     tjs__set_ca_info(qrt, &vinfo);
 

@@ -1,5 +1,6 @@
 import { defineEventAttribute } from './event-target.js';
 import { isValidHeaderName, isValidHeaderValue, trimHeaderValue } from './fetch/headers.js';
+import { isForbiddenMethod, isValidMethod, normalizeMethod } from './fetch/method.js';
 import { HttpClient } from './http-client.js';
 
 
@@ -16,17 +17,6 @@ function getCharset(mimeType) {
     }
 
     return (match[1] ?? match[2]).trim();
-}
-
-
-// Shorter than the list fetch() uses: 'patch' is a different method from 'PATCH'.
-// https://fetch.spec.whatwg.org/#concept-method-normalize
-const kNormalizedMethods = new Set([ 'DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT' ]);
-
-function normalizeMethod(method) {
-    const upcased = method.toUpperCase();
-
-    return kNormalizedMethods.has(upcased) ? upcased : method;
 }
 
 
@@ -332,6 +322,16 @@ class XMLHttpRequest extends EventTarget {
     }
 
     open(method, url, async = true) {
+        method = String(method);
+
+        if (!isValidMethod(method)) {
+            throw new DOMException(`'${method}' is not a valid HTTP method.`, 'SyntaxError');
+        }
+
+        if (isForbiddenMethod(method)) {
+            throw new DOMException(`'${method}' HTTP method is unsupported.`, 'SecurityError');
+        }
+
         if (async === false) {
             throw new TypeError('Synchronous XHR is not supported');
         }
@@ -344,7 +344,7 @@ class XMLHttpRequest extends EventTarget {
         this.#responseHeaders = '';
         this.#responseBody = new Uint8Array(0);
         this.#contentLength = -1;
-        this.#method = normalizeMethod(String(method));
+        this.#method = normalizeMethod(method);
         this.#url = url;
 
         // Create a fresh HttpClient for each request

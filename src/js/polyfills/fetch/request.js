@@ -1,5 +1,6 @@
 import { cloneBody, copyBodySize, initBody, mixinBody, takeBodyStream } from './body.js';
 import { Headers } from './headers.js';
+import { isForbiddenMethod, isValidMethod, normalizeMethod } from './method.js';
 
 
 export class Request {
@@ -39,7 +40,8 @@ export class Request {
             this.headers = new Headers(options.headers);
         }
 
-        this.method = normalizeMethod(options.method || this.method || 'GET');
+        // Checked even if it comes from another Request, where it can be assigned to.
+        this.method = checkMethod(options.method !== undefined ? options.method : this.method ?? 'GET');
         this.mode = options.mode || this.mode || null;
         this.signal = options.signal || this.signal || null;
         this.referrer = null;
@@ -93,11 +95,16 @@ export class Request {
 
 mixinBody(Request.prototype);
 
-// HTTP methods whose capitalization should be normalized.
-const methods = [ 'CONNECT', 'DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT', 'TRACE' ];
+function checkMethod(method) {
+    method = String(method);
 
-function normalizeMethod(method) {
-    const upcased = method.toUpperCase();
+    if (!isValidMethod(method)) {
+        throw new TypeError(`'${method}' is not a valid HTTP method.`);
+    }
 
-    return methods.indexOf(upcased) > -1 ? upcased : method;
+    if (isForbiddenMethod(method)) {
+        throw new TypeError(`'${method}' HTTP method is unsupported.`);
+    }
+
+    return normalizeMethod(method);
 }
