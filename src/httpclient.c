@@ -63,6 +63,9 @@ enum {
     HC_CALLBACK_MAX,
 };
 
+/* How many times more a request goes to a server that keeps refusing it. */
+#define TJS_HTTPCLIENT_MAX_RESENDS 10
+
 typedef struct {
     TJSHandlePin pin;
     JSContext *ctx;
@@ -88,6 +91,7 @@ typedef struct {
     bool sent_on_mux;    /* headers went out on an h2/h3 stream */
     bool mux_body;       /* streaming body sent as raw DATA (h2/h3), not chunked */
     bool retried;        /* the one retry of the request was used */
+    int resends;         /* times it was sent again because the server refused it */
     bool retry_pending;  /* retry_sul is scheduled */
     bool kill_stream;    /* aborted before its h2 stream was known: kill it on adoption */
     lws_usec_t start_us; /* request start */
@@ -159,6 +163,7 @@ static void tjs_httpclient_detach(TJSHandlePin *pin) {
         lws_sul_cancel(&h->retry_sul);
     }
     h->retried = true;
+    h->resends = TJS_HTTPCLIENT_MAX_RESENDS;
 }
 
 static void maybe_invoke_callback(TJSHttpClient *h, int callback, int argc, JSValue *argv) {
@@ -403,8 +408,8 @@ static bool httpclient_method_is_idempotent(const char *method) {
  *    so either counts. It swallows 1xx interim responses and exposes no way
  *    to tell one, or a partial or malformed response head, arrived: a request
  *    whose connection dies after one of those is resent too. h2/h3 streams
- *    are left out: a stream closed there is a RST_STREAM/GOAWAY matter, not a
- *    stale socket.
+ *    are left out: a stream closed there is a RST_STREAM/GOAWAY matter (see
+ *    httpclient_should_resend), not a stale socket.
  *
  * Either way the retry is the request's only one. */
 static bool httpclient_should_retry(TJSHttpClient *h, enum lws_callback_reasons reason) {
@@ -412,6 +417,23 @@ static bool httpclient_should_retry(TJSHttpClient *h, enum lws_callback_reasons 
            ((reason == LWS_CALLBACK_CLOSED_CLIENT_HTTP && !h->headers_sent) ||
             (h->headers_sent && !h->got_response && !h->sent_on_mux && !h->streaming &&
              httpclient_method_is_idempotent(h->method)));
+}
+
+/* The one failure that says the server has not processed the request, nor will:
+ * REFUSED_STREAM (RFC 9113 §8.7), H3_REQUEST_REJECTED (RFC 9114 §4.1.1), or a
+ * GOAWAY that leaves the request out. After any other it may have been carried
+ * out. */
+static bool httpclient_refused(TJSHttpClient *h, struct lws *wsi) {
+    return !h->got_response && lws_h2_get_peer_rst_status(wsi) == H2_ERR_REFUSED_STREAM;
+}
+
+/* A refused request can go again whatever its method. A server refuses requests
+ * in the normal course of things: it ends a connection with a GOAWAY when it
+ * restarts, or after so many requests. A streamed body is not kept, so it can
+ * only go again if none of it was asked for yet. */
+static bool httpclient_should_resend(TJSHttpClient *h, struct lws *wsi) {
+    return !h->completed && h->resends < TJS_HTTPCLIENT_MAX_RESENDS && !(h->streaming && h->headers_sent) &&
+           httpclient_refused(h, wsi);
 }
 
 static int tjs_httpclient_connect(TJSHttpClient *h);
@@ -451,7 +473,6 @@ static void httpclient_schedule_retry(TJSHttpClient *h, struct lws *cbwsi) {
     h->send_offset = 0;
     h->keepalive = true;
     h->connecting = false;
-    h->retried = true;
     h->retry_pending = true;
     lws_sul_schedule(tjs__lws_get_context(h->ctx), 0, &h->retry_sul, httpclient_retry_cb, 1);
 }
@@ -1122,7 +1143,13 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
 
         case LWS_CALLBACK_CLOSED_CLIENT_HTTP:
         case LWS_CALLBACK_CLIENT_CONNECTION_ERROR: {
+            if (httpclient_should_resend(h, wsi)) {
+                h->resends++;
+                httpclient_schedule_retry(h, wsi);
+                break;
+            }
             if (httpclient_should_retry(h, reason)) {
+                h->retried = true;
                 httpclient_schedule_retry(h, wsi);
                 break;
             }
@@ -1352,11 +1379,12 @@ static int tjs_httpclient_connect(TJSHttpClient *h) {
      *
      * The one retry of a request (httpclient_should_retry) gets its own
      * connection too, so it can't be queued behind, fail with, or race the
-     * idle close of another connection again. */
+     * idle close of another connection again. So does a request that was
+     * refused twice: the pooled connection may be one that refuses them all. */
     cci.ssl_connection = (use_ssl ? LCCSCF_USE_SSL : 0) | h->ssl_flags | LCCSCF_HTTP_NO_FOLLOW_REDIRECT |
                          LCCSCF_HTTP_NO_CACHE_CONTROL | LCCSCF_H2_QUIRK_OVERFLOWS_TXCR |
                          LCCSCF_H2_QUIRK_NGHTTP2_END_STREAM |
-                         (h->streaming || h->conn_close || h->retried ? 0 : LCCSCF_PIPELINE);
+                         (h->streaming || h->conn_close || h->retried || h->resends > 1 ? 0 : LCCSCF_PIPELINE);
     cci.method = h->method;
     cci.local_protocol_name = TJS_LWS_HTTP_PROTOCOL_NAME;
     cci.userdata = h;
