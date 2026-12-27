@@ -246,9 +246,9 @@ const typeMap = [
     [ types.uchar, [ 'unsigned char' ] ],
     [ types.schar, [ 'signed char', 'char' ] ],
     [ types.ushort, [ 'unsigned short', 'unsigned short int' ] ],
-    [ types.sshort, [ 'signed short', 'signed short int', 'short int' ] ],
+    [ types.sshort, [ 'signed short', 'signed short int', 'short', 'short int' ] ],
     [ types.uint, [ 'unsigned int', 'unsigned' ] ],
-    [ types.sint, [ 'signed int', 'int' ] ],
+    [ types.sint, [ 'signed', 'signed int', 'int' ] ],
     [ types.ulong, [ 'unsigned long', 'unsigned long int' ] ],
     [ types.slong, [ 'signed long', 'signed long int', 'long', 'long int' ] ],
     [ types.ullong, [ 'unsigned long long', 'unsigned long long int' ] ],
@@ -454,14 +454,14 @@ export class StructType extends AdvancedType {
 }
 
 export class ArrayType extends AdvancedType {
+    #element;
     #length;
     #ffiStruct;
 
     constructor(type, length, name) {
-        const ffitype = type.ffiType ? type.ffiType : type;
-        const ffisz = ffitype.size;
+        const ffisz = type.size;
 
-        super(ffitype, {
+        super(type.ffiType ?? type, {
             toBuffer: (arr, ctx)=>{
                 if (arr.length > this.#length) {
                     throw new RangeError('Array length exceeds type length');
@@ -488,11 +488,12 @@ export class ArrayType extends AdvancedType {
             },
             name,
         });
+        this.#element = type;
         this.#length = length;
     }
     get ffiTypeStruct() {
         if (!this.#ffiStruct) {
-            this.#ffiStruct = new ffiInt.FfiType(this.#length, this.ffiType);
+            this.#ffiStruct = new ffiInt.FfiType(this.#length, this.#element.ffiTypeStruct ?? this.ffiType);
         }
 
         return this.#ffiStruct;
@@ -501,7 +502,7 @@ export class ArrayType extends AdvancedType {
         return this.#length;
     }
     get size() {
-        return this.ffiType.size * this.#length;
+        return this.#element.size * this.#length;
     }
 }
 
@@ -571,7 +572,30 @@ export class JSCallback {
     }
 }
 
-const astToSymbols = buildAstToSymbols({ StructType, ArrayType, PointerType, setPointee, types, typeMap });
+// A function pointer that is stored somewhere, such as in a struct from a C header. It
+// reads back as an address, since what it points at may just as well be a C function.
+const functionPointer = new AdvancedType(types.pointer, {
+    toBuffer: value => {
+        const addr = value instanceof JSCallback ? value.addr : value;
+
+        if (addr !== null && !ffiInt.isPointer(addr)) {
+            throw new TypeError('a function pointer takes a JSCallback, a native pointer, or null');
+        }
+
+        return types.pointer.toBuffer(addr);
+    },
+    name: 'function*',
+});
+
+const astToSymbols = buildAstToSymbols({
+    StructType,
+    ArrayType,
+    PointerType,
+    setPointee,
+    functionPointer,
+    types,
+    typeMap,
+});
 
 const typeAliases = {
     void: types.void,

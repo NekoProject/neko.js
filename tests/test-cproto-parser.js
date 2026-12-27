@@ -32,301 +32,40 @@ const ast1 = parseCProto(`
 	};
 	typedef void * (*myfunc)(int* asd);
 `);
+
+// A type is a name or a struct. The steps lead from the type to the name that is declared.
+const type = t => typeof t === 'string' ? { name: t } : { struct: t };
+const declare = (t, name, ...steps) => ({ type: type(t), isTypedef: false, declarators: [ { name, steps } ] });
+const typedef = (t, name, ...steps) => ({ ...declare(t, name, ...steps), isTypedef: true });
+const struct = (name, ...members) => ({ type: { struct: { name, members } }, isTypedef: false, declarators: [] });
+const param = (t, name, ...steps) => ({ type: type(t), name, steps });
+const func = (...params) => ({ params, variadic: false });
+
 const expected = [
-	{
-		"kind": "function",
-		"name": "JS_DupValue",
-		"args": [
-			{
-				"kind": "vardef",
-				"type": {
-					"kind": "type",
-					"typeModifiers": [],
-					"name": "JSContext",
-					"ptr": 1
-				},
-				"name": "ctx"
-			},
-			{
-				"kind": "vardef",
-				"type": {
-					"kind": "type",
-					"typeModifiers": [],
-					"name": "JSValue",
-					"ptr": 0
-				},
-				"name": "v"
-			}
-		],
-		"modifiers": [
-			"static",
-			"inline"
-		],
-		"ptr": 0,
-		"return": {
-			"kind": "type",
-			"typeModifiers": [],
-			"name": "JSValue",
-			"ptr": 0
-		}
-	},
-	{
-		"kind": "function",
-		"name": "bla",
-		"args": [
-			{
-				"kind": "vardef",
-				"type": {
-					"kind": "type",
-					"typeModifiers": [],
-					"name": "JSContext",
-					"ptr": 1
-				},
-				"name": "ctx"
-			},
-			{
-				"kind": "vardef",
-				"type": {
-					"kind": "type",
-					"typeModifiers": [],
-					"name": "int32_t",
-					"ptr": 2,
-					"const": true
-				},
-				"name": "pres"
-			},
-			{
-				"kind": "vardef",
-				"type": {
-					"kind": "type",
-					"typeModifiers": [],
-					"name": "JSValue",
-					"ptr": 0
-				},
-				"name": "val"
-			}
-		],
-		"modifiers": [
-			"static"
-		],
-		"ptr": 0,
-		"return": {
-			"kind": "type",
-			"typeModifiers": [],
-			"name": "unsigned long long int",
-			"ptr": 1
-		}
-	},
-	{
-		"kind": "struct",
-		"name": "JSCFunctionListEntry",
-		"members": [
-			{
-				"kind": "vardef",
-				"type": {
-					"kind": "type",
-					"typeModifiers": [],
-					"name": "char",
-					"ptr": 1,
-					"const": true
-				},
-				"name": "name"
-			},
-			{
-				"kind": "vardef",
-				"type": {
-					"kind": "type",
-					"typeModifiers": [],
-					"name": "uint8_t",
-					"ptr": 0
-				},
-				"name": "prop_flags"
-			},
-			{
-				"kind": "vardef",
-				"type": {
-					"kind": "type",
-					"typeModifiers": [],
-					"name": "uint8_t",
-					"ptr": 0
-				},
-				"name": "def_type"
-			},
-			{
-				"kind": "vardef",
-				"type": {
-					"kind": "type",
-					"typeModifiers": [],
-					"name": "int16_t",
-					"ptr": 0
-				},
-				"name": "magic"
-			},
-			{
-				"kind": "vardef",
-				"type": {
-					"kind": "type",
-					"typeModifiers": [],
-					"name": "char",
-					"ptr": 0
-				},
-				"name": "bla",
-				"arr": 23
-			},
-			{
-				"kind": "vardef",
-				"type": {
-					"kind": "type",
-					"typeModifiers": [],
-					"name": "char",
-					"ptr": 0
-				},
-				"name": "abc",
-				"arr": true
-			}
-		]
-	},
-	{
-		"kind": "typedef",
-		"name": "JSModuleInitFunc",
-		"child": {
-			"kind": "function",
-			"name": "JSModuleInitFunc",
-			"args": [
-				{
-					"kind": "vardef",
-					"type": {
-						"kind": "type",
-						"typeModifiers": [],
-						"name": "JSContext",
-						"ptr": 1
-					},
-					"name": "ctx"
-				},
-				{
-					"kind": "vardef",
-					"type": {
-						"kind": "type",
-						"typeModifiers": [],
-						"name": "JSModuleDef",
-						"ptr": 1
-					},
-					"name": "m"
-				}
-			],
-			"modifiers": [],
-			"ptr": 0,
-			"return": {
-				"kind": "type",
-				"typeModifiers": [],
-				"name": "int",
-				"ptr": 0
-			}
-		}
-	},
-	{
-		"kind": "typedef",
-		"name": "JSRuntime",
-		"child": {
-			"kind": "type",
-			"typeModifiers": [],
-			"name": "struct JSRuntime",
-			"ptr": 0
-		}
-	},
-	{
-		"kind": "typedef",
-		"name": "my_int",
-		"child": {
-			"kind": "type",
-			"typeModifiers": [],
-			"name": "int",
-			"ptr": 0
-		}
-	},
-	{
-		"kind": "typedef",
-		"name": "my_int2",
-		"child": {
-			"kind": "type",
-			"typeModifiers": [],
-			"name": "unsigned long long int",
-			"ptr": 0
-		}
-	},
-	{
-		"kind": "struct",
-		"name": "struct_in_struct",
-		"members": [
-			{
-				"kind": "vardef",
-				"type": {
-					"kind": "type",
-					"typeModifiers": [],
-					"name": "int",
-					"ptr": 0
-				},
-				"name": "a"
-			},
-			{
-				"kind": "vardef",
-				"type": {
-					"kind": "type",
-					"typeModifiers": [],
-					"name": "",
-					"ptr": 0,
-					"struct": {
-						"kind": "struct",
-						"name": "asd",
-						"members": [
-							{
-								"kind": "vardef",
-								"type": {
-									"kind": "type",
-									"typeModifiers": [],
-									"name": "int",
-									"ptr": 0
-								},
-								"name": "asd_b"
-							}
-						]
-					}
-				},
-				"name": "b"
-			}
-		]
-	},
-	{
-		"kind": "typedef",
-		"name": "myfunc",
-		"child": {
-			"kind": "function",
-			"name": "myfunc",
-			"args": [
-				{
-					"kind": "vardef",
-					"type": {
-						"kind": "type",
-						"typeModifiers": [],
-						"name": "int",
-						"ptr": 1
-					},
-					"name": "asd"
-				}
-			],
-			"modifiers": [],
-			"ptr": 1,
-			"return": {
-				"kind": "type",
-				"typeModifiers": [],
-				"name": "void",
-				"ptr": 1
-			}
-		}
-	}
+	declare('JSValue', 'JS_DupValue', func(param('JSContext', 'ctx', '*'), param('JSValue', 'v'))),
+	declare('unsigned long long int', 'bla', '*',
+		func(param('JSContext', 'ctx', '*'), param('int32_t', 'pres', '*', '*'), param('JSValue', 'val'))),
+	struct('JSCFunctionListEntry',
+		declare('char', 'name', '*'),
+		declare('uint8_t', 'prop_flags'),
+		declare('uint8_t', 'def_type'),
+		declare('int16_t', 'magic'),
+		declare('char', 'bla', { array: [ '23' ] }),
+		declare('char', 'abc', { array: [] }),
+	),
+	typedef('int', 'JSModuleInitFunc', func(param('JSContext', 'ctx', '*'), param('JSModuleDef', 'm', '*'))),
+	typedef({ name: 'JSRuntime' }, 'JSRuntime'),
+	typedef('int', 'my_int'),
+	typedef('unsigned long long int', 'my_int2'),
+	struct('struct_in_struct',
+		declare('int', 'a'),
+		declare({ name: 'asd', members: [ declare('int', 'asd_b') ] }, 'b'),
+	),
+	// A pointer to a function that returns a pointer.
+	typedef('void', 'myfunc', '*', func(param('int', 'asd', '*')), '*'),
 ];
 
-assert.eq(ast1, expected)
+assert.eq(ast1, expected);
 
 const ast2 = parseCProto(`
 	typedef struct bla{
@@ -335,8 +74,8 @@ const ast2 = parseCProto(`
 	typedef struct{
 		int a;
 	}* bla2_t;
-	typedef int[32] asd_t;
-	typedef int[] abc_t;
+	typedef int asd_t[32];
+	typedef int abc_t[];
 	typedef struct{
 		int asd[32];
 		int abc[];
@@ -344,114 +83,26 @@ const ast2 = parseCProto(`
 `);
 
 assert.eq(ast2, [
-	{
-	  "kind": "typedef",
-	  "name": "bla_t",
-	  "child": {
-		"kind": "type",
-		"typeModifiers": [],
-		"name": "",
-		"ptr": 0,
-		"struct": {
-		  "kind": "struct",
-		  "name": "bla",
-		  "members": [
-			{
-			  "kind": "vardef",
-			  "type": {
-				"kind": "type",
-				"typeModifiers": [],
-				"name": "int",
-				"ptr": 0
-			  },
-			  "name": "a"
-			}
-		  ]
-		}
-	  }
-	},
-	{
-	  "kind": "typedef",
-	  "name": "bla2_t",
-	  "child": {
-		"kind": "type",
-		"typeModifiers": [],
-		"name": "",
-		"ptr": 1,
-		"struct": {
-		  "kind": "struct",
-		  "members": [
-			{
-			  "kind": "vardef",
-			  "type": {
-				"kind": "type",
-				"typeModifiers": [],
-				"name": "int",
-				"ptr": 0
-			  },
-			  "name": "a"
-			}
-		  ]
-		}
-	  }
-	},
-	{
-	  "kind": "typedef",
-	  "name": "asd_t",
-	  "child": {
-		"kind": "type",
-		"typeModifiers": [],
-		"name": "int",
-		"ptr": 0,
-		"arr": 32
-	  }
-	},
-	{
-	  "kind": "typedef",
-	  "name": "abc_t",
-	  "child": {
-		"kind": "type",
-		"typeModifiers": [],
-		"name": "int",
-		"ptr": 0,
-		"arr": true
-	  }
-	},
-	{
-	  "kind": "typedef",
-	  "name": "bla2_t",
-	  "child": {
-		"kind": "type",
-		"typeModifiers": [],
-		"name": "",
-		"ptr": 0,
-		"struct": {
-		  "kind": "struct",
-		  "members": [
-			{
-			  "kind": "vardef",
-			  "type": {
-				"kind": "type",
-				"typeModifiers": [],
-				"name": "int",
-				"ptr": 0
-			  },
-			  "name": "asd",
-			  "arr": 32
-			},
-			{
-			  "kind": "vardef",
-			  "type": {
-				"kind": "type",
-				"typeModifiers": [],
-				"name": "int",
-				"ptr": 0
-			  },
-			  "name": "abc",
-			  "arr": true
-			}
-		  ]
-		}
-	  }
-	}
+	typedef({ name: 'bla', members: [ declare('int', 'a') ] }, 'bla_t'),
+	typedef({ members: [ declare('int', 'a') ] }, 'bla2_t', '*'),
+	typedef('int', 'asd_t', { array: [ '32' ] }),
+	typedef('int', 'abc_t', { array: [] }),
+	typedef({ members: [ declare('int', 'asd', { array: [ '32' ] }), declare('int', 'abc', { array: [] }) ] }, 'bla2_t'),
 ]);
+
+// Suffixes bind tighter than the star, unless there are parentheses.
+assert.eq(parseCProto('int *a[2][3], (*b)[4], *(*c[5])(char, ...);'), [ {
+	type: { name: 'int' },
+	isTypedef: false,
+	declarators: [
+		{ name: 'a', steps: [ '*', { array: [ '3' ] }, { array: [ '2' ] } ] },
+		{ name: 'b', steps: [ { array: [ '4' ] }, '*' ] },
+		{
+			name: 'c',
+			steps: [ '*', { params: [ param('char', undefined) ], variadic: true }, '*', { array: [ '5' ] } ],
+		},
+	],
+} ]);
+
+// The length belongs to the name, not to the type.
+assert.throws(() => parseCProto('typedef int[32] asd_t;'), /Expected a name after int/);

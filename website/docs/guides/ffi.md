@@ -977,13 +977,24 @@ console.log(symbols.point_sum(Pointer.createRef(Point, { x: 3, y: 4 }))); // 7
 close();
 ```
 
-The parser understands scalar types, pointers, fixed-size array members,
-structs, typedefs and function pointers (registered as callbacks). A typedef is
-keyed under its own name as well (`types.get('p_t')`), and a pointer type the
-header used under the name with the stars (`types.get('p_t*')`). It is the very
-type it stands for, so `typedef char *text` converts to and from a JS string just
-as `char *` does. Since the header is parsed at runtime, the resulting signatures
-are opaque to TypeScript — declare the symbols by hand if you want them typed.
+The parser understands scalar types, pointers, arrays, structs, typedefs and
+function pointers, written the way C writes them: parameters need no name, `(void)`
+means none, and `int values[]` in a parameter list is `int *values`. The length of
+an array member has to be a number, since macros are not expanded. Unions, enums,
+bit-fields, variables and variadic functions are an error; bind the last two with
+[`dlopen`](#loading-a-library).
+
+A typedef is keyed under its own name as well (`types.get('p_t')`), and a pointer
+type the header used under the name with the stars (`types.get('p_t*')`). It is the
+very type it stands for, so `typedef char *text` converts to and from a JS string
+just as `char *` does. Since the header is parsed at runtime, the resulting
+signatures are opaque to TypeScript — declare the symbols by hand if you want them
+typed.
+
+A parameter that is a function pointer takes a [`JSCallback`](#callbacks). So does
+a member of a struct, which takes the address of a C function as well. A function
+pointer that you read from a struct or get as a result is always an address, a
+[`NativePointer`](#pointers).
 
 A struct the header only declares is an opaque handle: functions take and return
 a [`Pointer`](#typed-pointers) to it, which you can pass on but not `deref()`.

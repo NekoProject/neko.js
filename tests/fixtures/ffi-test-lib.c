@@ -36,6 +36,31 @@ FFI_TEST_EXPORT int call_void_callback_noargs(void (*fun)(void)){
 	return 1;
 }
 
+static int times_two(int a){
+	return a * 2;
+}
+
+FFI_TEST_EXPORT int (*get_times_two(void))(int){
+	return times_two;
+}
+
+struct operation{
+	int (*apply)(int);
+	int operand;
+};
+
+FFI_TEST_EXPORT int run_operation(struct operation* op){
+	return op->apply ? op->apply(op->operand) : -1;
+}
+
+FFI_TEST_EXPORT int sum_ints(const int values[], int count){
+	int total = 0;
+	for(int i = 0; i < count; i++){
+		total += values[i];
+	}
+	return total;
+}
+
 FFI_TEST_EXPORT int simple_func1(int a){
 	return a+1;
 }
@@ -184,6 +209,23 @@ FFI_TEST_EXPORT char* sprint_grid(struct grid* g){
 	static char str[255];
 	snprintf(str, 255, "%s:%d,%d,%d,%d", g->name, g->cells[0], g->cells[1], g->cells[2], g->cells[3]);
 	return str;
+}
+
+struct table{
+	char names[2][8];
+	int cells[2][3];
+};
+
+FFI_TEST_EXPORT size_t sizeof_struct_table(void){
+	return sizeof(struct table);
+}
+
+FFI_TEST_EXPORT int table_cell(struct table* t, int row, int column){
+	return t->cells[row][column];
+}
+
+FFI_TEST_EXPORT const char* table_name(struct table* t, int row){
+	return t->names[row];
 }
 
 /* A nested struct reached through a pointer rather than laid out inline. */

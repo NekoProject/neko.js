@@ -1,6 +1,15 @@
+const typeWords = new Set([ 'void', 'char', 'short', 'int', 'long', 'float', 'double', 'signed', 'unsigned' ]);
+
+// Storage classes and qualifiers, which make no difference to a call.
+const ignoredWords = new Set([ 'extern', 'static', 'inline', 'register', 'const', 'volatile', 'restrict' ]);
+
+// Turn C declarations into a list of { type, isTypedef, declarators }. The type is what
+// the declaration starts with, { name } or { struct }. A struct has a name, members or
+// both, and members are declarations as well. A declarator is { name, steps }, see
+// parseDeclarator().
 export function parseCProto(header) {
     function tokenize(str) {
-        const words = str.split(/[ \t]+/);
+        const words = str.split(/[ \t\r\f\v]+/);
         const tokens = [];
         const tokenRegex = /(\w+|[^\w])/g;
 
@@ -128,6 +137,14 @@ export function parseCProto(header) {
                     return [ statements, index ];
 
                 case ',':
+                    // Only separates the items of a list. Outside of one, it is part of a
+                    // declaration: `int a, *b;`.
+                    if (!statements._block || statements._block === '{') {
+                        stTokens.push(t);
+                        break;
+                    }
+
+                // eslint-disable-next-line no-fallthrough
                 case ';':
                     if (stTokens.length) {
                         statements.push(stTokens); // cutoff seperator
@@ -142,200 +159,177 @@ export function parseCProto(header) {
             index++;
         }
 
+        if (stTokens.length || statements._block) {
+            throw new Error('Expected ; or a closing bracket, but got EOF');
+        }
+
         return [ statements, index ];
     }
 
-    function parseSimpleType(st) {
-        let info = {
-            kind: 'type',
-            typeModifiers: [],
-            name: '',
-            ptr: 0
-        };
+    function isWord(token) {
+        return typeof token === 'string' && /^[a-z_]\w*$/i.test(token);
+    }
 
-        for (let i=0; i<st.length; i++) {
-            if (st[i]._block === '[') {
-                info.arr = st[i].length > 0 ? parseInt(st[i][0]) : true;
+    function unexpected(token) {
+        return new Error(`Unexpected ${token._block ?? token}`);
+    }
+
+    // The words in front of the first declarator, `static const struct foo` or
+    // `unsigned long`. Returns the type they name and the position after them.
+    function parseSpecifiers(st) {
+        const words = [];
+        let struct;
+        let isTypedef = false;
+        let pos = 0;
+
+        for (; pos < st.length; pos++) {
+            const token = st[pos];
+
+            if (token === 'typedef') {
+                isTypedef = true;
+            } else if (token === 'enum' || token === 'union') {
+                throw new Error(`${token} is not supported`);
+            } else if (token === 'struct') {
+                struct = {};
+
+                if (isWord(st[pos + 1])) {
+                    struct.name = st[++pos];
+                }
+
+                if (st[pos + 1]?._block === '{') {
+                    struct.members = st[++pos].map(parseDeclaration);
+                } else if (!struct.name) {
+                    throw new Error('Expected a name or a { after struct');
+                }
+            } else if (typeWords.has(token)) {
+                words.push(token);
+            } else if (!ignoredWords.has(token)) {
+                // Any other word is the name of a typedef, but only if there is no type
+                // yet: `int f(size_t)` and `int f(unsigned size_t)`.
+                if (!isWord(token) || words.length > 0 || struct) {
+                    break;
+                }
+
+                words.push(token);
+            }
+        }
+
+        if ((words.length > 0) === (struct !== undefined)) {
+            throw new Error(`Expected a type${pos < st.length ? ` before ${st[pos]._block ?? st[pos]}` : ''}`);
+        }
+
+        return { type: struct ? { struct } : { name: words.join(' ') }, isTypedef, pos };
+    }
+
+    // What a declarator says about a name: `*(*f[4])(int)`. Returns the name, which is
+    // missing in a parameter like `int *`, and the steps from the type in front of it to
+    // the type of the name: '*' for a pointer, { array } with the tokens between the
+    // brackets, and { params, variadic }. These come in the order in which they apply.
+    // For the example, they are pointer, function, pointer and array: an array of
+    // pointers to functions that return a pointer.
+    function parseDeclarator(st, pos, outer = []) {
+        const steps = [ ...outer ];
+        const suffixes = [];
+        let name, nested;
+
+        for (; st[pos] === '*' || ignoredWords.has(st[pos]); pos++) {
+            if (st[pos] === '*') {
+                steps.push('*');
+            }
+        }
+
+        if (isWord(st[pos])) {
+            name = st[pos++];
+        } else if (isNestedDeclarator(st, pos)) {
+            nested = st[pos++][0];
+        }
+
+        for (; st[pos]?._block === '[' || st[pos]?._block === '('; pos++) {
+            suffixes.push(st[pos]._block === '[' ? { array: st[pos].flat() } : parseParams(st[pos]));
+        }
+
+        // The suffix next to the name is the last step.
+        steps.push(...suffixes.reverse());
+
+        if (nested) {
+            const inner = parseDeclarator(nested, 0, steps);
+
+            if (inner.pos < nested.length) {
+                throw unexpected(nested[inner.pos]);
+            }
+
+            return { ...inner, pos };
+        }
+
+        return { name, steps, pos };
+    }
+
+    // Whether the parentheses belong to a declarator, `(*f)(int)` or `(f)(int)`, and are
+    // not the parameters of a function that has no name.
+    function isNestedDeclarator(st, pos) {
+        if (st[pos]?._block !== '(' || st[pos].length !== 1) {
+            return false;
+        }
+
+        const [ content ] = st[pos];
+
+        return content[0] === '*' || content[0]._block !== undefined ||
+            (content.length === 1 && isWord(content[0]) && st[pos + 1]?._block !== undefined);
+    }
+
+    function parseParams(block) {
+        const params = [];
+        let variadic = false;
+
+        for (const st of block) {
+            if (st.join('') === '...') {
+                variadic = true;
                 continue;
             }
 
-            switch (st[i]) {
-                case 'const':
-                    info.const = true;
-                    break;
-                case 'volatile':
-                    info.volatile = true;
-                    break;
-                case '*':
-                    info.ptr++;
-                    break;
-                case 'long':
-                case 'short':
-                case 'unsigned':
-                case 'signed':
-                case 'struct':
-                default:
-                    if (info.name.length > 0) {
-                        info.name += ' ';
-                    }
+            const { type, pos } = parseSpecifiers(st);
+            const { name, steps, pos: end } = parseDeclarator(st, pos);
 
-                    info.name += st[i];
+            if (end < st.length) {
+                throw unexpected(st[end]);
+            }
+
+            params.push({ type, name, steps });
+        }
+
+        return { params, variadic };
+    }
+
+    function parseDeclaration(st) {
+        const { type, isTypedef, pos: start } = parseSpecifiers(st);
+        const declarators = [];
+        let pos = start;
+
+        // Only a struct can stand alone: `struct foo { ... };`.
+        while (pos < st.length || (!type.struct && declarators.length === 0)) {
+            const { name, steps, pos: end } = parseDeclarator(st, pos);
+
+            if (name === undefined) {
+                throw new Error(`Expected a name after ${type.struct ? 'struct' : type.name}`);
+            }
+
+            declarators.push({ name, steps });
+            pos = end;
+
+            if (pos < st.length && st[pos++] !== ',') {
+                throw unexpected(st[pos - 1]);
             }
         }
 
-        return info;
-    }
-
-    function parseType(st) {
-        const curlyBlockInd = st.findIndex(e=>e._block === '{');
-        const roundBlockInd = st.findIndex(e=>e._block === '(');
-        const ptr = st.filter(e=>e === '*').length;
-
-        if (st[0] === 'struct' && curlyBlockInd > -1) {
-            return {
-                kind: 'type',
-                typeModifiers: [],
-                name: '',
-                ptr,
-                struct: parseStruct(st)
-            };
-        } else if (roundBlockInd > -1) {
-            return {
-                kind: 'type',
-                typeModifiers: [],
-                name: '',
-                ptr,
-                func: parseFunctionProto(st)
-            };
-        } else {
-            return parseSimpleType(st);
-        }
-    }
-
-    function parseVardef(st) {
-        let namePos = st.length - 1;
-        let arr;
-
-        if (st.slice(-1)[0]._block === '[') {
-            const arrBrack = st.slice(-1)[0];
-
-            arr = arrBrack.length === 0 ? true : parseInt(arrBrack[0]);
-            namePos--;
-        }
-
-        const info = {
-            kind: 'vardef',
-            type: parseType(st.slice(0, namePos)),
-            name: st[namePos],
-        };
-
-        if (arr) {
-            info.arr = arr;
-        }
-
-        return info;
-    }
-
-    function parseTypedef(st) {
-        if (st.slice(-1)[0]._block === '(') {
-            const func = parseFunctionProto(st.slice(1));
-
-            return {
-                kind: 'typedef',
-                name: func.name,
-                child: func
-            };
-        }
-
-        return {
-            kind: 'typedef',
-            name: st.slice(-1)[0],
-            child: parseType(st.slice(1, -1))
-        };
-    }
-
-    function parseStruct(st) {
-        const info = {
-            kind: 'struct',
-        };
-        const curlyBlockInd = st.findIndex(e=>e._block === '{');
-
-        if (curlyBlockInd === -1) { // forward declaration
-            info.name = st[1];
-
-            return info;
-        }
-
-        if (curlyBlockInd >= 2) {
-            if (curlyBlockInd > 2) {
-                throw new Error('expected { after struct name');
-            }
-
-            info.name = st[1];
-        }
-
-        info.members = st[curlyBlockInd].map(parseVardef);
-
-        return info;
-    }
-
-    function parseFunctionProto(st) {
-        let firstBrackInd = st.findIndex(e=>e._block === '(');
-        let secondBrackInd = st[firstBrackInd+1]?._block === '(' ? firstBrackInd + 1 : -1;
-
-        const argBlock = secondBrackInd > 0 ? st[secondBrackInd] : st[firstBrackInd];
-
-        const name = secondBrackInd > 0 ? st[firstBrackInd][0].slice(-1)[0] : st[firstBrackInd - 1];
-        const ptr = secondBrackInd > 0 ? st[firstBrackInd][0].filter(e=>e === '*').length : 0;
-        const retTypeMaxInd = secondBrackInd > 0 ? firstBrackInd - 1 : firstBrackInd - 2;
-
-        const info = {
-            kind: 'function',
-            name: name,
-            args: argBlock.map(parseVardef),
-            modifiers: [],
-            ptr
-        };
-        let offs = 0;
-
-        loop: while (offs < retTypeMaxInd) {
-            switch (st[offs]) {
-                case 'static':
-                case 'inline':
-                case 'extern':
-                    info.modifiers.push(st[offs]);
-                    break;
-                default:
-                    break loop;
-            }
-
-            offs++;
-        }
-
-        info.return = parseType(st.slice(offs, retTypeMaxInd+1));
-
-        return info;
-    }
-
-    function parseStatement(st) {
-        switch (st[0]) {
-            case 'typedef':
-                return parseTypedef(st);
-            case 'struct':
-                // A function returning a struct starts with the same word.
-                return st.some(e=>e._block === '(') ? parseFunctionProto(st) : parseStruct(st);
-            default:
-                return parseFunctionProto(st);
-        }
+        return { type, isTypedef, declarators };
     }
 
     const tokens = tokenize(header);
 
     filterComments(tokens);
     const [ statements ] = sepStatements(tokens);
-    const ast = statements.map(parseStatement);
 
-    return ast;
+    return statements.map(parseDeclaration);
 }
 
 // Canonical key for a C type name: word order in a multi-word type is not
@@ -397,10 +391,40 @@ class IncompleteStruct {
     }
 }
 
+// The pointers that a list of steps, see parseDeclarator(), starts with.
+function countStars(steps) {
+    const other = steps.findIndex(step => step !== '*');
+
+    return other === -1 ? steps.length : other;
+}
+
+// A function or a pointer to one, which is the same thing in a parameter.
+function isCallback(steps) {
+    return Boolean(steps.at(-1)?.params || (steps.at(-1) === '*' && steps.at(-2)?.params));
+}
+
+// The number between the brackets. Expressions and macros are not evaluated, and taking
+// a part of one would give the struct the wrong layout.
+function arrayLength(tokens, owner) {
+    if (tokens.length === 0) {
+        throw new Error(`unsized array member '${owner}' is not supported`);
+    }
+
+    const [ , digits ] = /^(0x[\da-f]+|0[0-7]*|[1-9]\d*)[ul]*$/i.exec(tokens.length === 1 ? tokens[0] : '') ?? [];
+    const length = digits === undefined ? 0 : parseInt(digits, /^0\d/.test(digits) ? 8 : undefined);
+
+    if (length === 0) {
+        throw new Error(`The length of the array '${owner}' must be a positive integer literal`);
+    }
+
+    return length;
+}
+
 // The translator needs the type constructors and the built-in type aliases from
 // ffi.js; taking them as arguments keeps this module importable from there
 // without a cycle.
-export default function buildAstToSymbols({ StructType, ArrayType, PointerType, setPointee, types, typeMap }) {
+export default function buildAstToSymbols(
+    { StructType, ArrayType, PointerType, setPointee, functionPointer, types, typeMap }) {
     // Turn a parsed header into a dlopen() symbol map plus the types the header
     // declared. Nothing here is bound to a library: dlopen() does the binding,
     // so header-declared functions get the same treatment (fast call path
@@ -410,14 +434,14 @@ export default function buildAstToSymbols({ StructType, ArrayType, PointerType, 
         // trailing stars. Seeded with the built-in types, of which char* and void*
         // are mapped to types of their own.
         const known = new Map();
-        // What each typedef stands for, as { name, ptr }. A typedef is another name for
+        // What each typedef stands for, as { name, steps }. A typedef is another name for
         // a type and not a type of its own, so it is resolved before anything is looked
         // up in `known`: with `typedef char *Text`, `Text *` is the same as `char **`.
         const typedefs = new Map();
         // What the header itself introduced, which is what the caller gets back: the
-        // name it was declared under -> { name, ptr }.
+        // name it was declared under -> { name, steps }.
         const declared = new Map();
-        let unnamedCnt = 0;
+        const unnamed = new Set();
 
         for (const [ t, aliases ] of typeMap) {
             for (const alias of aliases) {
@@ -427,43 +451,73 @@ export default function buildAstToSymbols({ StructType, ArrayType, PointerType, 
 
         const builtins = new Set(known.keys());
 
-        // The { name, ptr } of a parsed type, without typedefs. `owner` is what the type
-        // was written for, to name a struct that has no name.
-        function resolve(type, owner) {
-            const name = type.struct ? registerStruct(type.struct, owner) : formatTypeName(type.name);
-            const spelled = name + '*'.repeat(type.ptr);
-            const { name: base, ptr } = typedefs.get(name) ?? { name, ptr: 0 };
-
-            if (!known.has(base)) {
-                if (!base.startsWith('struct ')) {
-                    throw new Error(`Unknown type ${type.name}`);
-                }
-
-                known.set(base, new IncompleteStruct(base.slice('struct '.length)));
-            }
-
-            const resolved = { name: base, ptr: ptr + type.ptr };
-
-            if (type.ptr > 0 && !builtins.has(spelled) && (!type.struct || type.struct.name)) {
-                declared.set(spelled, resolved);
-            }
-
-            return resolved;
+        // The name under which `known` or `typedefs` has the type that a declaration
+        // starts with. `owner` is what it declares, to name a struct that has no name.
+        function typeName({ name, struct }, owner) {
+            return struct ? registerStruct(struct, owner) : formatTypeName(name);
         }
 
-        function typeOf({ name, ptr }) {
-            const key = name + '*'.repeat(ptr);
+        // Applies the steps of a declarator to that type. Returns { name, steps } without
+        // typedefs.
+        function resolve(name, steps) {
+            const alias = typedefs.get(name) ?? { name, steps: [] };
 
-            if (!known.has(key)) {
-                known.set(key, new PointerType(known.get(name), ptr));
+            if (!known.has(alias.name)) {
+                throw new Error(`Unknown type ${name}`);
             }
 
-            return known.get(key);
+            const stars = steps.slice(0, countStars(steps));
+            const spelled = name + stars.join('');
+
+            if (stars.length > 0 && !builtins.has(spelled) && !unnamed.has(name)) {
+                declared.set(spelled, { name: alias.name, steps: [ ...alias.steps, ...stars ] });
+            }
+
+            return { name: alias.name, steps: [ ...alias.steps, ...steps ] };
+        }
+
+        function typeOf({ name, steps }, owner) {
+            const step = steps.at(-1);
+
+            if (step === undefined) {
+                return known.get(name);
+            }
+
+            if (step === '*') {
+                const level = countStars(steps.toReversed());
+                const pointee = steps.slice(0, -level);
+
+                if (pointee.at(-1)?.params) {
+                    return level === 1 ? functionPointer : new PointerType(functionPointer, level - 1);
+                }
+
+                if (pointee.length > 0) {
+                    return new PointerType(typeOf({ name, steps: pointee }, owner), level);
+                }
+
+                const key = name + '*'.repeat(level);
+
+                if (!known.has(key)) {
+                    known.set(key, new PointerType(known.get(name), level));
+                }
+
+                return known.get(key);
+            }
+
+            if (step.array) {
+                const element = valueType({ name, steps: steps.slice(0, -1) }, owner);
+                const length = arrayLength(step.array, owner);
+
+                // The first dimension is the outermost array: `int[2][3]` has two `int[3]`.
+                return new ArrayType(element, length, element.name.replace(/(\[\d+\])*$/, `[${length}]$&`));
+            }
+
+            throw new Error(`'${owner}' is a function, which is not a value`);
         }
 
         // The type of something that holds a value: a member, an argument or a result.
         function valueType(type, owner) {
-            const t = typeOf(resolve(type, owner));
+            const t = typeOf(type, owner);
 
             if (t instanceof IncompleteStruct) {
                 throw new Error(`Incomplete type struct ${t.name}`);
@@ -472,43 +526,72 @@ export default function buildAstToSymbols({ StructType, ArrayType, PointerType, 
             return t;
         }
 
-        // Returns the name that the struct has in `known`.
-        function registerStruct(st, owner) {
-            const tag = st.name ?? `__unnamed_struct_${owner}_${unnamedCnt++}`;
-            const name = `struct ${tag}`;
-
-            if (st.name) {
-                declared.set(name, { name, ptr: 0 });
+        // An array and a function are passed as a pointer.
+        function paramType({ name, steps }, owner) {
+            if (isCallback(steps)) {
+                return types.jscallback();
             }
 
+            return valueType({ name, steps: steps.at(-1)?.array ? steps.with(-1, '*') : steps }, owner);
+        }
+
+        function paramTypes(params, owner) {
+            const resolved = params.map(({ type, name, steps }) => resolve(typeName(type, name), steps));
+            const isVoid = ({ name, steps }) => name === 'void' && steps.length === 0;
+
+            // `f(void)` has no parameters.
+            if (params.length === 1 && params[0].name === undefined && isVoid(resolved[0])) {
+                return [];
+            }
+
+            if (resolved.some(isVoid)) {
+                throw new Error(`'${owner}' has a parameter of type void`);
+            }
+
+            return resolved.map(type => paramType(type, owner));
+        }
+
+        function resultType(type, owner) {
+            if (type.steps.at(-1)?.array) {
+                throw new Error(`'${owner}' returns an array`);
+            }
+
+            const t = valueType(type, owner);
+
+            // The same, but one that dlopen() has a fast path for.
+            return t === functionPointer ? types.pointer : t;
+        }
+
+        // Returns the name that the struct has in `known`.
+        function registerStruct(st, owner) {
+            const tag = st.name ?? `__unnamed_struct_${owner}_${unnamed.size}`;
+            const name = `struct ${tag}`;
+
             if (!st.members) {
-                resolve({ name, ptr: 0 });
+                if (!known.has(name)) {
+                    known.set(name, new IncompleteStruct(tag));
+                }
 
                 return name;
             }
 
+            if (st.name) {
+                declared.set(name, { name, steps: [] });
+            } else {
+                unnamed.add(name);
+            }
+
             const fields = [];
 
-            for (const m of st.members) {
-                if (m.type.kind === 'type') {
-                    let t = valueType(m.type, m.name);
+            for (const { type, declarators } of st.members) {
+                if (declarators.length === 0) {
+                    throw new Error(`struct ${tag} has a member without a name`);
+                }
 
-                    // Array members (e.g. `char name[16]`) must keep their full
-                    // width; otherwise the struct size and every following
-                    // offset are computed as if the field were a single element.
-                    const arr = m.arr ?? m.type.arr;
+                const base = typeName(type, declarators[0].name);
 
-                    if (arr !== undefined) {
-                        if (arr === true) {
-                            throw new Error(`unsized array member '${m.name}' is not supported`);
-                        }
-
-                        t = new ArrayType(t, arr, `${t.name ?? m.type.name}[${arr}]`);
-                    }
-
-                    fields.push([ m.name, t ]);
-                } else {
-                    throw new Error('unhandled member type: ' + m.type.kind);
+                for (const { name: field, steps } of declarators) {
+                    fields.push([ field, valueType(resolve(base, steps), field) ]);
                 }
             }
 
@@ -530,27 +613,24 @@ export default function buildAstToSymbols({ StructType, ArrayType, PointerType, 
             return name;
         }
 
-        for (const e of ast) {
-            switch (e.kind) {
-                case 'typedef':
-                    if (e.child.kind === 'type') {
-                        const target = resolve(e.child, e.name);
+        const functions = new Map();
 
-                        typedefs.set(e.name, target);
-                        declared.set(e.name, target);
-                    } else if (e.child.kind === 'function') {
-                        const name = e.name || e.child.name;
+        for (const { type, isTypedef, declarators } of ast) {
+            const base = typeName(type, declarators[0]?.name);
 
-                        known.set(name, types.jscallback());
-                        declared.set(name, { name, ptr: 0 });
-                    } else {
-                        throw new Error('unsupported typedef: ' + JSON.stringify(e));
-                    }
+            if (declarators.length === 0 && type.struct.name) { // struct foo;
+                declared.set(base, { name: base, steps: [] });
+            }
 
-                    break;
-                case 'struct':
-                    registerStruct(e);
-                    break;
+            for (const { name, steps } of declarators) {
+                const resolved = resolve(base, steps);
+
+                if (isTypedef) {
+                    typedefs.set(name, resolved);
+                    declared.set(name, resolved);
+                } else {
+                    functions.set(name, resolved);
+                }
             }
         }
 
@@ -558,15 +638,26 @@ export default function buildAstToSymbols({ StructType, ArrayType, PointerType, 
 
         // After all types, since a prototype can come before the definition of a struct
         // that it takes or returns by value.
-        for (const e of ast) {
-            if (e.kind === 'function') {
-                symbols[e.name] = {
-                    returns: valueType(e.return),
-                    args: e.args.map(p => valueType(p.type)),
-                };
+        for (const [ symbol, { name, steps } ] of functions) {
+            const { params, variadic } = steps.at(-1) ?? {};
+
+            if (!params) {
+                throw new Error(`'${symbol}' is not a function, use dlopen() to bind a variable`);
             }
+
+            if (variadic) {
+                throw new Error(`'${symbol}' is variadic, use dlopen() to bind it for the arguments of a call`);
+            }
+
+            symbols[symbol] = {
+                returns: resultType({ name, steps: steps.slice(0, -1) }, symbol),
+                args: paramTypes(params, symbol),
+            };
         }
 
-        return { symbols, types: new Map([ ...declared ].map(([ name, type ]) => [ name, typeOf(type) ])) };
+        const declaredTypes = [ ...declared ].map(([ name, type ]) =>
+            [ name, isCallback(type.steps) ? types.jscallback() : typeOf(type, name) ]);
+
+        return { symbols, types: new Map(declaredTypes) };
     };
 }
