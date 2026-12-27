@@ -50,6 +50,7 @@ class ReadlineInterface {
     #cursor = 0;
     #historyArr = [];
     #historyIndex = 0;
+    #historyDraft = '';
     #pending = null;
     #lineQueue = [];
     #lastLine = '';
@@ -779,7 +780,7 @@ class ReadlineInterface {
     #previousHistory() {
         if (this.#historyIndex > 0) {
             if (this.#historyIndex === this.#historyArr.length) {
-                this.#historyArr.push(this.#line);
+                this.#historyDraft = this.#line;
             }
 
             this.#historyIndex--;
@@ -789,9 +790,9 @@ class ReadlineInterface {
     }
 
     #nextHistory() {
-        if (this.#historyIndex < this.#historyArr.length - 1) {
+        if (this.#historyIndex < this.#historyArr.length) {
             this.#historyIndex++;
-            this.#line = this.#historyArr[this.#historyIndex];
+            this.#line = this.#historyArr[this.#historyIndex] ?? this.#historyDraft;
             this.#cursor = this.#line.length;
         }
     }
@@ -1003,20 +1004,22 @@ class ReadlineInterface {
     }
 
     #controlC() {
-        if (this.#onInterrupt) {
-            this.#thisFun = 'controlC';
-
-            if (this.#onInterrupt(this.#lastFun === 'controlC')) {
-                return ABORT;
-            }
-        }
+        const canceled = this.#line;
 
         this.#puts('\n');
         this.#line = '';
         this.#cursor = 0;
-        this.#lastLine = '';
-        this.#lastCursorPos = 0;
-        this.#printPrompt();
+        this.#historyDraft = '';
+        this.#multilineBuffer = '';
+
+        if (this.#onInterrupt) {
+            this.#prompt = this.#onInterrupt(canceled) ?? this.#prompt;
+        }
+
+        // Without a readline() in progress, the next one prints the prompt.
+        if (this.#prompted) {
+            this.#printPrompt();
+        }
     }
 
     #controlD() {
@@ -1228,6 +1231,7 @@ class ReadlineInterface {
         this.#cursor = 0;
         this.#lastLine = '';
         this.#lastCursorPos = 0;
+        this.#historyIndex = this.#historyArr.length;
         this.#prompted = false;
 
         if (this.#pending) {

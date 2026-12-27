@@ -179,6 +179,9 @@ splitting distinct behaviors into separate `test-*.js` files (e.g. `test-fetch-h
 file is easier to run in isolation (`neko run tests/test-foo.js`) and makes a failure point
 directly at the behavior that broke.
 
+Interactive behavior is tested on a real terminal with `tests/helpers/terminal.js`. It needs `python3`;
+without it, and on Windows, these tests do nothing.
+
 ### Feature-gated tests
 
 When a test file requires a feature that can be compiled out (e.g. `BUILD_WITH_WASM=OFF`),

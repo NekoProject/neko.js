@@ -135,6 +135,8 @@ Running `neko` with no subcommand on a TTY starts an interactive read-eval-print
 neko
 ```
 
+A command that isn't finished continues on the next line. `Ctrl-C` cancels it, and quits when pressed twice with nothing typed. `Ctrl-D` on an empty line quits, too.
+
 Lines starting with `.` are directives rather than JavaScript:
 
 | Directive | Description |

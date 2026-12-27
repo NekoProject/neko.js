@@ -148,7 +148,7 @@ jobs:
       MIMALLOC: ${{ matrix.mimalloc }}
     steps:
     - name: Prepare
-      run: apk add git build-base cmake linux-headers libffi-dev --update-cache
+      run: apk add git build-base cmake linux-headers libffi-dev python3 --update-cache
     - uses: actions/checkout@v7
       with:
         submodules: recursive

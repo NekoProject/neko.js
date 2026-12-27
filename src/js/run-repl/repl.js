@@ -111,6 +111,7 @@ const ps1 = '> ';
 const ps2 = '  ... ';
 
 let evalTime = 0;
+let quitOnInterrupt = false;
 
 let rl;
 
@@ -589,14 +590,20 @@ rl = createInterface({
     historySize: 1000,
     completer: getCompletions,
     colorize: showColors && tjs.stdin.isTerminal ? colorizeLine : null,
-    onInterrupt(repeated) {
-        if (repeated) {
+    onInterrupt(canceled) {
+        if (canceled || mexpr) {
+            quitOnInterrupt = false;
+        } else if (quitOnInterrupt) {
             exit(0);
+        } else {
+            puts('(Press Ctrl-C again to quit)\n');
+            quitOnInterrupt = true;
         }
 
-        puts('\n(Press Ctrl-C again to quit)\n');
+        mexpr = '';
+        pstate = '';
 
-        return true;
+        return getPrompt();
     },
 });
 
@@ -612,6 +619,7 @@ while (true) {
         break;
     }
 
+    quitOnInterrupt = false;
     await handleCmd(line);
 }
 
