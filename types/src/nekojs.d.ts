@@ -1199,8 +1199,8 @@ declare global {
              * HTTP/2 and HTTP/3 that is any method, over HTTP/1.1 only the ones
              * in Node's `http.METHODS`: any other gets a 400 response, and so do
              * a header name with characters that are not allowed and a `Host` that
-             * makes no valid URL. `CONNECT` gets a 405 response. The handler is not
-             * called for these.
+             * is not just a host with an optional port. `CONNECT` gets a 405
+             * response. The handler is not called for these.
              */
             fetch: FetchHandler;
             /** Port to listen on. Defaults to `0` (random available port). */

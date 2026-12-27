@@ -18,10 +18,11 @@ await using server = neko.serve({
     },
 });
 
-for (const host of [ 'a b', 'x:99999', '[::1', 'user@x' ]) {
+for (const host of [ 'a b', 'x:99999', '[::1', 'user@x', 'x\\admin?', 'x/admin', 'x?', 'x#' ]) {
     const answer = await rawHttp1(server.port, [
         'GET /a HTTP/1.1', `Host: ${host}`, 'Connection: Upgrade', 'Upgrade: websocket', 'Sec-WebSocket-Version: 13',
-        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', '', '',
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', '',
+        'GET /a HTTP/1.1', `Host: ${host}`, 'Connection: close', '', '',
     ].join('\r\n'));
 
     assert.eq(answer.split('\r\n')[0], 'HTTP/1.1 400 Bad Request', `Host: ${host}`);

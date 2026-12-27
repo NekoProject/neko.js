@@ -2,7 +2,8 @@ import assert from 'neko:assert';
 
 import { rawHttp1 } from './helpers/raw-http1.js';
 
-// The Host is up to the client. With one that makes no URL there is no Request to give the handler.
+// The Host is up to the client. With one that makes no URL there is no Request to give the handler, and
+// one that would be more than the host in it could make another path of that of the request.
 
 const urls = [];
 
@@ -16,7 +17,7 @@ await using server = neko.serve({
     },
 });
 
-for (const host of [ 'a b', 'x:99999', '[::1', 'user@x' ]) {
+for (const host of [ 'a b', 'x:99999', '[::1', 'user@x', 'x\\admin?', 'x/admin', 'x?', 'x#' ]) {
     for (const [ line, body ] of [ [ 'GET /a', '' ], [ 'POST /a', '3\r\none\r\n0\r\n\r\n' ] ]) {
         const framing = body ? 'Transfer-Encoding: chunked\r\n' : '';
         const answers = await rawHttp1(server.port,
@@ -28,4 +29,4 @@ for (const host of [ 'a b', 'x:99999', '[::1', 'user@x' ]) {
     }
 }
 
-assert.deepEqual(urls, Array(8).fill('http://x/next'), 'the handler is not called');
+assert.deepEqual(urls, Array(16).fill('http://x/next'), 'the handler is not called');

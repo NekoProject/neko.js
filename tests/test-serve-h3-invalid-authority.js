@@ -20,7 +20,7 @@ await using server = neko.serve({
     },
 });
 
-for (const authority of [ 'a b', 'x:99999', '[::1' ]) {
+for (const authority of [ 'a b', 'x:99999', '[::1', 'x\\admin?', 'x/admin', 'x?', 'x#' ]) {
     for (const request of [ { authority }, { authority, method: 'POST', body: [ 'one' ] } ]) {
         const { body } = await requestOverH3(server.port, { request });
 

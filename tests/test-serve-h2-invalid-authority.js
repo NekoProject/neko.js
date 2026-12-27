@@ -19,7 +19,7 @@ await using server = neko.serve({
     },
 });
 
-for (const authority of [ 'a b', 'x:99999', '[::1' ]) {
+for (const authority of [ 'a b', 'x:99999', '[::1', 'x\\admin?', 'x/admin', 'x?', 'x#' ]) {
     assert.eq(await rawH2Request(server.port, 'GET', '/', [], { authority }), 'Bad Request', authority);
     assert.eq(await rawH2Request(server.port, 'POST', '/', [ 'one', 'end' ], { authority }), 'Bad Request',
         `${authority}, with a body`);

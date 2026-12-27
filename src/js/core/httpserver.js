@@ -14,6 +14,10 @@ const kConnectionHeaders = new Set([
     'connection', 'http2-settings', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade',
 ]);
 
+// uri-host [ ":" port ] (RFC 9110 §7.2). Any other character could make a part of the path from the rest of
+// the host, or of the query from the path.
+const kAuthority = /^(?:[\w.~!$&'()*+,;=%-]+|\[[\da-f:.]+\])(?::\d*)?$/i;
+
 // Pending WebSocket upgrade IDs are attached to the Request handed to the user.
 // Request is a foreign class we don't own, so a WeakMap is used rather than a
 // `#private` field on a wrapper.
@@ -415,6 +419,11 @@ class Server {
             const headers = Server.#parseHeaders(headersArr);
             const host = headers.get('host') || 'localhost';
             const scheme = this.#isTLS ? 'https' : 'http';
+
+            // An upgrade gets here with any target.
+            if (!kAuthority.test(host) || !url.startsWith('/')) {
+                return null;
+            }
 
             request = new Request(`${scheme}://${host}${url}`, {
                 method: body ? 'POST' : 'GET',
