@@ -745,6 +745,9 @@ declare module 'neko:ffi'{
          * it, `'s_test*'` for a pointer to it. Words in a multi-word type name
          * are sorted, since their order is not significant in C.
          *
+         * A struct that is declared but not defined can only be pointed at:
+         * reading its `size` throws a `TypeError`.
+         *
          * Use these to build arguments, e.g.
          * `Pointer.createRef(types.get('struct test'), { a: 1 })`.
          */

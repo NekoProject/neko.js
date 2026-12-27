@@ -260,6 +260,12 @@ export function parseCProto(header) {
         };
         const curlyBlockInd = st.findIndex(e=>e._block === '{');
 
+        if (curlyBlockInd === -1) { // forward declaration
+            info.name = st[1];
+
+            return info;
+        }
+
         if (curlyBlockInd >= 2) {
             if (curlyBlockInd > 2) {
                 throw new Error('expected { after struct name');
@@ -316,7 +322,8 @@ export function parseCProto(header) {
             case 'typedef':
                 return parseTypedef(st);
             case 'struct':
-                return parseStruct(st);
+                // A function returning a struct starts with the same word.
+                return st.some(e=>e._block === '(') ? parseFunctionProto(st) : parseStruct(st);
             default:
                 return parseFunctionProto(st);
         }
@@ -361,21 +368,55 @@ function formatTypeName(name) {
     return name;
 }
 
+// A struct that the header mentions without defining it, C's incomplete type. A
+// pointer to one is an opaque handle. Everything else needs the layout, which only
+// the library knows.
+class IncompleteStruct {
+    #name;
+
+    constructor(name) {
+        this.#name = name;
+    }
+    get name() {
+        return this.#name;
+    }
+    get size() {
+        return this.#fail();
+    }
+    get ffiType() {
+        return this.#fail();
+    }
+    toBuffer() {
+        return this.#fail();
+    }
+    fromBuffer() {
+        return this.#fail();
+    }
+    #fail() {
+        throw new TypeError(`struct ${this.#name} is an incomplete type, the header does not define it`);
+    }
+}
+
 // The translator needs the type constructors and the built-in type aliases from
 // ffi.js; taking them as arguments keeps this module importable from there
 // without a cycle.
-export default function buildAstToSymbols({ StructType, ArrayType, PointerType, types, typeMap }) {
+export default function buildAstToSymbols({ StructType, ArrayType, PointerType, setPointee, types, typeMap }) {
     // Turn a parsed header into a dlopen() symbol map plus the types the header
     // declared. Nothing here is bound to a library: dlopen() does the binding,
     // so header-declared functions get the same treatment (fast call path
     // included) as hand-written symbol definitions.
     return function astToSymbols(ast) {
-        // Every type name resolvable while translating, seeded with the built-in
-        // aliases. `declared` is the subset the header itself introduced, which
-        // is what the caller gets back.
+        // Every type translated so far, by name and with the pointer level as
+        // trailing stars. Seeded with the built-in types, of which char* and void*
+        // are mapped to types of their own.
         const known = new Map();
+        // What each typedef stands for, as { name, ptr }. A typedef is another name for
+        // a type and not a type of its own, so it is resolved before anything is looked
+        // up in `known`: with `typedef char *Text`, `Text *` is the same as `char **`.
+        const typedefs = new Map();
+        // What the header itself introduced, which is what the caller gets back: the
+        // name it was declared under -> { name, ptr }.
         const declared = new Map();
-        const symbols = {};
         let unnamedCnt = 0;
 
         for (const [ t, aliases ] of typeMap) {
@@ -384,50 +425,73 @@ export default function buildAstToSymbols({ StructType, ArrayType, PointerType, 
             }
         }
 
-        function registerType(name, type) {
-            name = formatTypeName(name);
-            known.set(name, type);
-            declared.set(name, type);
+        const builtins = new Set(known.keys());
+
+        // The { name, ptr } of a parsed type, without typedefs. `owner` is what the type
+        // was written for, to name a struct that has no name.
+        function resolve(type, owner) {
+            const name = type.struct ? registerStruct(type.struct, owner) : formatTypeName(type.name);
+            const spelled = name + '*'.repeat(type.ptr);
+            const { name: base, ptr } = typedefs.get(name) ?? { name, ptr: 0 };
+
+            if (!known.has(base)) {
+                if (!base.startsWith('struct ')) {
+                    throw new Error(`Unknown type ${type.name}`);
+                }
+
+                known.set(base, new IncompleteStruct(base.slice('struct '.length)));
+            }
+
+            const resolved = { name: base, ptr: ptr + type.ptr };
+
+            if (type.ptr > 0 && !builtins.has(spelled) && (!type.struct || type.struct.name)) {
+                declared.set(spelled, resolved);
+            }
+
+            return resolved;
         }
 
-        function getType(name, ptr = 0) {
-            let ffiType = known.get(formatTypeName(name+('*').repeat(ptr)));
+        function typeOf({ name, ptr }) {
+            const key = name + '*'.repeat(ptr);
 
-            if (ffiType) {
-                // look for type specific pointer type first, currently used to map char* to string and void* to pointer
-                return ffiType;
+            if (!known.has(key)) {
+                known.set(key, new PointerType(known.get(name), ptr));
             }
 
-            ffiType = known.get(formatTypeName(name));
-
-            if (!ffiType) {
-                throw new Error(`Unknown type ${name}`);
-            }
-
-            if (ptr > 0) {
-                const t = new PointerType(ffiType, ptr);
-
-                registerType(name+('*').repeat(ptr), t);
-
-                return t;
-            }
-
-            return ffiType;
+            return known.get(key);
         }
 
-        function registerStruct(regname, st) {
+        // The type of something that holds a value: a member, an argument or a result.
+        function valueType(type, owner) {
+            const t = typeOf(resolve(type, owner));
+
+            if (t instanceof IncompleteStruct) {
+                throw new Error(`Incomplete type struct ${t.name}`);
+            }
+
+            return t;
+        }
+
+        // Returns the name that the struct has in `known`.
+        function registerStruct(st, owner) {
+            const tag = st.name ?? `__unnamed_struct_${owner}_${unnamedCnt++}`;
+            const name = `struct ${tag}`;
+
+            if (st.name) {
+                declared.set(name, { name, ptr: 0 });
+            }
+
+            if (!st.members) {
+                resolve({ name, ptr: 0 });
+
+                return name;
+            }
+
             const fields = [];
 
             for (const m of st.members) {
                 if (m.type.kind === 'type') {
-                    let t;
-
-                    if (m.type.struct) {
-                        registerStruct(m.type.struct.name, m.type.struct);
-                        t = getType('struct '+m.type.struct.name, m.type.ptr);
-                    } else {
-                        t = getType(m.type.name, m.type.ptr);
-                    }
+                    let t = valueType(m.type, m.name);
 
                     // Array members (e.g. `char name[16]`) must keep their full
                     // width; otherwise the struct size and every following
@@ -448,47 +512,61 @@ export default function buildAstToSymbols({ StructType, ArrayType, PointerType, 
                 }
             }
 
-            const stt = new StructType(
-                fields,
-                st.name ? st.name : `__unnamed_struct_${regname}_${unnamedCnt++}`,
-                st.align
-            );
+            const type = new StructType(fields, tag);
+            const incomplete = known.get(name);
 
-            registerType(regname, stt);
+            known.set(name, type);
 
-            return stt;
+            // A pointer to the struct can be older than its definition, and always is if
+            // it is one of its members.
+            if (incomplete) {
+                for (const t of known.values()) {
+                    if (t instanceof PointerType && t.type === incomplete) {
+                        setPointee(t, type);
+                    }
+                }
+            }
+
+            return name;
         }
 
         for (const e of ast) {
             switch (e.kind) {
                 case 'typedef':
                     if (e.child.kind === 'type') {
-                        if (e.child.struct) {
-                            registerStruct(e.name ?? 'struct '+e.child.struct.name, e.child.struct);
-                            registerType(e.name, getType(e.name ?? 'struct '+e.child.struct.name, e.child.ptr));
-                        } else {
-                            registerType(e.name, getType(e.child.name));
-                        }
+                        const target = resolve(e.child, e.name);
+
+                        typedefs.set(e.name, target);
+                        declared.set(e.name, target);
                     } else if (e.child.kind === 'function') {
-                        registerType(e.name || e.child.name, types.jscallback());
+                        const name = e.name || e.child.name;
+
+                        known.set(name, types.jscallback());
+                        declared.set(name, { name, ptr: 0 });
                     } else {
                         throw new Error('unsupported typedef: ' + JSON.stringify(e));
                     }
 
                     break;
                 case 'struct':
-                    registerStruct('struct '+e.name, e);
-                    break;
-
-                case 'function':
-                    symbols[e.name] = {
-                        returns: getType(e.return.name, e.return.ptr),
-                        args: e.args.map(p => getType(p.type.name, p.type.ptr)),
-                    };
+                    registerStruct(e);
                     break;
             }
         }
 
-        return { symbols, types: declared };
+        const symbols = {};
+
+        // After all types, since a prototype can come before the definition of a struct
+        // that it takes or returns by value.
+        for (const e of ast) {
+            if (e.kind === 'function') {
+                symbols[e.name] = {
+                    returns: valueType(e.return),
+                    args: e.args.map(p => valueType(p.type)),
+                };
+            }
+        }
+
+        return { symbols, types: new Map([ ...declared ].map(([ name, type ]) => [ name, typeOf(type) ])) };
     };
 }

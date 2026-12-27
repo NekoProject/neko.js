@@ -977,9 +977,29 @@ close();
 The parser understands scalar types, pointers, fixed-size array members,
 structs, typedefs and function pointers (registered as callbacks). A typedef is
 keyed under its own name as well (`types.get('p_t')`), and a pointer type the
-header used under the name with the stars (`types.get('p_t*')`). Since the
-header is parsed at runtime, the resulting signatures are opaque to TypeScript —
-declare the symbols by hand if you want them typed.
+header used under the name with the stars (`types.get('p_t*')`). It is the very
+type it stands for, so `typedef char *text` converts to and from a JS string just
+as `char *` does. Since the header is parsed at runtime, the resulting signatures
+are opaque to TypeScript — declare the symbols by hand if you want them typed.
+
+A struct the header only declares is an opaque handle: functions take and return
+a [`Pointer`](#typed-pointers) to it, which you can pass on but not `deref()`.
+
+```javascript
+const { symbols, close } = dlopenCProto('c', `
+    typedef struct dir DIR;
+    DIR *opendir(const char *name);
+    int closedir(DIR *dir);
+`);
+
+const dir = symbols.opendir('.');
+
+if (!dir.isNull) {
+    symbols.closedir(dir);
+}
+
+close();
+```
 
 A struct from that map is a [`StructType`](#where-structtype-still-fits): it
 marshals plain objects as an argument or a return value, but it knows nothing of

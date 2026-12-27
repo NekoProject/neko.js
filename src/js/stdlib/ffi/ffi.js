@@ -357,9 +357,19 @@ export class Pointer {
     }
 }
 
+// Module-private setter for the type a PointerType points at. A C header can use a
+// pointer to a struct before it defines the struct, see ffiutils.js.
+let setPointee;
+
 export class PointerType extends AdvancedType {
     #level;
     #type;
+
+    static {
+        setPointee = (pointerType, type) => {
+            pointerType.#type = type;
+        };
+    }
 
     constructor(type, level = 1) {
         super(types.pointer || type, {
@@ -556,7 +566,7 @@ export class JSCallback {
     }
 }
 
-const astToSymbols = buildAstToSymbols({ StructType, ArrayType, PointerType, types, typeMap });
+const astToSymbols = buildAstToSymbols({ StructType, ArrayType, PointerType, setPointee, types, typeMap });
 
 const typeAliases = {
     void: types.void,
