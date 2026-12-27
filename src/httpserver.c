@@ -76,6 +76,12 @@ static const char *tjs_http_version_name(TJSHttpVersion v) {
     }
 }
 
+/* How long an HTTP/1.x client has to send the headers of a request, and all of
+ * it: Node's headersTimeout and requestTimeout. Over HTTP/2 and HTTP/3 a request
+ * may take as long as it likes, as with Node's http2. */
+#define TJS_HTTP_HEADERS_TIMEOUT_SECS 60
+#define TJS_HTTP_REQUEST_TIMEOUT_SECS 300
+
 /*
  * Per-request state, managed by us (not by lws per_session_data_size).
  */
@@ -776,6 +782,14 @@ static TJSHttpRequest *tjs_http_new_request(TJSHttpServer *s, struct lws *wsi) {
                               !strcasecmp(connection, "keep-alive");
     }
 
+    if (req->http_version < TJS_HTTP_2) {
+        /* Also when there is none: that of the last request on the connection
+         * goes on if it was answered before its body was complete. */
+        lws_set_timer_usecs(wsi,
+                            lws_http_request_has_body(wsi) ? TJS_HTTP_REQUEST_TIMEOUT_SECS * LWS_US_PER_SEC
+                                                           : LWS_SET_TIMER_USEC_CANCEL);
+    }
+
     HASH_ADD(hh, s->active_requests, id, sizeof(req->id), req);
     return req;
 }
@@ -1116,6 +1130,10 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                 return -1;
             }
 
+            if (req->http_version < TJS_HTTP_2) {
+                lws_set_timer_usecs(wsi, LWS_SET_TIMER_USEC_CANCEL);
+            }
+
             if (req->chunked) {
                 if (req->streaming) {
                     tjs_http_mark_stream_idle_ok(req);
@@ -1149,6 +1167,15 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             int must_close = lws_http_transaction_completed(wsi);
             tjs_http_req_remove(s, req);
             return must_close ? -1 : 0;
+        }
+
+        case LWS_CALLBACK_TIMER: {
+            /* An HTTP/1.x client takes too long for the body of its request. */
+            TJSHttpRequest *req = (TJSHttpRequest *) lws_wsi_user(wsi);
+            if (req && !req->responded) {
+                lws_return_http_status(wsi, HTTP_STATUS_REQUEST_TIMEOUT, NULL);
+            }
+            return -1;
         }
 
         case LWS_CALLBACK_WSI_DESTROY:
@@ -1510,6 +1537,8 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
      * a URL apart. */
     vhost_info.server_raw_uri = 1;
     vhost_info.server_upgrade_optional = 1;
+    vhost_info.timeout_secs_ah_idle = TJS_HTTP_HEADERS_TIMEOUT_SECS;
+    vhost_info.http_body_piece_secs = LWS_HTTP_BODY_PIECE_SECS_NONE;
     vhost_info.no_extended_connect = 1;
 
     /* Configure TLS if cert/key were provided. */
@@ -1571,6 +1600,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
         qinfo.http_body_min_rate = LWS_HTTP_BODY_MIN_RATE_NONE;
         qinfo.server_any_http_method = 1;
         qinfo.server_raw_uri = 1;
+        qinfo.http_body_piece_secs = LWS_HTTP_BODY_PIECE_SECS_NONE;
         qinfo.no_extended_connect = 1;
         qinfo.server_ssl_cert_mem = s->ssl_cert_mem;
         qinfo.server_ssl_cert_mem_len = (unsigned int) strlen(s->ssl_cert_mem);
