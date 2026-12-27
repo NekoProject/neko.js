@@ -51,6 +51,8 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 
 Over HTTP/1.1 a connection carries one response at a time, so each request made while the others are busy opens another connection. As in Node.js there is no limit on how many: to send many requests to one server, start only so many of them at once.
 
+Each connection takes a file descriptor. When it starts, neko raises the soft limit on them (`ulimit -Sn`) to the hard limit, as Node.js does. Programs started with `neko.spawn()` inherit the raised limit.
+
 Each [Worker](https://developer.mozilla.org/en-US/docs/Web/API/Worker) has its own connections.
 
 ## Web Crypto (SubtleCrypto)

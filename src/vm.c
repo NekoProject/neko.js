@@ -37,6 +37,8 @@
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
+#else
+#include <sys/resource.h>
 #endif
 
 #ifdef NDEBUG
@@ -1046,6 +1048,41 @@ static void tjs__restore_console_output_cp(void) {
 }
 #endif
 
+#ifndef _WIN32
+/* Every connection takes a descriptor, and the soft limit is often low (256 on
+ * macOS, 1024 on Linux) only for the sake of programs that use select(). Raise
+ * it as far as the hard limit allows, like Node does. */
+static void tjs__raise_fd_limit(void) {
+    struct rlimit lim;
+
+    if (getrlimit(RLIMIT_NOFILE, &lim) != 0 || lim.rlim_cur == lim.rlim_max) {
+        return;
+    }
+
+    rlim_t min = lim.rlim_max;
+    rlim_t max = lim.rlim_max;
+
+    /* macOS has no hard limit by default, but refuses more than its
+     * kern.maxfilesperproc: search for what it takes. */
+    if (lim.rlim_max == RLIM_INFINITY) {
+        min = lim.rlim_cur;
+        max = 1 << 20;
+        if (min >= max) {
+            return;
+        }
+    }
+
+    do {
+        lim.rlim_cur = min + (max - min) / 2;
+        if (setrlimit(RLIMIT_NOFILE, &lim) != 0) {
+            max = lim.rlim_cur;
+        } else {
+            min = lim.rlim_cur;
+        }
+    } while (min + 1 < max);
+}
+#endif
+
 void TJS_Initialize(int argc, char **argv) {
     CHECK_EQ(0, uv_replace_allocator(tjs__malloc, tjs__realloc, tjs__calloc, tjs__free));
 
@@ -1093,6 +1130,10 @@ void TJS_Initialize(int argc, char **argv) {
 
 #ifdef SIGPIPE
     signal(SIGPIPE, SIG_IGN);
+#endif
+
+#ifndef _WIN32
+    tjs__raise_fd_limit();
 #endif
 }
 
