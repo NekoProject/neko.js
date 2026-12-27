@@ -1,4 +1,5 @@
 import { c } from './color.js';
+import { characterWidth, textWidth } from './width.js';
 
 // --- Utility functions ---
 
@@ -33,6 +34,10 @@ function isWord(ch) {
          (ch >= '0' && ch <= '9') || ch === '_' || ch === '$');
 }
 
+function isMark(line, index) {
+    return index < line.length && characterWidth(String.fromCodePoint(line.codePointAt(index))) === 0;
+}
+
 const TAB_SIZE = 8;
 
 /**
@@ -48,12 +53,14 @@ function advance({ row, column }, text, width) {
         } else if (character === '\t') {
             column = Math.max(column, Math.min(column - column % TAB_SIZE + TAB_SIZE, width - 1));
         } else {
-            if (column === width) {
+            const columns = characterWidth(character);
+
+            if (column + columns > width) {
                 row++;
                 column = 0;
             }
 
-            column++;
+            column += columns;
         }
     }
 
@@ -439,14 +446,18 @@ class ReadlineInterface {
         const line = this.#line;
 
         if (line !== this.#lastLine) {
-            // Without colors, what is before the cursor can stay if it is the same.
-            if (this.#colorize || !line.startsWith(this.#lastLine.substring(0, this.#lastCursorPos))) {
+            // Without colors, what is before the cursor can stay if it is the same. A mark after the
+            // cursor belongs to the character before it, though.
+            if (this.#colorize || !line.startsWith(this.#lastLine.substring(0, this.#lastCursorPos)) ||
+                isMark(line, this.#lastCursorPos) || isMark(this.#lastLine, this.#lastCursorPos)) {
                 this.#moveTo(this.#lineStart);
                 this.#lastCursorPos = 0;
             }
 
             const text = line.substring(this.#lastCursorPos);
 
+            // Erases before writing, because a wide character that doesn't fit into a row skips its
+            // last column.
             this.#print(text, `\x1b[J${this.#colorizeLine(text)}`);
             this.#lastLine = line;
             this.#lastCursorPos = line.length;
@@ -616,7 +627,7 @@ class ReadlineInterface {
             let maxWidth = 0;
 
             for (let m = 0; m < tab.length; m++) {
-                maxWidth = Math.max(maxWidth, tab[m].length);
+                maxWidth = Math.max(maxWidth, textWidth(tab[m]));
             }
 
             maxWidth += 2;
@@ -637,7 +648,7 @@ class ReadlineInterface {
                     let entry = tab[idx];
 
                     if (col !== nCols - 1) {
-                        entry = entry.padEnd(maxWidth);
+                        entry += ' '.repeat(maxWidth - textWidth(entry));
                     }
 
                     this.#puts(entry);

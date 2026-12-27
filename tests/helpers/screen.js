@@ -1,3 +1,7 @@
+// Independent of the table in neko:readline, and enough for the tests.
+const wide = /[\p{Script=Han}\p{Script=Hiragana}\p{Emoji_Presentation}\uff01-\uff60]/u;
+const combining = /[\p{Mn}\u200d]/u;
+
 /**
  * The part of a terminal that shows what a neko:readline interface writes, to tell where the
  * cursor ends up. It never scrolls.
@@ -23,6 +27,21 @@ export class Screen {
         Object.defineProperty(this.output, 'width', { value: columns });
     }
 
+    /**
+     * Returns what a terminal shows after text was written, and where the next character goes.
+     */
+    static layout(columns, text) {
+        const screen = new Screen(columns);
+
+        screen.#write(text);
+
+        if (screen.#wrapPending) {
+            screen.#moveTo(screen.#row + 1, 0);
+        }
+
+        return { rows: screen.rows, cursor: screen.cursor };
+    }
+
     get rows() {
         return this.#rows.map(row => Array.from(row, character => character ?? ' ').join('').trimEnd());
     }
@@ -42,16 +61,30 @@ export class Screen {
     }
 
     #put(character) {
-        if (this.#wrapPending) {
+        const width = wide.test(character) ? 2 : 1;
+        const row = this.#rows[this.#row];
+
+        if (combining.test(character)) {
+            // The second column of a wide character is an empty string.
+            const column = row.findLastIndex((cell, i) => cell && (i < this.#column || this.#wrapPending));
+
+            row[column] += character;
+
+            return;
+        }
+
+        // A wide character leaves the last column as it is if it doesn't fit.
+        if (this.#wrapPending || this.#column + width > this.#columns) {
             this.#moveTo(this.#row + 1, 0);
         }
 
-        this.#rows[this.#row][this.#column] = character;
+        this.#rows[this.#row].splice(this.#column, width, character, ...Array(width - 1).fill(''));
 
-        if (this.#column === this.#columns - 1) {
+        if (this.#column + width === this.#columns) {
+            this.#column = this.#columns - 1;
             this.#wrapPending = true;
         } else {
-            this.#column++;
+            this.#column += width;
         }
     }
 
