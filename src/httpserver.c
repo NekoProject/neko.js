@@ -632,6 +632,28 @@ static void tjs_http_request_received(struct lws *wsi, TJSHttpRequest *req) {
     }
 }
 
+static int tjs_http_write_head(TJSHttpRequest *req, uint8_t *head, size_t len) {
+    unsigned char *p = head + LWS_PRE;
+    enum lws_write_protocol wp = LWS_WRITE_HTTP_HEADERS;
+
+    if (req->http_version != TJS_HTTP_2) {
+        return lws_write(req->wsi, p, len, wp) < 0 ? -1 : 0;
+    }
+
+    /* What doesn't fit in one frame follows in CONTINUATION frames. lws puts the
+     * header of each before p, over the end of the one it has just written. */
+    while (len > TJS_HTTP_WRITE_CHUNK_SIZE) {
+        if (lws_write(req->wsi, p, TJS_HTTP_WRITE_CHUNK_SIZE, wp | LWS_WRITE_NO_FIN) < 0) {
+            return -1;
+        }
+        p += TJS_HTTP_WRITE_CHUNK_SIZE;
+        len -= TJS_HTTP_WRITE_CHUNK_SIZE;
+        wp = LWS_WRITE_HTTP_HEADERS_CONTINUATION;
+    }
+
+    return lws_write(req->wsi, p, len, wp) < 0 ? -1 : 0;
+}
+
 /*
  * Write the next piece of a response, or as much of it as the connection can
  * flush per writable callback, and ask for another callback if there is more.
@@ -647,9 +669,9 @@ static int tjs_http_write_next(JSContext *ctx, TJSHttpRequest *req) {
     TJSHttpPendingWrite *pw = list_entry(req->pending_writes.next, TJSHttpPendingWrite, link);
 
     if (pw->is_head) {
-        int r = lws_write(wsi, pw->data + LWS_PRE, pw->len, LWS_WRITE_HTTP_HEADERS);
+        int r = tjs_http_write_head(req, pw->data, pw->len);
         tjs_http_free_write(JS_GetRuntime(ctx), pw);
-        if (r < 0) {
+        if (r) {
             return -1;
         }
 
@@ -1722,9 +1744,6 @@ static TJSHttpRequest *tjs_http_find_request(TJSHttpServer *s, uint64_t req_id) 
     return req;
 }
 
-/* Max size for response header buffer.  Matches Node.js / Deno default. */
-#define TJS_MAX_HEADER_SIZE 16384
-
 /* Advertise HTTP/3 to h1/h2 (TCP) clients via Alt-Svc so they can discover and
  * upgrade to the QUIC listener on the same port. Not emitted on h3 responses
  * (the client is already on h3). */
@@ -1742,6 +1761,169 @@ static int tjs_http_add_altsvc(TJSHttpServer *s, TJSHttpRequest *req, unsigned c
                                        n,
                                        p,
                                        end);
+}
+
+typedef struct {
+    const char *name;
+    const char *value;
+    size_t value_len;
+} TJSHttpHeader;
+
+/* Room for the parts of a response head that are not in its headers array: the
+ * status, content-length, alt-svc and the like. */
+#define TJS_HTTP_HEAD_BASE_SIZE 512
+/* What a header takes besides its name and its value, in any of the encodings. */
+#define TJS_HTTP_HEADER_OVERHEAD 16
+
+/* Add everything that belongs in the head of a response. Returns the name of the
+ * first header that could not be added, or NULL if they all could. */
+static const char *tjs_http_add_headers(TJSHttpServer *s,
+                                        TJSHttpRequest *req,
+                                        int status,
+                                        const TJSHttpHeader *headers,
+                                        size_t n_headers,
+                                        bool streaming,
+                                        size_t content_length,
+                                        unsigned char **p,
+                                        unsigned char *end) {
+    struct lws *wsi = req->wsi;
+    bool has_content_length = false;
+
+    /* A streaming response ends with its stream over HTTP/2 and HTTP/3, and with
+     * the last chunk over HTTP/1.1, so the connection can be used again. */
+    if (streaming && req->http_version != TJS_HTTP_1_1) {
+        if (lws_add_http_common_headers(wsi, (unsigned int) status, NULL, LWS_ILLEGAL_HTTP_CONTENT_LEN, p, end)) {
+            return "status";
+        }
+    } else if (lws_add_http_header_status(wsi, (unsigned int) status, p, end)) {
+        return "status";
+    }
+
+    if (streaming && req->http_version == TJS_HTTP_1_1 &&
+        lws_add_http_header_by_token(wsi,
+                                     WSI_TOKEN_HTTP_TRANSFER_ENCODING,
+                                     (const unsigned char *) "chunked",
+                                     7,
+                                     p,
+                                     end)) {
+        return "transfer-encoding";
+    }
+
+    if (tjs_http_add_altsvc(s, req, p, end)) {
+        return "alt-svc";
+    }
+
+    for (size_t i = 0; i < n_headers; i++) {
+        const TJSHttpHeader *h = &headers[i];
+
+        if (!strcasecmp(h->name, "content-length")) {
+            has_content_length = true;
+        }
+
+        if (lws_add_http_header_by_name(wsi,
+                                        (const unsigned char *) h->name,
+                                        (const unsigned char *) h->value,
+                                        (int) h->value_len,
+                                        p,
+                                        end)) {
+            return h->name;
+        }
+    }
+
+    if (!streaming && !has_content_length &&
+        lws_add_http_header_content_length(wsi, (lws_filepos_t) content_length, p, end)) {
+        return "content-length";
+    }
+
+    return NULL;
+}
+
+/*
+ * Compose the head of a response, of whatever size it is.
+ * js_headers: [[name, value], ...]
+ * streaming: the body follows in chunks
+ * content_length: the length of the body otherwise
+ *
+ * Returns a js_malloc()ed buffer, the head after LWS_PRE bytes of padding, or
+ * NULL with an exception pending. Nothing was sent then, so the request can be
+ * answered with something else.
+ */
+static uint8_t *tjs_http_compose_head(JSContext *ctx,
+                                      TJSHttpServer *s,
+                                      TJSHttpRequest *req,
+                                      int status,
+                                      JSValue js_headers,
+                                      bool streaming,
+                                      size_t content_length,
+                                      size_t *head_len) {
+    int64_t n_headers;
+    if (JS_GetLength(ctx, js_headers, &n_headers)) {
+        return NULL;
+    }
+
+    uint8_t *buf = NULL;
+    size_t size = LWS_PRE + TJS_HTTP_HEAD_BASE_SIZE;
+    TJSHttpHeader *headers = js_mallocz(ctx, sizeof(*headers) * ((size_t) n_headers + 1));
+    if (!headers) {
+        return NULL;
+    }
+
+    for (int64_t i = 0; i < n_headers; i++) {
+        JSValue pair = JS_GetPropertyInt64(ctx, js_headers, i);
+        JSValue js_name = JS_GetPropertyUint32(ctx, pair, 0);
+        JSValue js_value = JS_GetPropertyUint32(ctx, pair, 1);
+        size_t name_len = 0;
+
+        headers[i].name = JS_ToCStringLen(ctx, &name_len, js_name);
+        headers[i].value = JS_ToCStringLen(ctx, &headers[i].value_len, js_value);
+        JS_FreeValue(ctx, js_name);
+        JS_FreeValue(ctx, js_value);
+        JS_FreeValue(ctx, pair);
+        if (!headers[i].name || !headers[i].value) {
+            goto done;
+        }
+
+        size += name_len + headers[i].value_len + TJS_HTTP_HEADER_OVERHEAD;
+    }
+
+    /* lws counts in int. */
+    if (size > INT32_MAX) {
+        JS_ThrowRangeError(ctx, "response headers too large");
+        goto done;
+    }
+
+    buf = js_malloc(ctx, size);
+    if (!buf) {
+        goto done;
+    }
+
+    unsigned char *start = buf + LWS_PRE;
+    unsigned char *p = start;
+    unsigned char *end = buf + size - 1;
+    const char *bad =
+        tjs_http_add_headers(s, req, status, headers, (size_t) n_headers, streaming, content_length, &p, end);
+    if (!bad && lws_finalize_http_header(req->wsi, &p, end)) {
+        bad = "end";
+    }
+
+    if (bad) {
+        /* There is room for all of them, so lws refused what is in it, eg, a
+         * control character. */
+        JS_ThrowTypeError(ctx, "invalid response header: %s", bad);
+        js_free(ctx, buf);
+        buf = NULL;
+        goto done;
+    }
+
+    *head_len = (size_t) (p - start);
+
+done:
+    for (int64_t i = 0; i < n_headers; i++) {
+        JS_FreeCString(ctx, headers[i].name);
+        JS_FreeCString(ctx, headers[i].value);
+    }
+    js_free(ctx, headers);
+    return buf;
 }
 
 /* The response can't be completed. The client must learn that, or it would take
@@ -1820,119 +2002,34 @@ static JSValue tjs_httpserver_send_response(JSContext *ctx, JSValue this_val, in
         return JS_EXCEPTION;
     }
 
-    /* Find the request by ID. */
     int64_t req_id;
-    if (JS_ToInt64(ctx, &req_id, argv[0])) {
+    int status;
+    if (JS_ToInt64(ctx, &req_id, argv[0]) || JS_ToInt32(ctx, &status, argv[1])) {
         return JS_EXCEPTION;
     }
 
     TJSHttpRequest *req = tjs_http_find_request(s, req_id);
-
     if (!req || req->responded || req->failed) {
         return JS_UNDEFINED; /* Request already handled or gone. */
-    }
-
-    req->responded = true;
-
-    /* Parse status. */
-    int status;
-    if (JS_ToInt32(ctx, &status, argv[1])) {
-        return JS_EXCEPTION;
-    }
-
-    /* Build response headers with LWS_PRE padding. */
-    size_t hdr_buf_size = LWS_PRE + TJS_MAX_HEADER_SIZE;
-    unsigned char *header_buf = js_malloc(ctx, hdr_buf_size);
-    if (!header_buf) {
-        return JS_ThrowOutOfMemory(ctx);
-    }
-    unsigned char *start = &header_buf[LWS_PRE];
-    unsigned char *p = start;
-    unsigned char *end = header_buf + hdr_buf_size - 1;
-
-    if (lws_add_http_header_status(req->wsi, (unsigned int) status, &p, end)) {
-        js_free(ctx, header_buf);
-        return JS_ThrowPlainError(ctx, "failed to add status header");
-    }
-
-    if (tjs_http_add_altsvc(s, req, &p, end)) {
-        js_free(ctx, header_buf);
-        return JS_ThrowPlainError(ctx, "failed to add alt-svc header");
-    }
-
-    /* Iterate headers array. */
-    bool has_content_length = false;
-
-    if (JS_IsArray(argv[2])) {
-        int64_t headers_len;
-        JS_GetLength(ctx, argv[2], &headers_len);
-
-        for (int64_t i = 0; i < headers_len; i++) {
-            JSValue pair = JS_GetPropertyUint32(ctx, argv[2], i);
-            JSValue name_val = JS_GetPropertyUint32(ctx, pair, 0);
-            JSValue value_val = JS_GetPropertyUint32(ctx, pair, 1);
-
-            const char *name = JS_ToCString(ctx, name_val);
-            size_t value_len;
-            const char *value = JS_ToCStringLen(ctx, &value_len, value_val);
-
-            if (name && value) {
-                if (strcasecmp(name, "content-length") == 0) {
-                    has_content_length = true;
-                }
-
-                if (lws_add_http_header_by_name(req->wsi,
-                                                (const unsigned char *) name,
-                                                (const unsigned char *) value,
-                                                (int) value_len,
-                                                &p,
-                                                end)) {
-                    JS_FreeCString(ctx, name);
-                    JS_FreeCString(ctx, value);
-                    JS_FreeValue(ctx, name_val);
-                    JS_FreeValue(ctx, value_val);
-                    JS_FreeValue(ctx, pair);
-                    js_free(ctx, header_buf);
-                    return JS_ThrowPlainError(ctx, "failed to add response header");
-                }
-            }
-
-            JS_FreeCString(ctx, name);
-            JS_FreeCString(ctx, value);
-            JS_FreeValue(ctx, name_val);
-            JS_FreeValue(ctx, value_val);
-            JS_FreeValue(ctx, pair);
-        }
     }
 
     const uint8_t *body = NULL;
     size_t body_len = 0;
     if (!JS_IsNull(argv[3]) && tjs_http_get_bytes(ctx, argv[3], &body, &body_len)) {
-        js_free(ctx, header_buf);
         return JS_EXCEPTION;
     }
 
-    /* Add content-length unless the user already provided one. */
-    if (!has_content_length) {
-        if (lws_add_http_header_content_length(req->wsi, (lws_filepos_t) body_len, &p, end)) {
-            js_free(ctx, header_buf);
-            return JS_ThrowPlainError(ctx, "failed to add content-length header");
-        }
+    size_t head_len;
+    uint8_t *head = tjs_http_compose_head(ctx, s, req, status, argv[2], false, body_len, &head_len);
+    if (!head) {
+        return JS_EXCEPTION;
     }
 
-    /* Finalize headers. */
-    if (lws_finalize_http_header(req->wsi, &p, end)) {
-        js_free(ctx, header_buf);
-        return JS_ThrowPlainError(ctx, "failed to finalize headers");
-    }
-
-    size_t hdr_len = p - start;
-
-    TJSHttpPendingWrite *head_pw = tjs_http_new_write(ctx, header_buf, hdr_len);
+    TJSHttpPendingWrite *head_pw = tjs_http_new_write(ctx, head, head_len);
     /* Without a body too: it is the last write that completes the transaction. */
     TJSHttpPendingWrite *body_pw = head_pw ? tjs_http_new_write(ctx, NULL, body_len) : NULL;
     if (!body_pw) {
-        js_free(ctx, header_buf);
+        js_free(ctx, head);
         js_free(ctx, head_pw);
         return JS_EXCEPTION;
     }
@@ -1943,6 +2040,7 @@ static JSValue tjs_httpserver_send_response(JSContext *ctx, JSValue this_val, in
         memcpy(body_pw->data + LWS_PRE, body, body_len);
     }
 
+    req->responded = true;
     tjs_http_queue_write(req, head_pw);
     tjs_http_queue_write(req, body_pw);
 
@@ -1966,7 +2064,8 @@ static JSValue tjs_httpserver_send_headers(JSContext *ctx, JSValue this_val, int
     }
 
     int64_t req_id;
-    if (JS_ToInt64(ctx, &req_id, argv[0])) {
+    int status;
+    if (JS_ToInt64(ctx, &req_id, argv[0]) || JS_ToInt32(ctx, &status, argv[1])) {
         return JS_EXCEPTION;
     }
 
@@ -1976,106 +2075,26 @@ static JSValue tjs_httpserver_send_headers(JSContext *ctx, JSValue this_val, int
         return JS_FALSE;
     }
 
-    req->responded = true;
-    req->streaming = true;
-
-    int status;
-    if (JS_ToInt32(ctx, &status, argv[1])) {
+    size_t head_len;
+    uint8_t *head = tjs_http_compose_head(ctx, s, req, status, argv[2], true, 0, &head_len);
+    if (!head) {
         return JS_EXCEPTION;
     }
 
-    /* Build headers with LWS_PRE padding. */
-    size_t hdr_buf_size = LWS_PRE + TJS_MAX_HEADER_SIZE;
-    unsigned char *header_buf = js_malloc(ctx, hdr_buf_size);
-    if (!header_buf) {
-        return JS_ThrowOutOfMemory(ctx);
-    }
-    unsigned char *start = &header_buf[LWS_PRE];
-    unsigned char *p = start;
-    unsigned char *end = header_buf + hdr_buf_size - 1;
-
-    /* Streaming response of unknown length. Over a multiplexed protocol (HTTP/2
-     * or HTTP/3) the body is framed as DATA frames terminated by END_STREAM, so
-     * lws's common-headers path (which adds neither Content-Length nor
-     * Connection for a mux stream) is right. Over HTTP/1.1 that path would add
-     * "Connection: close" (lws close-delimits unknown-length h1 responses),
-     * which prevents keep-alive/pipelining. So for h1 we frame the body
-     * ourselves with Transfer-Encoding: chunked and keep the connection
-     * reusable. */
-    if (req->http_version != TJS_HTTP_1_1) {
-        if (lws_add_http_common_headers(req->wsi, (unsigned int) status, NULL, LWS_ILLEGAL_HTTP_CONTENT_LEN, &p, end)) {
-            js_free(ctx, header_buf);
-            return JS_ThrowPlainError(ctx, "failed to add status header");
-        }
-    } else {
-        req->chunked_response = true;
-        if (lws_add_http_header_status(req->wsi, (unsigned int) status, &p, end) ||
-            lws_add_http_header_by_token(req->wsi,
-                                         WSI_TOKEN_HTTP_TRANSFER_ENCODING,
-                                         (const unsigned char *) "chunked",
-                                         7,
-                                         &p,
-                                         end)) {
-            js_free(ctx, header_buf);
-            return JS_ThrowPlainError(ctx, "failed to add status header");
-        }
-    }
-
-    if (tjs_http_add_altsvc(s, req, &p, end)) {
-        js_free(ctx, header_buf);
-        return JS_ThrowPlainError(ctx, "failed to add alt-svc header");
-    }
-
-    /* Add custom headers from the array. */
-    if (JS_IsArray(argv[2])) {
-        int64_t headers_len;
-        JS_GetLength(ctx, argv[2], &headers_len);
-
-        for (int64_t i = 0; i < headers_len; i++) {
-            JSValue pair = JS_GetPropertyUint32(ctx, argv[2], i);
-            JSValue name_val = JS_GetPropertyUint32(ctx, pair, 0);
-            JSValue value_val = JS_GetPropertyUint32(ctx, pair, 1);
-
-            const char *name = JS_ToCString(ctx, name_val);
-            size_t value_len;
-            const char *value = JS_ToCStringLen(ctx, &value_len, value_val);
-
-            if (name && value) {
-                if (lws_add_http_header_by_name(req->wsi,
-                                                (const unsigned char *) name,
-                                                (const unsigned char *) value,
-                                                (int) value_len,
-                                                &p,
-                                                end)) {
-                    JS_FreeCString(ctx, name);
-                    JS_FreeCString(ctx, value);
-                    JS_FreeValue(ctx, name_val);
-                    JS_FreeValue(ctx, value_val);
-                    JS_FreeValue(ctx, pair);
-                    js_free(ctx, header_buf);
-                    return JS_ThrowPlainError(ctx, "failed to add response header");
-                }
-            }
-
-            JS_FreeCString(ctx, name);
-            JS_FreeCString(ctx, value);
-            JS_FreeValue(ctx, name_val);
-            JS_FreeValue(ctx, value_val);
-            JS_FreeValue(ctx, pair);
-        }
-    }
-
-    /* Finalize and write headers in one call. */
-    if (lws_finalize_write_http_header(req->wsi, start, &p, end)) {
-        js_free(ctx, header_buf);
-        return JS_ThrowPlainError(ctx, "failed to write response headers");
+    req->responded = true;
+    req->streaming = true;
+    req->chunked_response = req->http_version == TJS_HTTP_1_1;
+    int r = tjs_http_write_head(req, head, head_len);
+    js_free(ctx, head);
+    if (r) {
+        tjs_http_response_failed(ctx, req);
+        return JS_FALSE;
     }
 
     if (req->body_complete) {
         tjs_http_mark_stream_idle_ok(req);
     }
 
-    js_free(ctx, header_buf);
     return JS_TRUE;
 }
 

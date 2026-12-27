@@ -1,8 +1,7 @@
 // A client that makes one HTTP/3 request, and can do what fetch() can't: present
 // a certificate, or send a request as it is told to. It is as small as RFC 9000,
-// 9001 and 8446 let it be: it does not verify the server, and neither
-// acknowledges packets nor sends any again. So none may get lost, and the answer
-// has to fit in a few packets.
+// 9001 and 8446 let it be: it does not verify the server, and never sends a
+// packet again. So none may get lost or come out of order.
 
 import { deadline } from './deadline.js';
 import {
@@ -97,10 +96,13 @@ function parseSettings(data) {
  * [ name, value ]. Its body is a list of strings, each a DATA frame, and goes out in one with the
  * headers. A path of null leaves out :scheme too, as a CONNECT does.
  *
- * Returns { body } of the answer and the { settings } of the server by their ID, with { reset } the
- * error code instead of a body if the server resets the stream, or 'refused' if it closes the
+ * Returns { head, body } of the answer and the { settings } of the server by their ID, with { reset }
+ * the error code instead if the server resets the stream, or 'refused' if it closes the
  * connection with a TLS alert. The request goes out right behind the client's half of the handshake,
  * so before the client can know whether the server takes its certificate.
+ *
+ * head is the header block as it came: neko.serve encodes nothing in it, so the names and values that
+ * are not in the static table of QPACK can be found in it.
  */
 export async function requestOverH3(port, { cert, key, request } = {}) {
     const socket = await neko.connect('udp', '127.0.0.1', port);
@@ -137,7 +139,8 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
             extension(57, 0x0f, vec(1, scid), ...[ 4, 5, 6, 7 ].map(credit),
                 0x08, vec(1, varint(100)), 0x09, vec(1, varint(100)))));
 
-    let handshake, clientSecret, serverSecret, requestContext;
+    let handshake, clientSecret, serverSecret, requestContext, appKeys;
+    let nextPacket = 0;
 
     async function onMessage(m) {
         if (m[0] === 2 /* ServerHello */) {
@@ -163,8 +166,8 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
             transcript = bytes(transcript, m);
 
             const master = await nextSecret(handshake, zeros);
-            const appKeys = await packetKeys(await secretNow(master, 'c ap traffic'));
 
+            appKeys = await packetKeys(await secretNow(master, 'c ap traffic'));
             readKeys[APPLICATION] = await packetKeys(await secretNow(master, 's ap traffic'));
 
             const flight = [];
@@ -183,8 +186,8 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
 
             await send(await seal(await packetKeys(clientSecret), longHeader(HANDSHAKE, dcid, scid, frame), 0, frame));
 
-            for (const [ pn, frames ] of requestPackets(port, request).entries()) {
-                await send(await seal(appKeys, bytes(0x41, dcid), pn, frames));
+            for (const frames of requestPackets(port, request)) {
+                await send(await seal(appKeys, bytes(0x41, dcid), nextPacket++, frames));
             }
         } else if (m[0] !== 4 /* NewSessionTicket */) {
             transcript = bytes(transcript, m);
@@ -277,10 +280,13 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
             return;
         }
 
-        const body = parseH3Frames(streams.get(0)?.data ?? none).filter(([ type ]) => type === 0)
+        const text = wanted => parseH3Frames(streams.get(0)?.data ?? none).filter(([ type ]) => type === wanted)
             .map(([ , data ]) => new TextDecoder().decode(data)).toArray().join('');
 
-        return { settings: parseSettings(settings), ...reset === undefined ? { body } : { reset } };
+        return {
+            settings: parseSettings(settings),
+            ...reset === undefined ? { head: text(1), body: text(0) } : { reset },
+        };
     }
 
     const padded = bytes(cryptoFrame(0, hello), new Uint8Array(1200 - hello.length));
@@ -299,7 +305,14 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
                     throw new Error('the packets of the server came out of order');
                 }
 
-                const { frames } = await open(readKeys[type], packet, pnPos);
+                const { pn, frames } = await open(readKeys[type], packet, pnPos);
+
+                if (type === APPLICATION) {
+                    // Or the server stops after the first few packets of a long answer.
+                    const ack = bytes(0x02, varint(pn), 0, 0, varint(pn) /* and all before */);
+
+                    await send(await seal(appKeys, bytes(0x41, dcid), nextPacket++, ack));
+                }
 
                 for (const [ frame, first, body, offset ] of parseFrames(frames)) {
                     if (frame === 0x06) {
