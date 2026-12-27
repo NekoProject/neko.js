@@ -18,19 +18,11 @@ const TJS_HOME = getTjsHome();
 /**
  * For the CLI and for TPK apps, which are extracted into the home directory
  * anyway. A program made with `neko compile` must not leave files in its user's
- * home, so it uses MEMORY_COOKIE_JAR.
+ * home, so it doesn't call this, and its cookies are only in memory.
  */
 function setupCookieJar() {
     core.setCookieJarPath(path.join(ensureTjsHome(), 'cookies.txt'));
 }
-
-/**
- * lws fails every request with credentials when it has no jar path, and it has
- * no option for a jar in memory. But when it can't open the jar, it keeps the
- * cookies in memory, so this is a path where no file can be created. On Windows
- * it is in a directory that doesn't exist.
- */
-const MEMORY_COOKIE_JAR = '/dev/null/cookies.txt';
 
 /**
  * CA bundle override.
@@ -201,7 +193,6 @@ const isBundled = await (async () => {
 
         const bytecode = tjs.engine.deserialize(buf);
 
-        core.setCookieJarPath(MEMORY_COOKIE_JAR);
         setupCACerts(TJS_CA_BUNDLE);
 
         await tjs.engine.evalBytecode(bytecode);

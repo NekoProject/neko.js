@@ -671,9 +671,10 @@ static void tjs__lws_init(TJSRuntime *qrt) {
     void *foreign_loops[1] = { &qrt->loop };
     info.foreign_loops = foreign_loops;
 
-    /* Cookie jar is context-level in lws, must be set here. It may be NULL for
-     * runtimes not created through run-main (embedders): lws then doesn't persist cookies. */
+    /* Cookie jar is context-level in lws, must be set here. Without a path, the cookies
+     * are kept in memory: in programs made with `neko compile` and for embedders. */
     info.http_nsc_filepath = qrt->lws.cookie_jar_path;
+    info.http_nsc_in_memory = qrt->lws.cookie_jar_path == NULL;
     info.log_cx = &qrt->lws.log_cx;
 
     qrt->lws.ctx = lws_create_context(&info);

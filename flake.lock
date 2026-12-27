@@ -20,17 +20,17 @@
     "libwebsockets": {
       "flake": false,
       "locked": {
-        "lastModified": 1798376004,
-        "narHash": "sha256-OuZT7Vm5wbdWeqskDD4oNTqEqABZcW0x62UO1uhPHN8=",
+        "lastModified": 1798377035,
+        "narHash": "sha256-Bmy6KQTNomMueFs7P8aLlLdKOZvvZuz/d5m4TaGrfRk=",
         "owner": "orz-forks",
         "repo": "libwebsockets",
-        "rev": "508c0a1d7add66bd29d0c19e97fc7387f3588b29",
+        "rev": "97a1b1b881aa8893720bd0e61b27bb85a26dd737",
         "type": "github"
       },
       "original": {
         "owner": "orz-forks",
         "repo": "libwebsockets",
-        "rev": "508c0a1d7add66bd29d0c19e97fc7387f3588b29",
+        "rev": "97a1b1b881aa8893720bd0e61b27bb85a26dd737",
         "type": "github"
       }
     },
