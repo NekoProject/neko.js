@@ -75,6 +75,22 @@ static tjs_builtin_t builtins[] = {
     { NULL, NULL, 0 },
 };
 
+const char *tjs__find_public_builtin(const char *name) {
+    static const char internal_prefix[] = "internal/";
+
+    if (strncmp(internal_prefix, name, strlen(internal_prefix)) == 0) {
+        return NULL;
+    }
+
+    for (tjs_builtin_t *p = builtins; p->name != NULL; ++p) {
+        if (strcmp(p->name + strlen("tjs:"), name) == 0) {
+            return p->name;
+        }
+    }
+
+    return NULL;
+}
+
 JSModuleDef *tjs__load_builtin(JSContext *ctx, const char *name) {
     tjs_builtin_t *item = NULL;
 

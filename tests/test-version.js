@@ -4,6 +4,7 @@ import assert from 'tjs:assert';
 assert.ok(tjs.version, 'tjs.version is defined');
 assert.ok(tjs.engine.versions, 'tjs.versions is defined');
 assert.ok(tjs.engine.versions.tjs, 'tjs is defined');
+assert.eq(tjs.engine.versions.neko, tjs.engine.versions.tjs, 'neko and tjs have the same version');
 assert.ok(tjs.engine.versions.lws, 'lws is defined');
 assert.ok(tjs.engine.versions.quickjs, 'quickjs is defined');
 assert.ok(tjs.engine.versions.uv, 'uv is defined');
