@@ -444,6 +444,14 @@ static char *tjs__dup_module_name(JSContext *ctx, const char *name) {
     return js_strdup(ctx, name);
 }
 
+static bool tjs__is_internal_module(const char *name) {
+    return strncmp(name, "tjs:internal/", 13) == 0;
+}
+
+static void tjs__throw_internal_module(JSContext *ctx, const char *name) {
+    JS_ThrowReferenceError(ctx, "module '%s' is not exposed to user code", name);
+}
+
 char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *name, void *opaque) {
     char *filename, *p;
     const char *r;
@@ -454,9 +462,15 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
      * run-repl/worker-bootstrap bundles, the stdlib tjs: modules, and the
      * synthesized internal modules — all of which carry a 'tjs:' module
      * name). User files have file:// or http(s):// URLs and never match. */
-    if (strncmp(name, "tjs:internal/", 13) == 0 && base_name && strncmp(base_name, "tjs:", 4) != 0) {
-        JS_ThrowReferenceError(ctx, "module '%s' is not exposed to user code", name);
-        return NULL;
+    if (tjs__is_internal_module(name)) {
+        if (base_name && strncmp(base_name, "tjs:", 4) != 0) {
+            tjs__throw_internal_module(ctx, name);
+            return NULL;
+        }
+        /* User code writes the import map, so it doesn't apply here: neko:path exports
+         * what it imports from tjs:internal/path, and a builtin module that fails to
+         * load aborts the process. */
+        return js_strdup(ctx, name);
     }
 
     if (name[0] != '.') {
@@ -474,6 +488,11 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
                 const char *resolved = JS_ToCString(ctx, result);
                 JS_FreeValue(ctx, result);
                 if (!resolved) {
+                    return NULL;
+                }
+                if (tjs__is_internal_module(resolved)) {
+                    tjs__throw_internal_module(ctx, resolved);
+                    JS_FreeCString(ctx, resolved);
                     return NULL;
                 }
                 char *ret = tjs__is_file_url(resolved) ? tjs__file_url_to_path(ctx, resolved)
@@ -550,6 +569,14 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
      * normalize it to the platform native separator.
      */
     tjs__normalize_pathsep(filename);
+
+    /* './tjs:internal/x' in a file run as 'main.js' ends up here, because the
+     * importer's name has no directory to put in front. */
+    if (tjs__is_internal_module(filename)) {
+        tjs__throw_internal_module(ctx, filename);
+        js_free(ctx, filename);
+        return NULL;
+    }
 
     return filename;
 }
