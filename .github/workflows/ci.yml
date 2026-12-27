@@ -95,7 +95,7 @@ jobs:
       # instead of stalling the job. timeout-minutes must be a whole number;
       # the runner truncates fractions (0.5 -> 0 = no timeout).
       timeout-minutes: 2
-      run: ./build/tjs bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
+      run: ./build/neko bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
     - name: Test it
       run: make test
     - name: Test it (advanced)
@@ -129,7 +129,7 @@ jobs:
       # instead of stalling the job. timeout-minutes must be a whole number;
       # the runner truncates fractions (0.5 -> 0 = no timeout).
       timeout-minutes: 2
-      run: ./build/tjs bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
+      run: ./build/neko bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
     - name: Test it
       run: make test
     - name: Test it (advanced)
@@ -162,7 +162,7 @@ jobs:
       # instead of stalling the job. timeout-minutes must be a whole number;
       # the runner truncates fractions (0.5 -> 0 = no timeout).
       timeout-minutes: 2
-      run: ./build/tjs bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
+      run: ./build/neko bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
     - name: Test it
       run: make test
   build-windows:
@@ -215,13 +215,13 @@ jobs:
       timeout-minutes: 2
       run: |
         $env:PATH = "${{ github.workspace }}\build\${{ matrix.buildType }};${{ github.workspace }}\vcpkg\installed\x64-windows\bin;$env:PATH"
-        .\build\${{ matrix.buildType }}\tjs.exe bundle tests\helpers\bundle-input.js $env:TEMP\warm.js
+        .\build\${{ matrix.buildType }}\neko.exe bundle tests\helpers\bundle-input.js $env:TEMP\warm.js
         Remove-Item $env:TEMP\warm.js -ErrorAction SilentlyContinue
     - name: Test
       run: |
         $env:PATH = "${{ github.workspace }}\build\${{ matrix.buildType }};${{ github.workspace }}\vcpkg\installed\x64-windows\bin;$env:PATH"
-        if ("${{ matrix.buildType }}" -eq "Debug") { $env:TJS_TEST_TIMEOUT = "120000" }
-        .\build\${{ matrix.buildType }}\tjs.exe test tests/
+        if ("${{ matrix.buildType }}" -eq "Debug") { $env:NEKO_TEST_TIMEOUT = "120000" }
+        .\build\${{ matrix.buildType }}\neko.exe test tests/
   build-android:
     name: Android (${{ matrix.abi }}, ${{ matrix.buildType }})
     runs-on: ubuntu-latest
@@ -276,9 +276,9 @@ jobs:
       # instead of stalling the job. timeout-minutes must be a whole number;
       # the runner truncates fractions (0.5 -> 0 = no timeout).
       timeout-minutes: 2
-      run: ./build/tjs bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
+      run: ./build/neko bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
     - name: Test
-      run: ./build/tjs --stack-size 8388608 --wasm-stack-size 2097152 test tests/
+      run: ./build/neko --stack-size 8388608 --wasm-stack-size 2097152 test tests/
   asan-macos:
     name: ASAN (macOS)
     runs-on: macos-15
@@ -301,9 +301,9 @@ jobs:
       # instead of stalling the job. timeout-minutes must be a whole number;
       # the runner truncates fractions (0.5 -> 0 = no timeout).
       timeout-minutes: 2
-      run: ./build/tjs bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
+      run: ./build/neko bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
     - name: Test
-      run: ./build/tjs --stack-size 8388608 --wasm-stack-size 2097152 test tests/
+      run: ./build/neko --stack-size 8388608 --wasm-stack-size 2097152 test tests/
   asan-windows:
     name: ASAN (Windows)
     runs-on: windows-latest
@@ -347,17 +347,17 @@ jobs:
         $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
         $clangDir = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\x64" -Directory | Select-Object -Last 1
         $env:PATH = "$clangDir;${{ github.workspace }}\build\RelWithDebInfo;${{ github.workspace }}\vcpkg\installed\x64-windows\bin;$env:PATH"
-        .\build\RelWithDebInfo\tjs.exe bundle tests\helpers\bundle-input.js $env:TEMP\warm.js
+        .\build\RelWithDebInfo\neko.exe bundle tests\helpers\bundle-input.js $env:TEMP\warm.js
         Remove-Item $env:TEMP\warm.js -ErrorAction SilentlyContinue
     - name: Test
       env:
         ASAN_OPTIONS: detect_leaks=0:detect_odr_violation=0:abort_on_error=1:halt_on_error=1
-        TJS_TEST_TIMEOUT: "120000"
+        NEKO_TEST_TIMEOUT: "120000"
       run: |
         $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
         $clangDir = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\x64" -Directory | Select-Object -Last 1
         $env:PATH = "$clangDir;${{ github.workspace }}\build\RelWithDebInfo;${{ github.workspace }}\vcpkg\installed\x64-windows\bin;$env:PATH"
-        .\build\RelWithDebInfo\tjs.exe --stack-size 8388608 --wasm-stack-size 2097152 test tests/
+        .\build\RelWithDebInfo\neko.exe --stack-size 8388608 --wasm-stack-size 2097152 test tests/
   ubsan-linux:
     name: UBSAN (Linux)
     runs-on: ubuntu-latest
@@ -385,11 +385,11 @@ jobs:
       # instead of stalling the job. timeout-minutes must be a whole number;
       # the runner truncates fractions (0.5 -> 0 = no timeout).
       timeout-minutes: 2
-      run: ./build/tjs bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
+      run: ./build/neko bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
     - name: Test
       env:
         UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:suppressions=${{ github.workspace }}/ubsan.supp
-      run: ./build/tjs test tests/
+      run: ./build/neko test tests/
   ubsan-macos:
     name: UBSAN (macOS)
     runs-on: macos-15
@@ -410,11 +410,11 @@ jobs:
       # instead of stalling the job. timeout-minutes must be a whole number;
       # the runner truncates fractions (0.5 -> 0 = no timeout).
       timeout-minutes: 2
-      run: ./build/tjs bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
+      run: ./build/neko bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
     - name: Test
       env:
         UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:suppressions=${{ github.workspace }}/ubsan.supp
-      run: ./build/tjs test tests/
+      run: ./build/neko test tests/
   gc-stress-linux:
     name: GC Stress (Linux)
     runs-on: ubuntu-latest
@@ -423,7 +423,7 @@ jobs:
       CXX: clang++
       # Forcing a full GC before every allocation makes each test much slower,
       # so give individual tests extra headroom on the slower CI cores.
-      TJS_TEST_TIMEOUT: "120000"
+      NEKO_TEST_TIMEOUT: "120000"
       # Lets timing-sensitive tests skip themselves: a full GC before every
       # allocation starves the event loop, so wall-clock assertions can't hold.
       TJS_GC_STRESS: "1"
@@ -441,17 +441,17 @@ jobs:
         sudo apt update
         sudo apt install -y clang libffi-dev
     - name: Warm esbuild cache
-      # tjs's `bundle` downloads, gunzips and untars esbuild entirely in JS,
+      # neko's `bundle` downloads, gunzips and untars esbuild entirely in JS,
       # which is pathologically slow under FORCE_GC_AT_MALLOC (~40 min for one
-      # download). Populate the shared ~/.tjs esbuild cache with a normal build
+      # download). Populate the shared ~/.neko esbuild cache with a normal build
       # so the GC-stress binary below finds it ready and the bundle tests are fast.
       run: |
         cmake -B build-warm -DCMAKE_BUILD_TYPE=Release
         cmake --build build-warm -j $(getconf _NPROCESSORS_ONLN)
-        ./build-warm/tjs bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
+        ./build-warm/neko bundle tests/helpers/bundle-input.js /tmp/warm.js && rm -f /tmp/warm.js
     - name: Build
       run: |
         cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_WITH_MIMALLOC=OFF -DBUILD_WITH_ASAN=ON -DBUILD_WITH_GC_STRESS=ON
         cmake --build build -j $(getconf _NPROCESSORS_ONLN)
     - name: Test
-      run: ./build/tjs --stack-size 8388608 --wasm-stack-size 2097152 test tests/
+      run: ./build/neko --stack-size 8388608 --wasm-stack-size 2097152 test tests/

@@ -39,17 +39,17 @@ jobs:
       - name: Show DLL dependencies
         run: |
           $dumpbin = (Resolve-Path "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe")[-1].Path
-          & $dumpbin /DEPENDENTS build/Release/tjs.exe
+          & $dumpbin /DEPENDENTS build/Release/neko.exe
       - name: Package
         run: |
-          mkdir txiki-windows-x86_64
-          cp build/Release/tjs.exe txiki-windows-x86_64/tjs.exe
+          mkdir neko-windows-x86_64
+          cp build/Release/neko.exe neko-windows-x86_64/neko.exe
 
       - name: Upload windows x86_64 Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: txiki-windows-x86_64
-          path: txiki-windows-x86_64
+          name: neko-windows-x86_64
+          path: neko-windows-x86_64
 
   build-macos-arm64:
     runs-on: macos-15
@@ -61,14 +61,14 @@ jobs:
         run: |
           make
 
-          mkdir txiki-macos-arm64
-          cp build/tjs txiki-macos-arm64/tjs
+          mkdir neko-macos-arm64
+          cp build/neko neko-macos-arm64/neko
 
       - name: Upload macos arm64 Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: txiki-macos-arm64
-          path: txiki-macos-arm64
+          name: neko-macos-arm64
+          path: neko-macos-arm64
 
   build-macos-x86_64:
     runs-on: macos-15-intel
@@ -80,14 +80,14 @@ jobs:
         run: |
           make
 
-          mkdir txiki-macos-x86_64
-          cp build/tjs txiki-macos-x86_64/tjs
+          mkdir neko-macos-x86_64
+          cp build/neko neko-macos-x86_64/neko
 
       - name: Upload macos x86_64 Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: txiki-macos-x86_64
-          path: txiki-macos-x86_64
+          name: neko-macos-x86_64
+          path: neko-macos-x86_64
 
   release:
     needs: [build-windows-x86_64, build-macos-arm64, build-macos-x86_64]
@@ -103,7 +103,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
-          pattern: txiki-*
+          pattern: neko-*
           merge-multiple: false
 
       - name: compress
@@ -113,7 +113,7 @@ jobs:
             # actions/upload-artifact strips the executable bit, so restore it on the
             # Unix binary before zipping (Info-ZIP preserves Unix permissions, so the
             # bit then survives all the way to the downloaded zip).
-            [ -f "${dir}tjs" ] && chmod +x "${dir}tjs"
+            [ -f "${dir}neko" ] && chmod +x "${dir}neko"
             zip -r "${dir%/}.zip" "$dir"
           done
 

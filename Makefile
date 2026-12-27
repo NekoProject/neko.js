@@ -13,7 +13,7 @@ ifeq ($(JOBS),)
 JOBS := 4
 endif
 
-TJS=$(BUILD_DIR)/tjs
+TJS=$(BUILD_DIR)/neko
 TJSC=$(BUILD_DIR)/tjsc
 STDLIB_MODULES=$(wildcard src/js/stdlib/*.js)
 ESBUILD?=pnpm exec esbuild
@@ -192,11 +192,11 @@ lint:
 	pnpm run lint
 
 test:
-	./$(BUILD_DIR)/tjs test tests/
+	./$(TJS) test tests/
 
 test-advanced:
 	cd tests/advanced && pnpm install
-	./$(BUILD_DIR)/tjs --stack-size 10485760 test tests/advanced/
+	./$(TJS) --stack-size 10485760 test tests/advanced/
 
 .PRECIOUS: src/bundles/js/core/%.js src/bundles/js/stdlib/%.js
 .PHONY: all js debug install clean distclean format lint test test-advanced core stdlib $(TJS) $(TJSC)

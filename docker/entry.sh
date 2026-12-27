@@ -4,17 +4,17 @@ set -e
 
 if [ "$1" != "${1#-}" ]; then
     # if the first argument is an option like `--help` or `-h`
-    exec tjs "$@"
+    exec neko "$@"
 fi
 
 if [ "$1" = "repl" ]; then
-    exec tjs
+    exec neko
 fi
 
 case "$1" in
     run | eval | test )
     # if the first argument is a known command
-    exec tjs "$@";;
+    exec neko "$@";;
 esac
 
 exec "$@"
