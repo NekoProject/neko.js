@@ -697,6 +697,15 @@ static int httpclient_decode(TJSHttpClient *h, const uint8_t *in, size_t len, TB
     return tjs__decompressor_decompress(h->decompressor, in, len, out);
 }
 
+/* The status is not a number of three digits. */
+static void httpclient_invalid_response(TJSHttpClient *h) {
+    h->completed = true;
+    JSValue args[2];
+    args[0] = JS_NewString(h->ctx, "INVALID_RESPONSE");
+    args[1] = JS_NewString(h->ctx, "the server sent a response without a valid status");
+    maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 2, args);
+}
+
 static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, void *in, size_t len) {
     TJSHttpClient *h = (TJSHttpClient *) user;
 
@@ -851,8 +860,13 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
              * status 0) purely to signal the stream is ready; the real response
              * headers arrive in a later ESTABLISHED. Ignore the signalling one
              * so we don't deliver a bogus status-0 response. */
-            if (status <= 0) {
+            if (status == 0 && httpclient_wsi_is_mux(wsi)) {
                 break;
+            }
+
+            if (status < 100 || status > 999) {
+                httpclient_invalid_response(h);
+                return -1;
             }
 
             h->got_response = true;
@@ -1108,7 +1122,9 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
         }
 
         case LWS_CALLBACK_COMPLETED_CLIENT_HTTP: {
-            if (!h->completed) {
+            if (!h->completed && !h->got_response) {
+                httpclient_invalid_response(h);
+            } else if (!h->completed) {
                 h->completed = true;
                 JSValue error = JS_NULL;
                 maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 1, &error);

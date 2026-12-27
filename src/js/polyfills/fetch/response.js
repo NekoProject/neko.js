@@ -7,16 +7,27 @@ const redirectStatuses = [ 301, 302, 303, 307, 308 ];
 // https://fetch.spec.whatwg.org/#null-body-status
 export const nullBodyStatuses = new Set([ 101, 103, 204, 205, 304 ]);
 
-// Marks a response as reached through a redirect. For fetch(): unlike `url`, this is not
-// an option of the constructor.
-export let markRedirected;
+// Makes a Response of what came from the network or from another one. The constructor
+// takes less: no status above 599, for example, although a server may send one.
+export let createResponse;
+
+function isOk(status) {
+    return status >= 200 && status < 300;
+}
 
 export class Response {
     #redirected = false;
 
     static {
-        markRedirected = response => {
-            response.#redirected = true;
+        createResponse = (body, { status, headers, url, redirected }) => {
+            const response = new Response(body, { url });
+
+            response.status = status;
+            response.ok = isOk(status);
+            response.headers = headers;
+            response.#redirected = redirected;
+
+            return response;
         };
     }
 
@@ -29,7 +40,7 @@ export class Response {
             throw new RangeError(`The status provided (${this.status}) is outside the range [200, 599].`);
         }
 
-        this.ok = this.status >= 200 && this.status < 300;
+        this.ok = isOk(this.status);
         this.statusText = options.statusText === undefined ? '' : '' + options.statusText;
         this.headers = new Headers(options.headers);
         this.url = options.url || '';
@@ -86,18 +97,15 @@ export class Response {
     }
 
     clone() {
-        const response = new Response(cloneBody(this), {
-            statusText: this.statusText,
-            url: this.url
+        const response = createResponse(cloneBody(this), {
+            status: this.status,
+            headers: copyHeaders(this.headers),
+            url: this.url,
+            redirected: this.redirected,
         });
 
-        response.headers = copyHeaders(this.headers);
-
-        // Response.error() has a status that the constructor refuses.
-        response.status = this.status;
-        response.ok = this.ok;
+        response.statusText = this.statusText;
         response.type = this.type;
-        response.#redirected = this.#redirected;
 
         return response;
     }
