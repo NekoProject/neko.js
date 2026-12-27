@@ -132,6 +132,11 @@ class HttpClient {
         this.#contentLength = v;
     }
 
+    // Whether a redirect was followed on the way to the response.
+    get redirected() {
+        return this.#redirectCount > 0;
+    }
+
     get redirectMode() {
         return this.#redirectMode;
     }

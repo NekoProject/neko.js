@@ -6,7 +6,7 @@ import { HttpClient } from '../http-client.js';
 
 import { Headers, entriesToSend } from './headers.js';
 import { Request } from './request.js';
-import { Response, nullBodyStatuses } from './response.js';
+import { Response, markRedirected, nullBodyStatuses } from './response.js';
 
 // HTTP/3 is handled entirely inside lws (native Alt-Svc discovery, QUIC-first
 // racing on cold connects, fallback to TCP, and per-origin cooldown), so fetch
@@ -245,12 +245,18 @@ function sendRequest(request, opts) {
             }
 
             setTimeout(function() {
-                resolve(new Response(responseBody, {
+                const response = new Response(responseBody, {
                     status: responseStatus,
                     statusText: '',
                     headers: responseHeaders,
                     url: responseUrl
-                }));
+                });
+
+                if (client.redirected) {
+                    markRedirected(response);
+                }
+
+                resolve(response);
             }, 0);
         };
 
