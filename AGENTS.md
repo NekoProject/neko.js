@@ -19,9 +19,9 @@ Label an issue with each area it touches:
 | `area:runtime` | C core in `src/`: runtime lifecycle, module loader, workers, WebAssembly, Web Crypto and the `mod_*.c` modules outside `area:net` |
 | `area:net` | HTTP, WebSocket, TLS, DNS and sockets: the C code and the JS built on it (`fetch`, `tjs.serve`, Direct Sockets) |
 | `area:js` | The rest of `src/js/`: polyfills, the `tjs` global and the `tjs:*` standard library |
-| `area:cli` | `tjs` options and subcommands, the test runner and the REPL (`src/js/run-main/`, `src/js/run-repl/`) |
+| `area:cli` | `tjs` options and subcommands, the test runner and the REPL (`src/cli.c`, `src/js/run-main/`, `src/js/run-repl/`) |
 | `area:docs` | `website/`, `types/`, `README.md` and `AGENTS.md` |
-| `area:build` | CMake, Makefile, Nix, CI, `deps/` and `patches/` |
+| `area:build` | CMake, Makefile, Nix, Docker, CI, `deps/` and `patches/` |
 
 An issue counts as Shipped once its change is merged into `master` and pushed to `origin`. Releases are separate, and the user decides when to make one: pushing a `vX.Y.Z` tag triggers `release.yml` (binaries) and `deploy-types.yml` (npm types package).
 
