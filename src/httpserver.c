@@ -210,29 +210,28 @@ static void tjs_http_req_free(JSRuntime *rt, TJSHttpRequest *req) {
     js_free_rt(rt, req);
 }
 
-static void tjs_http_end_body_stream(TJSHttpServer *s, TJSHttpRequest *req, bool aborted);
+static void tjs_http_end_body_stream(TJSHttpServer *s, uint64_t req_id, bool aborted);
 
 /*
- * Detach a completed request from its wsi and free it.  Used once the
- * response is fully transmitted: on a keep-alive connection lws may reuse
- * the wsi for another transaction (a new req via LWS_CALLBACK_HTTP), and
- * without this cleanup the previous req leaks until the connection closes.
+ * Detach a request from its wsi and free it: its response is out, or its
+ * connection closed. On a keep-alive connection lws may use the wsi for another
+ * request.
  */
-static void tjs_http_req_complete(TJSHttpServer *s, TJSHttpRequest *req) {
-    if (!req) {
-        return;
-    }
-    /* The response finished before the streamed body did. lws discards the
-     * rest of the body, and CLOSED_HTTP won't see this req any more, so error
-     * the stream now or it leaks for the life of the server. */
-    if (req->chunked && !req->body_complete) {
-        tjs_http_end_body_stream(s, req, true);
-    }
+static void tjs_http_req_remove(TJSHttpServer *s, TJSHttpRequest *req) {
+    uint64_t req_id = req->id;
+    bool body_cut_off = req->chunked && !req->body_complete;
+
     HASH_DEL(s->active_requests, req);
-    if (req->wsi && lws_wsi_user(req->wsi) == req) {
+    if (lws_wsi_user(req->wsi) == req) {
         lws_set_wsi_user(req->wsi, NULL);
     }
     tjs_http_req_free(JS_GetRuntime(s->ctx), req);
+
+    /* The rest of a streamed body won't get to the handler. Only now, as this
+     * runs JS: a handler that answers then must not find the request any more. */
+    if (body_cut_off) {
+        tjs_http_end_body_stream(s, req_id, true);
+    }
 }
 
 static void tjs_wsconn_finalizer(JSRuntime *rt, JSValue val) {
@@ -371,15 +370,14 @@ static int tjs_http_emit_body_chunk(TJSHttpServer *s, TJSHttpRequest *req, const
 
 /* End a streamed request body. An aborted body must error the stream: ending
  * it normally would hand the handler a truncated body as if it were whole. */
-static void tjs_http_end_body_stream(TJSHttpServer *s, TJSHttpRequest *req, bool aborted) {
+static void tjs_http_end_body_stream(TJSHttpServer *s, uint64_t req_id, bool aborted) {
     JSContext *ctx = s->ctx;
-    req->body_complete = true;
     /* After close() the callbacks are released; JS errors its streams itself. */
     if (!JS_IsFunction(ctx, s->body_chunk_callback)) {
         return;
     }
     JSValue cb_args[3];
-    cb_args[0] = JS_NewInt64(ctx, req->id);
+    cb_args[0] = JS_NewInt64(ctx, req_id);
     cb_args[1] = JS_NULL;
     cb_args[2] = JS_NewBool(ctx, aborted);
     tjs_call_handler(ctx, s->body_chunk_callback, countof(cb_args), cb_args);
@@ -604,7 +602,7 @@ static void tjs_http_mark_stream_idle_ok(TJSHttpRequest *req) {
  * wsi is the callback's wsi, not req->wsi, and the liveness check comes
  * first: invoking the handler can complete the request synchronously — the
  * JS glue sends a buffered response inside tjs_call_handler's microtask
- * drain — which frees req. tjs_http_req_complete clears lws_wsi_user exactly
+ * drain — which frees req. tjs_http_req_remove clears lws_wsi_user exactly
  * when it frees req, so comparing the user pointer tells us req is still
  * this request's; a completed request has no pending handler left to
  * protect, so skipping it is correct.
@@ -1161,7 +1159,8 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
 
                 /* The handler already runs (it was invoked at the head, to
                  * stream the body): end its body stream instead. */
-                tjs_http_end_body_stream(s, req, false);
+                req->body_complete = true;
+                tjs_http_end_body_stream(s, req->id, false);
                 tjs_http_request_received(wsi, req);
                 return 0;
             }
@@ -1184,7 +1183,7 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             }
 
             int must_close = lws_http_transaction_completed(wsi);
-            tjs_http_req_complete(s, req);
+            tjs_http_req_remove(s, req);
             return must_close ? -1 : 0;
         }
 
@@ -1194,19 +1193,11 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                 return 0;
             }
 
-            /* lws cut a streamed body off before its end (client gone, reset
-             * stream, bad framing, timeout). */
-            if (req->chunked && !req->body_complete) {
-                tjs_http_end_body_stream(s, req, true);
-            }
-
             uint64_t req_id = req->id;
-            HASH_DEL(s->active_requests, req);
-            tjs_http_req_free(JS_GetRuntime(s->ctx), req);
-            lws_set_wsi_user(wsi, NULL);
+            tjs_http_req_remove(s, req);
 
-            /* Last: the handler may run user code (e.g. close the server), so
-             * neither req nor wsi may be used after it. */
+            /* The handler may run user code (e.g. close the server), so wsi may
+             * not be used after it. */
             if (JS_IsFunction(s->ctx, s->request_close_callback)) {
                 JSValue arg = JS_NewInt64(s->ctx, req_id);
                 tjs_call_handler(s->ctx, s->request_close_callback, 1, &arg);
