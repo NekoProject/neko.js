@@ -3,6 +3,10 @@ const NativeHttpClient = core.HttpClient;
 
 const kMaxRedirects = 20;
 
+// The Fetch standard names only Authorization, because a web page can't set the
+// other two. Callers can here, and they are credentials just the same.
+const kCredentialHeaders = new Set([ 'authorization', 'cookie', 'proxy-authorization' ]);
+
 class HttpClient {
     #redirectMode = 'follow';
     #redirectCount = 0;
@@ -254,7 +258,7 @@ class HttpClient {
                         // https://fetch.spec.whatwg.org/#http-redirect-fetch
                         if (target.origin !== new URL(this.#url).origin) {
                             this.#headers = this.#headers.filter(
-                                ([ name ]) => name.toLowerCase() !== 'authorization');
+                                ([ name ]) => !kCredentialHeaders.has(name.toLowerCase()));
                         }
 
                         this.#url = target.href;
