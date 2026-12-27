@@ -195,6 +195,15 @@ static bool tjs__evlib_has_unread(lws_sockfd_type fd) {
 #endif
 }
 
+#ifdef _WIN32
+/* Whether a read would not wait: there is data, or the peer has closed. */
+static bool tjs__evlib_is_readable(lws_sockfd_type fd) {
+    WSAPOLLFD pfd = { .fd = fd, .events = POLLRDNORM };
+
+    return WSAPoll(&pfd, 1, 0) > 0;
+}
+#endif
+
 static void tjs__evlib_poll_cb(uv_poll_t *handle, int status, int events) {
     TJSEvlibWatcher *watcher = handle->data;
     CHECK_NOT_NULL(watcher);
@@ -232,7 +241,22 @@ static void tjs__evlib_poll_cb(uv_poll_t *handle, int status, int events) {
     }
 
     watcher->in_service = true;
-    lws_service_fd(cx, &pfd);
+#ifdef _WIN32
+    /* Once the peer has reset the connection, a send fails, and with that Winsock
+     * drops what was still to be read, such as the answer of a server that refuses
+     * an upload. So lws has to read before it writes, which it does only every
+     * other time when it is told of both. The poll does not tell of what came
+     * since it began: it is over with the first event, and a socket is writable
+     * most of the time. */
+    if ((pfd.revents & LWS_POLLOUT) && (watcher->events & UV_READABLE) && tjs__evlib_is_readable(watcher->fd)) {
+        pfd.events = pfd.revents = LWS_POLLIN;
+        lws_service_fd(cx, &pfd);
+        pfd.events = pfd.revents = !watcher->closing && (watcher->events & UV_WRITABLE) ? LWS_POLLOUT : 0;
+    }
+#endif
+    if (pfd.revents) {
+        lws_service_fd(cx, &pfd);
+    }
     watcher->in_service = false;
     tjs__evlib_watcher_flush(watcher);
 }

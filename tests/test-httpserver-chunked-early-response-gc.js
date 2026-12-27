@@ -61,7 +61,8 @@ async function request(port, path, early) {
 
         response += decoder.decode(result.value, { stream: true });
 
-        if (early && response.includes('\r\n\r\n')) {
+        // The body is the name in the path.
+        if (early && response.endsWith(path.slice(1))) {
             early = false;
             await sendRest();
         }
