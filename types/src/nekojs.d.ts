@@ -217,6 +217,9 @@ declare global {
         /**
         * Exit the current running program.
         *
+        * In a Worker, only the Worker ends: the program goes on, and `code` is
+        * ignored. Messages posted before are still delivered.
+        *
         * @category Process
         * @param code Program exit code.
         */

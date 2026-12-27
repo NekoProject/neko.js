@@ -5,7 +5,7 @@ title: Migrating from txiki.js
 
 # Migrating from txiki.js
 
-neko.js is a fork of [txiki.js](https://github.com/saghul/txiki.js). Programs written for txiki.js run unmodified, with exceptions in [SQLite](#sqlite) and [timers](#timers): the `tjs` global and the `tjs:*` modules still work. What changes is the name of the executable, the data directory and the User-Agent.
+neko.js is a fork of [txiki.js](https://github.com/saghul/txiki.js). Programs written for txiki.js run unmodified, with exceptions in [SQLite](#sqlite), [timers](#timers) and [Workers](#workers): the `tjs` global and the `tjs:*` modules still work. What changes is the name of the executable, the data directory and the User-Agent.
 
 ## What was renamed
 
@@ -46,6 +46,10 @@ A query that reads an integer above 2<sup>53</sup> - 1, or below the negative of
 ## Timers
 
 As in Node.js, `setTimeout()` and `setInterval()` wait for 1 ms if the delay is above 2147483647 ms (about 25 days); txiki.js waits for the whole delay. To wait longer, set another timer when the first one fires. The shortest delay is also 1 ms, for `setTimeout(callback, 0)` too.
+
+## Workers
+
+As in Node.js, `neko.exit()` in a Worker ends only that Worker; in txiki.js it ends the whole program. To end the program, post a message to the main script and call `neko.exit()` there.
 
 ## Bundling
 

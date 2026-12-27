@@ -36,7 +36,7 @@ declare module 'neko:wasi' {
          * By default, when the WASI application calls `proc_exit()`,
          * {@link WASI.start} returns the exit code rather than terminating the
          * process. Set to `false` to make the process exit with that code
-         * instead.
+         * instead, as {@link neko.exit} does. In a Worker, only the Worker ends.
          * @default true
          */
         returnOnExit?: boolean;

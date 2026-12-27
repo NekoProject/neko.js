@@ -149,8 +149,8 @@ struct TJSRuntime {
     } jobs;
     uv_async_t stop;
     bool is_worker;
-    /* Set by the parent thread when it reaps the worker; read by the worker's
-     * interrupt handler to abort JS that never yields to the loop. */
+    /* Set by the parent thread when it reaps the worker, or by the worker itself in
+     * tjs.exit(); read by the worker's interrupt handler to abort the running JS. */
     atomic_bool terminating;
     /* Set by self.close(): the callback that called it still finishes. */
     bool closing;
@@ -398,8 +398,8 @@ void tjs__lws_format_host(char *buf, size_t buflen, const char *scheme, const ch
 char *tjs__lws_request_path(const char *url);
 
 uv_loop_t *TJS_GetLoop(TJSRuntime *qrt);
-/* Stop a worker runtime from another thread, aborting any JS it is running
- * (unlike TJS_Stop, which waits for the running JS to return to the loop). */
+/* Stop a worker runtime, from any thread, aborting the JS it is running (unlike
+ * TJS_Stop, which waits for the running JS to return to the loop). */
 void tjs__runtime_terminate(TJSRuntime *qrt);
 TJSRuntime *TJS_NewRuntimeWorker(void);
 TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options);
