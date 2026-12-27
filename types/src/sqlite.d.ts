@@ -212,7 +212,8 @@ declare module 'neko:sqlite'{
         readonly inTransaction: boolean;
 
         /**
-         * Closes the database. No further operations can be performed afterwards.
+         * Closes the database. No further operations can be performed afterwards:
+         * its statements are finalized, and an open transaction is rolled back.
          * Idempotent.
          *
          * Aliased as `Symbol.dispose`, so `using db = new Database(...)`

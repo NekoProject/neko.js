@@ -99,6 +99,10 @@ class Database {
     }
 
     loadExtension(file, entrypoint=undefined) {
+        if (!this.#handle) {
+            throw new Error('Invalid DB');
+        }
+
         return sqlite3.load_extension(this.#handle,file,entrypoint);
     }
 }
