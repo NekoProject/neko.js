@@ -5,7 +5,7 @@ import pathModule from 'tjs:internal/path';
 import { buildSkipFilter } from './skip.js';
 
 const verbose = Boolean(tjs.env.VERBOSE_TESTS);
-const TIMEOUT = Number(tjs.env.TJS_TEST_TIMEOUT) || 30 * 1000;
+const TIMEOUT = Number(tjs.env.NEKO_TEST_TIMEOUT ?? tjs.env.TJS_TEST_TIMEOUT) || 30 * 1000;
 
 const colors = {
     none:    '\x1b[0m',
@@ -109,7 +109,9 @@ export async function runTests(d) {
     }
 
     let failed = 0;
-    const testConcurrency = tjs.env.TJS_TEST_CONCURRENCY ?? navigator.hardwareConcurrency;
+    const testConcurrency = tjs.env.NEKO_TEST_CONCURRENCY
+        ?? tjs.env.TJS_TEST_CONCURRENCY
+        ?? navigator.hardwareConcurrency;
     const running = new Set();
 
 

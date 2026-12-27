@@ -21,7 +21,7 @@ try {
     const exeFileName = navigator.userAgentData.platform === 'Windows' ? 'myapp.exe' : 'myapp';
     const exePath = path.join(tmpDir, exeFileName);
     const tjsHome = path.join(tmpDir, 'home');
-    const env = { ...tjs.env, TJS_HOME: tjsHome };
+    const env = { ...tjs.env, NEKO_HOME: tjsHome };
 
     const run = async () => {
         const proc = tjs.spawn(exePath, { stdout: 'pipe', stderr: 'pipe', env });

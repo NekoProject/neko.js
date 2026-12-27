@@ -53,7 +53,7 @@ console.log('answer:' + result);
     // Run the compiled executable and verify output.
     const runProc = tjs.spawn(exePath, {
         stdout: 'pipe',
-        env: { ...tjs.env, TJS_HOME: path.join(tmpDir, 'home') },
+        env: { ...tjs.env, NEKO_HOME: path.join(tmpDir, 'home') },
     });
     const [ runStatus, stdout ] = await Promise.all([ runProc.wait(), runProc.stdout.text() ]);
 

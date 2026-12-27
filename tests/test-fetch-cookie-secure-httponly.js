@@ -9,8 +9,8 @@ import path from 'tjs:path';
 // for `credentials: 'include'` fetches and XMLHttpRequest.withCredentials.
 //
 // The cookie jar path is a process-level singleton fixed at startup from
-// TJS_HOME, so we replay the request in a child process with an isolated
-// TJS_HOME and inspect the jar it writes.
+// NEKO_HOME, so we replay the request in a child process with an isolated
+// NEKO_HOME and inspect the jar it writes.
 
 const tmpHome = await tjs.makeTempDir('tjs-cookie-jar-XXXXXX');
 try {
@@ -22,7 +22,7 @@ try {
     const proc = tjs.spawn(args, {
         stdout: 'ignore',
         stderr: 'pipe',
-        env: { ...tjs.env, TJS_HOME: tmpHome },
+        env: { ...tjs.env, NEKO_HOME: tmpHome },
     });
     const [ status, stderr ] = await Promise.all([ proc.wait(), proc.stderr.text() ]);
     assert.eq(status.exit_status, 0, `child exited non-zero: ${stderr}`);

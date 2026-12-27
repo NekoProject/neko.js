@@ -14,7 +14,7 @@ import key from './fixtures/server-key.pem' with { type: 'text' };
 // h2 only if h3 was not on offer.
 //
 // The loader blocks its own process while it waits, so the import runs in a
-// child process, which trusts the fixture certificate through TJS_CA_BUNDLE.
+// child process, which trusts the fixture certificate through NEKO_CA_BUNDLE.
 
 const server = tjs.serve({
     port: 0,
@@ -31,7 +31,7 @@ try {
     const proc = tjs.spawn([ tjs.exePath, 'eval', code ], {
         stdout: 'pipe',
         stderr: 'pipe',
-        env: { ...tjs.env, TJS_CA_BUNDLE: path.join(import.meta.dirname, 'fixtures', 'ca.pem') },
+        env: { ...tjs.env, NEKO_CA_BUNDLE: path.join(import.meta.dirname, 'fixtures', 'ca.pem') },
     });
     const [ status, stdout, stderr ] = await Promise.all([ proc.wait(), proc.stdout.text(), proc.stderr.text() ]);
 

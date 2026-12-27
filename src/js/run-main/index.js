@@ -30,11 +30,11 @@ core.setCookieJarPath(path.join(TJS_HOME, 'cookies.txt'));
 
 /**
  * CA bundle override.
- * Precedence: --tls-ca > TJS_CA_BUNDLE > SSL_CERT_FILE > embedded bundle.
+ * Precedence: --tls-ca > NEKO_CA_BUNDLE > TJS_CA_BUNDLE > SSL_CERT_FILE > embedded bundle.
  * The value is applied later in option parsing, but we resolve the env
  * var fallback here so it's available regardless of subcommand.
  */
-const TJS_CA_BUNDLE = tjs.env.TJS_CA_BUNDLE ?? tjs.env.SSL_CERT_FILE ?? null;
+const TJS_CA_BUNDLE = tjs.env.NEKO_CA_BUNDLE ?? tjs.env.TJS_CA_BUNDLE ?? tjs.env.SSL_CERT_FILE ?? null;
 
 /**
  * Trailer for standalone binaries. When some code gets bundled with the tjs
@@ -73,7 +73,7 @@ Options:
 
   --tls-ca FILE
         Path to a custom CA bundle PEM file
-        (env: TJS_CA_BUNDLE, SSL_CERT_FILE)
+        (env: NEKO_CA_BUNDLE, SSL_CERT_FILE)
 
   --preload FILE
         Load a module before the program and in every Worker

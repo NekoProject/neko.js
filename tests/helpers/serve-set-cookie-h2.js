@@ -1,6 +1,6 @@
 // Fixture for test-serve-set-cookie-h2.js.
 //
-// Runs in a child process with an isolated TJS_HOME (the cookie jar is a
+// Runs in a child process with an isolated NEKO_HOME (the cookie jar is a
 // process-level singleton fixed at startup). An h2-only server sets two
 // cookies; a credentialed fetch stores them and a second one sends them back.
 // Prints the Cookie header the server received on the second request.

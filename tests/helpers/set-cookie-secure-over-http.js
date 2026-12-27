@@ -1,6 +1,6 @@
 // Fixture for test-fetch-cookie-secure-over-http.js.
 //
-// Runs in a child process with an isolated TJS_HOME. An http:// server sets a
+// Runs in a child process with an isolated NEKO_HOME. An http:// server sets a
 // Secure cookie and, in a separate response, a plain one; a third credentialed
 // request reports the Cookie header it got. Prints that header as JSON.
 
