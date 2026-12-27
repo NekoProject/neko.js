@@ -1,6 +1,13 @@
 import core from 'tjs:internal/core';
 
-import { defineEventAttribute, EventTarget, Event, observeListeners } from './event-target.js';
+import {
+    defineEventAttribute,
+    observeListeners,
+    removeAbortedListener,
+    setAbortSignals,
+    EventTarget,
+    Event
+} from './event-target.js';
 import { WeakObjects } from './weak-objects.js';
 
 function defaultAbortReason() {
@@ -25,6 +32,10 @@ class AbortSignal extends EventTarget {
     #sources = null;
     #dependents = null;
     #listenedDependents = null;
+
+    // The listeners that were added with this signal as an option, on any target. The
+    // targets keep them.
+    #listeners = null;
 
     get aborted() {
         return this.#aborted;
@@ -59,6 +70,10 @@ class AbortSignal extends EventTarget {
         }
 
         for (const signal of signals) {
+            const listeners = signal.#listeners?.alive() ?? [];
+
+            signal.#listeners = null;
+            listeners.forEach(removeAbortedListener);
             signal.dispatchEvent(new Event('abort'));
         }
     }
@@ -86,6 +101,15 @@ class AbortSignal extends EventTarget {
     static {
         signalAbort = (signal, reason) => signal.#signalAbort(reason);
         isAbortSignal = value => value !== null && typeof value === 'object' && #aborted in value;
+        setAbortSignals({
+            is: isAbortSignal,
+            addListener: (signal, node) => {
+                signal.#listeners ??= new WeakObjects();
+                signal.#listeners.add(node);
+            },
+            deleteListener: (signal, node) => signal.#listeners?.delete(node),
+        });
+
         abortListenersChanged = (signal, eventName, hasListeners) => {
             if (eventName !== 'abort') {
                 return;

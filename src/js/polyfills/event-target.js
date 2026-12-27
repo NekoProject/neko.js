@@ -27,6 +27,9 @@
  * @private
  */
 import core from 'tjs:internal/core';
+
+import { weakRefTo } from './weak-objects.js';
+
 const privateData = new WeakMap();
 
 // Captured at load time so user code overwriting Date can't break Event construction.
@@ -262,12 +265,22 @@ class CustomEvent extends Event {
 
 
 /**
+ * The signal that removes a listener, and where from.
+ * @typedef {object} ListenerAbort
+ * @property {AbortSignal} signal
+ * @property {WeakRef<EventTarget>} eventTarget
+ * @property {string} eventName
+ * @private
+ */
+
+/**
  * @typedef {object} ListenerNode
  * @property {number} id Grows with every listener added, on any target.
  * @property {Function|null} listener Null once the listener was removed. A dispatch may still hold the node then.
  * @property {1|2|3} listenerType
  * @property {boolean} passive
  * @property {boolean} once
+ * @property {ListenerAbort|null} abort Set if it was added with a signal.
  * @property {ListenerNode|null} next
  * @private
  */
@@ -339,6 +352,27 @@ function observeListeners(eventTarget, observer) {
     getListeners(eventTarget).observer = observer;
 }
 
+/**
+ * What the `signal` option needs to know about AbortSignal. That extends EventTarget,
+ * so this module cannot import it.
+ * @type {{is:Function,addListener:Function,deleteListener:Function}}
+ * @private
+ */
+let abortSignals;
+
+/**
+ * @param {object} accessors
+ * @param {(value: any) => boolean} accessors.is Whether a value is an AbortSignal.
+ * @param {(signal: AbortSignal, node: ListenerNode) => void} accessors.addListener
+ * Have removeAbortedListener() called for the node when the signal aborts. This must
+ * not keep the node alive.
+ * @param {(signal: AbortSignal, node: ListenerNode) => void} accessors.deleteListener Undo that.
+ * @returns {void}
+ */
+function setAbortSignals(accessors) {
+    abortSignals = accessors;
+}
+
 let lastNodeId = 0;
 
 /**
@@ -351,7 +385,7 @@ let lastNodeId = 0;
  * @private
  */
 function createNode(listener, listenerType, passive, once) {
-    return { id: ++lastNodeId, listener, listenerType, passive, once, next: null };
+    return { id: ++lastNodeId, listener, listenerType, passive, once, abort: null, next: null };
 }
 
 /**
@@ -404,6 +438,26 @@ function removeNode(eventTarget, listeners, eventName, node, before) {
     }
 
     node.listener = null;
+
+    if (node.abort !== null) {
+        abortSignals.deleteListener(node.abort.signal, node);
+        node.abort = null;
+    }
+}
+
+/**
+ * Remove a listener whose signal has aborted.
+ * @param {ListenerNode} node The node of the listener.
+ * @returns {void}
+ */
+function removeAbortedListener(node) {
+    const { eventTarget, eventName } = node.abort;
+    const target = eventTarget.deref();
+
+    // It is gone if only another listener of the signal, removed just now, referred to it.
+    if (target) {
+        removeNode(target, getListeners(target), eventName, node, null);
+    }
 }
 
 /**
@@ -540,10 +594,18 @@ class EventTarget {
      * Add a given listener to this event target.
      * @param {string} eventName The event name to add.
      * @param {Function} listener The listener to add.
-     * @param {boolean|{capture?:boolean,passive?:boolean,once?:boolean}} [options] The options for this listener.
+     * @param {boolean|{capture?:boolean,passive?:boolean,once?:boolean,signal?:AbortSignal}} [options]
+     * The options for this listener.
      * @returns {void}
      */
     addEventListener(eventName, listener, options) {
+        const optionsIsObj = isObject(options);
+        const signal = optionsIsObj ? options.signal : undefined;
+
+        if (signal !== undefined && !abortSignals.is(signal)) {
+            throw new TypeError('The \'signal\' option should be an AbortSignal.');
+        }
+
         if (!listener) {
             return;
         }
@@ -552,9 +614,12 @@ class EventTarget {
             throw new TypeError('\'listener\' should be a function or an object.');
         }
 
+        if (signal?.aborted) {
+            return;
+        }
+
         const self = this ?? globalThis;
         const listeners = getListeners(self);
-        const optionsIsObj = isObject(options);
         const capture = optionsIsObj
             ? Boolean(options.capture)
             : Boolean(options);
@@ -585,6 +650,13 @@ class EventTarget {
 
         // Add it.
         appendNode(self, listeners, eventName, newNode, prev);
+
+        if (signal !== undefined) {
+            // The target keeps the signal, but not the other way round, so a long-lived
+            // signal does not collect the targets it was used with.
+            newNode.abort = { signal, eventTarget: weakRefTo(self), eventName };
+            abortSignals.addListener(signal, newNode);
+        }
     }
 
     /**
@@ -708,4 +780,12 @@ class EventTarget {
 }
 
 
-export { defineEventAttribute, observeListeners, EventTarget, Event, CustomEvent };
+export {
+    defineEventAttribute,
+    observeListeners,
+    removeAbortedListener,
+    setAbortSignals,
+    EventTarget,
+    Event,
+    CustomEvent
+};
