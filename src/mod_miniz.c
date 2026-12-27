@@ -72,16 +72,18 @@ static int parse_format(JSContext *ctx, JSValue val) {
  * Returns 0 if more data is needed, -1 on error.
  */
 static int parse_gzip_header(const uint8_t *data, size_t len, size_t *header_size) {
+    static const uint8_t magic[] = { 0x1f, 0x8b, 0x08 /* deflate */ };
+
+    /* Checked first: data that is no gzip can be shorter than a header, and
+     * must not be taken for the start of one. */
+    for (size_t i = 0; i < len && i < sizeof(magic); i++) {
+        if (data[i] != magic[i]) {
+            return -1;
+        }
+    }
+
     if (len < 10) {
         return 0;
-    }
-
-    if (data[0] != 0x1f || data[1] != 0x8b) {
-        return -1;
-    }
-
-    if (data[2] != 0x08) {
-        return -1;
     }
 
     uint8_t flg = data[3];

@@ -101,7 +101,7 @@ typedef struct {
     unsigned long timeout;
     int ssl_flags;
     JSValue url;
-    /* Response decompression. */
+    const char *encoding; /* of the response body, if it is one we decode */
     TJSDecompressor *decompressor;
 } TJSHttpClient;
 
@@ -713,6 +713,21 @@ static const char *detect_content_encoding(struct lws *wsi) {
     return NULL;
 }
 
+static int httpclient_decode(TJSHttpClient *h, const uint8_t *in, size_t len, TBuf *out) {
+    if (!h->decompressor) {
+        /* "deflate" is the zlib format, but some servers send it without zlib's
+         * header. Node tells them apart in the same way. */
+        bool raw = !strcmp(h->encoding, "deflate") && (in[0] & 0x0f) != 0x08;
+
+        h->decompressor = tjs__decompressor_create(h->ctx, raw ? "deflate-raw" : h->encoding);
+        if (!h->decompressor) {
+            return -1;
+        }
+    }
+
+    return tjs__decompressor_decompress(h->decompressor, in, len, out);
+}
+
 static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, void *in, size_t len) {
     TJSHttpClient *h = (TJSHttpClient *) user;
 
@@ -882,11 +897,7 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
              * so there is nothing to evict here. */
             h->keepalive = !h->conn_close && httpclient_conn_reusable(wsi);
 
-            /* Detect Content-Encoding before firing headers. */
-            const char *encoding = detect_content_encoding(wsi);
-            if (encoding) {
-                h->decompressor = tjs__decompressor_create(h->ctx, encoding);
-            }
+            h->encoding = detect_content_encoding(wsi);
 
             JSValue status_arg = JS_NewInt32(h->ctx, status);
             maybe_invoke_callback(h, HC_CALLBACK_STATUS, 1, &status_arg);
@@ -921,14 +932,24 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
         }
 
         case LWS_CALLBACK_RECEIVE_CLIENT_HTTP_READ: {
-            if (h->decompressor) {
+            /* Nobody wants the body of a redirect that is followed: like in Node,
+             * it does not matter then whether it can be decoded. */
+            if (len == 0 || !JS_IsFunction(h->ctx, h->callbacks[HC_CALLBACK_DATA])) {
+                break;
+            }
+            if (h->encoding) {
                 TBuf out;
                 tbuf_init(h->ctx, &out);
-                if (tjs__decompressor_decompress(h->decompressor, (const uint8_t *) in, len, &out) < 0) {
+                if (httpclient_decode(h, (const uint8_t *) in, len, &out) < 0) {
                     tbuf_free(&out);
-                    /* Decompression failed — deliver raw data. */
-                    JSValue arg = JS_NewArrayBufferCopy(h->ctx, (const uint8_t *) in, len);
-                    maybe_invoke_callback(h, HC_CALLBACK_DATA, 1, &arg);
+                    char msg[64];
+                    snprintf(msg, sizeof(msg), "the response body is not valid %s", h->encoding);
+                    h->completed = true;
+                    JSValue args[2];
+                    args[0] = JS_NewString(h->ctx, "DECODING_FAILED");
+                    args[1] = JS_NewString(h->ctx, msg);
+                    maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 2, args);
+                    return -1;
                 } else if (out.size > 0) {
                     JSValue arg = JS_NewArrayBufferCopy(h->ctx, out.buf, out.size);
                     tbuf_free(&out);
