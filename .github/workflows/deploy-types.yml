@@ -1,32 +1,51 @@
 name: Publish @neko.js/types
 
-# Run it on a version tag: the package version comes from the tag name.
-on: workflow_dispatch
+# npm's trusted publisher is bound to this file's name, so releases and master snapshots both
+# publish from here, and renaming it breaks publishing until npmjs.com is updated.
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
 
 permissions:
-  contents: write
+  contents: read
   id-token: write
+
+# Every push publishes, so a waiting run must not be replaced by a newer one.
+concurrency:
+  group: publish-types
+  queue: max
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
       - uses: actions/setup-node@v7
         with:
           node-version-file: '.nvmrc'
           registry-url: https://registry.npmjs.org/
       - name: Publish package
-        working-directory: ./types
-        # ensure that the version of the tag is used for publishing
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          case "$version" in
-            *-*) dist_tag=dev ;;
-            *) dist_tag=latest ;;
-          esac
-          npm version "$version"
-          npm publish --provenance --access public --tag "$dist_tag"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="$(scripts/types-version.sh release "${GITHUB_REF_NAME#v}")"
+            # npm publishes as `latest` by default. With an explicit `--tag latest` it would no
+            # longer refuse a version older than the newest release.
+            tag_args=()
+          else
+            version="$(scripts/types-version.sh snapshot)"
+            # Runs can start out of order, so only the newest commit is tagged `master`. The
+            # others still need a tag, because npm rejects a prerelease without one.
+            git fetch --depth 1 origin master
+            if [ "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA" ]; then
+              tag_args=(--tag master)
+            else
+              tag_args=(--tag superseded)
+            fi
+          fi
 
+          cd types
+          npm version "$version"
+          npm publish --provenance --access public "${tag_args[@]}"

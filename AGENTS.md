@@ -40,7 +40,9 @@ Label an issue with each area it touches:
 | `area:docs` | `website/`, `types/`, `README.md` and `AGENTS.md` |
 | `area:build` | CMake, Makefile, Nix, Docker, CI, `deps/` and `patches/` |
 
-An issue counts as Shipped once its change is merged into `master` and pushed to `origin`. Releases are separate, and the user decides when to make one: pushing a `vX.Y.Z` tag triggers `release.yml` (binaries). `deploy-types.yml` (npm types package) and `deploy-docs.yml` (website) only run when started by hand; run `deploy-types.yml` on a version tag, because it takes the package version from the tag name.
+An issue counts as Shipped once its change is merged into `master` and pushed to `origin`. Every push to `master` also publishes a snapshot of the types package to npm, `<next patch>-master.<commit time>.g<commit>` under the `master` dist-tag (`deploy-types.yml`).
+
+Releases are separate, and the user decides when to make one. Set `TJS__VERSION_*` in `CMakeLists.txt`, merge that, then push a `vYY.MM.MICRO` tag on it. The tag triggers `release.yml` (binaries) and `deploy-types.yml` (npm types package, under `latest`), which fails if the tag and `CMakeLists.txt` disagree. `deploy-docs.yml` (website) only runs when started by hand.
 
 CI runs on pull requests only, so a branch merged directly into `master` is never checked by it. Before handing over a branch, run `make lint`, `make format`, `make js` and `make test`, and commit whatever `make format` and `make js` changed.
 
