@@ -353,6 +353,9 @@ declare global {
             * Closes the file. Idempotent: closing an already-closed handle
             * resolves successfully.
             *
+            * Waits for the operations still in flight on the handle, such as a
+            * `write()` that was not awaited.
+            *
             * Aliased as `Symbol.asyncDispose`, so
             * `await using f = await neko.open(...)` closes the handle at scope
             * exit.
@@ -611,6 +614,8 @@ declare global {
             /**
             * Closes the directory handle. Idempotent: closing an already-closed
             * handle resolves successfully.
+            *
+            * Waits for a `next()` still in flight.
             *
             * Aliased as `Symbol.asyncDispose`, so
             * `await using d = await neko.readDir(...)` closes the handle at

@@ -15,13 +15,7 @@ import { Response } from './response.js';
 // Make a file's stream fail with signal.reason when the signal aborts.
 function abortableStream(stream, signal) {
     const reader = stream.getReader();
-    let reading, onAbort;
-
-    // Cancelling during a read would make the file's stream close it twice.
-    async function cancel(reason) {
-        await reading?.catch(() => {});
-        await reader.cancel(reason);
-    }
+    let onAbort;
 
     const removeListener = () => signal.removeEventListener('abort', onAbort);
 
@@ -32,15 +26,13 @@ function abortableStream(stream, signal) {
         start(controller) {
             onAbort = () => {
                 controller.error(signal.reason);
-                cancel(signal.reason).catch(() => {});
+                reader.cancel(signal.reason).catch(() => {});
             };
 
             signal.addEventListener('abort', onAbort);
         },
         async pull(controller) {
-            reading = reader.read();
-
-            const { value, done } = await reading;
+            const { value, done } = await reader.read();
 
             if (done) {
                 controller.close();
@@ -49,7 +41,7 @@ function abortableStream(stream, signal) {
                 controller.enqueue(value);
             }
         },
-        cancel,
+        cancel: reason => reader.cancel(reason),
     });
 }
 

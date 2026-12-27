@@ -28,10 +28,16 @@
 #include <string.h>
 #include <uv.h>
 
+typedef struct TJSFsReq TJSFsReq;
+
 typedef struct {
     JSContext *ctx;
     uv_file fd;
     JSValue path;
+    /* close() waits for the operations in flight: one that ran after it could hit
+     * another file, opened since, that got the same descriptor. */
+    int pending;
+    TJSFsReq *close_req;
 } TJSFile;
 
 static void tjs_file_finalizer(JSRuntime *rt, JSValue val) {
@@ -58,6 +64,8 @@ typedef struct {
     JSValue path;
     bool done;
     bool reading;
+    /* A close() that waits for the readdir in flight. */
+    TJSFsReq *close_req;
 } TJSDir;
 
 static void tjs_dir_finalizer(JSRuntime *rt, JSValue val) {
@@ -103,15 +111,17 @@ static void tjs_stat_finalizer(JSRuntime *rt, JSValue val) {
 
 static JSClassDef tjs_stat_class = { "StatResult", .finalizer = tjs_stat_finalizer };
 
-typedef struct {
+struct TJSFsReq {
     uv_fs_t req;
     JSContext *ctx;
     JSValue obj;
+    /* The file this request is counted as pending on. */
+    TJSFile *file;
     TJSPromise result;
     TJSBufferRef buf_ref;
     /* Per-request storage so concurrent readdir requests don't share a slot. */
     uv_dirent_t dirent;
-} TJSFsReq;
+};
 
 typedef struct {
     uv_work_t req;
@@ -140,6 +150,8 @@ static JSValue tjs_new_file(JSContext *ctx, uv_file fd, const char *path) {
     f->path = JS_NewString(ctx, path);
     f->ctx = ctx;
     f->fd = fd;
+    f->pending = 0;
+    f->close_req = NULL;
 
     JS_SetOpaque(obj, f);
     return obj;
@@ -169,6 +181,7 @@ static JSValue tjs_new_dir(JSContext *ctx, uv_dir_t *dir, const char *path) {
     d->dir = dir;
     d->done = false;
     d->reading = false;
+    d->close_req = NULL;
 
     JS_SetOpaque(obj, d);
     return obj;
@@ -274,9 +287,37 @@ static JSValue tjs_fsreq_init(JSContext *ctx, TJSFsReq *fr, JSValue obj) {
     fr->ctx = ctx;
     fr->req.data = fr;
     fr->obj = JS_DupValue(ctx, obj);
+    fr->file = NULL;
     tjs_buf_ref_init(&fr->buf_ref);
 
     return TJS_InitPromise(ctx, &fr->result);
+}
+
+static JSValue tjs_file_req_init(JSContext *ctx, TJSFsReq *fr, JSValue obj, TJSFile *f) {
+    JSValue p = tjs_fsreq_init(ctx, fr, obj);
+    fr->file = f;
+    f->pending++;
+    return p;
+}
+
+static void uv__fs_req_cb(uv_fs_t *req);
+
+/* The descriptor is forgotten right away, and stays so if closing it fails: from
+ * here on it can belong to another file. */
+static void tjs_file_submit_close(TJSFile *f) {
+    TJSFsReq *fr = f->close_req;
+    int r = uv_fs_close(tjs_get_loop(fr->ctx), &fr->req, f->fd, uv__fs_req_cb);
+    CHECK_EQ(r, 0);
+    f->fd = -1;
+    f->close_req = NULL;
+}
+
+static void tjs_dir_submit_close(TJSDir *d) {
+    TJSFsReq *fr = d->close_req;
+    int r = uv_fs_closedir(tjs_get_loop(fr->ctx), &fr->req, d->dir, uv__fs_req_cb);
+    CHECK_EQ(r, 0);
+    d->dir = NULL;
+    d->close_req = NULL;
 }
 
 static void uv__fs_req_cb(uv_fs_t *req) {
@@ -290,15 +331,6 @@ static void uv__fs_req_cb(uv_fs_t *req) {
     TJSFile *f;
     TJSDir *d;
     bool is_reject = false;
-
-    /* Clear the reading flag on every readdir completion (success and error)
-     * so the next dir.next() can proceed. */
-    if (req->fs_type == UV_FS_READDIR) {
-        d = tjs_dir_get(ctx, fr->obj);
-        if (d) {
-            d->reading = false;
-        }
-    }
 
     if (req->result < 0) {
         arg = tjs_new_error(ctx, fr->req.result);
@@ -314,7 +346,6 @@ static void uv__fs_req_cb(uv_fs_t *req) {
             arg = JS_UNDEFINED;
             f = tjs_file_get(ctx, fr->obj);
             CHECK_NOT_NULL(f);
-            f->fd = -1;
             JS_FreeValue(ctx, f->path);
             f->path = JS_UNDEFINED;
             break;
@@ -377,7 +408,6 @@ static void uv__fs_req_cb(uv_fs_t *req) {
             arg = JS_UNDEFINED;
             d = tjs_dir_get(ctx, fr->obj);
             CHECK_NOT_NULL(d);
-            d->dir = NULL;
             JS_FreeValue(ctx, d->path);
             d->path = JS_UNDEFINED;
             break;
@@ -400,10 +430,29 @@ static void uv__fs_req_cb(uv_fs_t *req) {
 skip:
     TJS_SettlePromise(ctx, &fr->result, is_reject, arg);
 
-    JS_FreeValue(ctx, fr->obj);
     tjs_buf_ref_release(ctx, &fr->buf_ref);
 
+    /* Still uses the directory of a readdir, so it has to come before closing that. */
     uv_fs_req_cleanup(&fr->req);
+
+    f = fr->file;
+    if (f) {
+        f->pending--;
+        if (f->pending == 0 && f->close_req) {
+            tjs_file_submit_close(f);
+        }
+    }
+
+    if (req->fs_type == UV_FS_READDIR) {
+        d = tjs_dir_get(ctx, fr->obj);
+        CHECK_NOT_NULL(d);
+        d->reading = false;
+        if (d->close_req) {
+            tjs_dir_submit_close(d);
+        }
+    }
+
+    JS_FreeValue(ctx, fr->obj);
     js_free(ctx, fr);
 
     tjs__execute_jobs(ctx);
@@ -450,7 +499,7 @@ static JSValue tjs_file_rw(JSContext *ctx, JSValue this_val, int argc, JSValue *
         return tjs_throw_errno(ctx, r);
     }
 
-    tjs_fsreq_init(ctx, fr, this_val);
+    tjs_file_req_init(ctx, fr, this_val, f);
     fr->buf_ref = buf_ref;
     return fr->result.p;
 }
@@ -459,6 +508,10 @@ static JSValue tjs_file_close(JSContext *ctx, JSValue this_val, int argc, JSValu
     TJSFile *f = tjs_file_get(ctx, this_val);
     if (!f) {
         return JS_EXCEPTION;
+    }
+
+    if (f->close_req) {
+        return JS_DupValue(ctx, f->close_req->result.p);
     }
 
     if (f->fd == -1) {
@@ -470,13 +523,13 @@ static JSValue tjs_file_close(JSContext *ctx, JSValue this_val, int argc, JSValu
         return JS_EXCEPTION;
     }
 
-    int r = uv_fs_close(tjs_get_loop(ctx), &fr->req, f->fd, uv__fs_req_cb);
-    if (r != 0) {
-        js_free(ctx, fr);
-        return tjs_throw_errno(ctx, r);
+    JSValue p = tjs_fsreq_init(ctx, fr, this_val);
+    f->close_req = fr;
+    if (f->pending == 0) {
+        tjs_file_submit_close(f);
     }
 
-    return tjs_fsreq_init(ctx, fr, this_val);
+    return p;
 }
 
 static JSValue tjs_file_stat(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -496,7 +549,7 @@ static JSValue tjs_file_stat(JSContext *ctx, JSValue this_val, int argc, JSValue
         return tjs_throw_errno(ctx, r);
     }
 
-    return tjs_fsreq_init(ctx, fr, this_val);
+    return tjs_file_req_init(ctx, fr, this_val, f);
 }
 
 static JSValue tjs_file_truncate(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -521,7 +574,7 @@ static JSValue tjs_file_truncate(JSContext *ctx, JSValue this_val, int argc, JSV
         return tjs_throw_errno(ctx, r);
     }
 
-    return tjs_fsreq_init(ctx, fr, this_val);
+    return tjs_file_req_init(ctx, fr, this_val, f);
 }
 
 static JSValue tjs_file_sync(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -541,7 +594,7 @@ static JSValue tjs_file_sync(JSContext *ctx, JSValue this_val, int argc, JSValue
         return tjs_throw_errno(ctx, r);
     }
 
-    return tjs_fsreq_init(ctx, fr, this_val);
+    return tjs_file_req_init(ctx, fr, this_val, f);
 }
 
 static JSValue tjs_file_datasync(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -561,7 +614,7 @@ static JSValue tjs_file_datasync(JSContext *ctx, JSValue this_val, int argc, JSV
         return tjs_throw_errno(ctx, r);
     }
 
-    return tjs_fsreq_init(ctx, fr, this_val);
+    return tjs_file_req_init(ctx, fr, this_val, f);
 }
 
 static JSValue tjs_file_chmod(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -586,7 +639,7 @@ static JSValue tjs_file_chmod(JSContext *ctx, JSValue this_val, int argc, JSValu
         return tjs_throw_errno(ctx, r);
     }
 
-    return tjs_fsreq_init(ctx, fr, this_val);
+    return tjs_file_req_init(ctx, fr, this_val, f);
 }
 
 static JSValue tjs_file_chown(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -616,7 +669,7 @@ static JSValue tjs_file_chown(JSContext *ctx, JSValue this_val, int argc, JSValu
         return tjs_throw_errno(ctx, r);
     }
 
-    return tjs_fsreq_init(ctx, fr, this_val);
+    return tjs_file_req_init(ctx, fr, this_val, f);
 }
 
 static JSValue tjs_file_utime(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -647,7 +700,7 @@ static JSValue tjs_file_utime(JSContext *ctx, JSValue this_val, int argc, JSValu
         return tjs_throw_errno(ctx, r);
     }
 
-    return tjs_fsreq_init(ctx, fr, this_val);
+    return tjs_file_req_init(ctx, fr, this_val, f);
 }
 
 static JSValue tjs_file_fileno(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -675,6 +728,10 @@ static JSValue tjs_dir_close(JSContext *ctx, JSValue this_val, int argc, JSValue
         return JS_EXCEPTION;
     }
 
+    if (d->close_req) {
+        return JS_DupValue(ctx, d->close_req->result.p);
+    }
+
     if (!d->dir) {
         return JS_NewSettledPromise(ctx, false, JS_UNDEFINED);
     }
@@ -684,13 +741,13 @@ static JSValue tjs_dir_close(JSContext *ctx, JSValue this_val, int argc, JSValue
         return JS_EXCEPTION;
     }
 
-    int r = uv_fs_closedir(tjs_get_loop(ctx), &fr->req, d->dir, uv__fs_req_cb);
-    if (r != 0) {
-        js_free(ctx, fr);
-        return tjs_throw_errno(ctx, r);
+    JSValue p = tjs_fsreq_init(ctx, fr, this_val);
+    d->close_req = fr;
+    if (!d->reading) {
+        tjs_dir_submit_close(d);
     }
 
-    return tjs_fsreq_init(ctx, fr, this_val);
+    return p;
 }
 
 static JSValue tjs_dir_path_get(JSContext *ctx, JSValue this_val) {

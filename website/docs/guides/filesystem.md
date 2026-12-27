@@ -103,7 +103,7 @@ async function firstLine(path) {
 }
 ```
 
-`close()` is idempotent, so an explicit `await f.close()` after an `await using` (or a double close) is harmless.
+`close()` is idempotent, so an explicit `await f.close()` after an `await using` (or a double close) is harmless. It waits for the operations still in flight on the handle, so a `write()` that was not awaited still reaches the file.
 
 ## Streaming large files
 
