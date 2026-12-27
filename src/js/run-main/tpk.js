@@ -9,6 +9,7 @@ import { TpkTrailer } from './trailer.js';
 
 const APP_DIR = 'app';
 const APP_MANIFEST = 'app.json';
+const DEFAULT_MAIN = 'src/main.js';
 const TPK_CACHE_DIR = 'tpk_cache';
 
 export async function runTpk(exef, exeSize) {
@@ -115,8 +116,7 @@ export async function runTpk(exef, exeSize) {
         throw new Error('TPK build ID mismatch');
     }
 
-    const entryPoint = manifest.main ?? 'src/main.js';
-    const mainFile = path.join(cacheDir, entryPoint);
+    const mainFile = path.join(cacheDir, manifest.main ?? DEFAULT_MAIN);
 
     await assertCachedFile(mainFile, cacheDir);
 
@@ -170,7 +170,7 @@ export async function appInit() {
     const manifest = {
         version: 0,
         build: {},
-        main: 'src/main.js',
+        main: DEFAULT_MAIN,
     };
 
     await tjs.writeFile(path.join(APP_DIR, APP_MANIFEST), JSON.stringify(manifest, null, 4) + '\n');
@@ -196,7 +196,24 @@ async function readAppDir() {
         throw new Error(`Unsupported manifest version: ${manifest.version}`);
     }
 
+    await checkMain(manifest.main ?? DEFAULT_MAIN, manifestPath);
+
     return manifest;
+}
+
+async function checkMain(main, manifestPath) {
+    // Also for ../app/src/main.js: that file exists, but the package has no app/.
+    if (path.normalize(main).split(path.sep)[0] === '..') {
+        throw new Error(`The entry point '${main}' in '${manifestPath}' is outside of '${APP_DIR}/'.`);
+    }
+
+    const mainFile = path.join(APP_DIR, main);
+    const st = await tjs.stat(mainFile).catch(() => undefined);
+
+    if (!st?.isFile) {
+        throw new Error(`The entry point '${mainFile}' is missing or not a regular file. `
+            + `Create it, or set "main" in '${manifestPath}'.`);
+    }
 }
 
 async function collectFiles(dir, prefix = '') {

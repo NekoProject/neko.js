@@ -87,6 +87,8 @@ neko app pack              # writes <build-id>.tpk
 neko app pack myapp.tpk    # writes myapp.tpk
 ```
 
+`pack` and `compile` fail if the entry point is not a file in `app/`.
+
 A fresh `build.id` and `build.timestamp` are generated on every invocation and written into the `app.json` inside the archive.
 
 ### `neko app compile [outfile]`
