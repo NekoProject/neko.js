@@ -65,6 +65,8 @@ Each [Worker](https://developer.mozilla.org/en-US/docs/Web/API/Worker) has its o
 - A `Content-Length` header you set must be the length of the body. If it is not, `fetch` rejects with a `TypeError`.
 - A `ReadableStream` body has no known length, so over HTTP/1.1 it is sent chunked. If you know the length, set `Content-Length`, and the body is sent with that instead.
 
+neko.js has no HTTP cache. The `cache` option of `fetch` only adds the headers that ask caches on the way for a fresh response: `Cache-Control: max-age=0` for `no-cache`, and `Cache-Control: no-cache` with `Pragma: no-cache` for `no-store` and `reload`. A header of that name you set yourself is kept.
+
 ## URLs with a user name and password
 
 For a URL like `https://user:password@example.com/`, as in Node.js:

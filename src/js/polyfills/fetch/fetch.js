@@ -148,6 +148,19 @@ function lengthMismatchError() {
     return new TypeError('Network request failed: the request body is not as long as its Content-Length header says');
 }
 
+// There is no cache here, but there may be one on the way to the server.
+// https://fetch.spec.whatwg.org/#http-network-or-cache-fetch
+function addCacheHeaders(client, { cache, headers }) {
+    const add = (name, value) => headers.has(name) || client.setRequestHeader(name, value);
+
+    if (cache === 'no-cache') {
+        add('cache-control', 'max-age=0');
+    } else if (cache === 'no-store' || cache === 'reload') {
+        add('pragma', 'no-cache');
+        add('cache-control', 'no-cache');
+    }
+}
+
 // Keep strong references to active clients to prevent premature GC
 const activeClients = new Set();
 
@@ -284,6 +297,8 @@ function sendRequest(request, opts) {
         for (const [ name, value ] of entriesToSend(request.headers)) {
             client.setRequestHeader(name, value);
         }
+
+        addCacheHeaders(client, request);
 
         if (request.signal) {
             request.signal.addEventListener('abort', onSignalAbort);

@@ -15,6 +15,7 @@ export class Request {
 
             this.credentials = input.credentials;
             this.redirect = input.redirect;
+            this.cache = input.cache;
 
             if (!options.headers) {
                 this.headers = new Headers(input.headers);
@@ -33,6 +34,7 @@ export class Request {
         this.url = serializeUrl(input instanceof Request ? input.url : String(input));
         this.credentials = options.credentials || this.credentials || 'same-origin';
         this.redirect = options.redirect || this.redirect || 'follow';
+        this.cache = options.cache || this.cache || 'default';
 
         if (options.headers || !this.headers) {
             this.headers = new Headers(options.headers);
@@ -60,23 +62,6 @@ export class Request {
 
         if (bodySource) {
             copyBodySize(bodySource, this);
-        }
-
-        if (this.method === 'GET' || this.method === 'HEAD') {
-            if (options.cache === 'no-store' || options.cache === 'no-cache') {
-                // Search for a '_' parameter in the query string
-                const reParamSearch = /([?&])_=[^&]*/;
-
-                if (reParamSearch.test(this.url)) {
-                    // If it already exists then set the value with the current time
-                    this.url = this.url.replace(reParamSearch, '$1_=' + new Date().getTime());
-                } else {
-                    // Otherwise add a new '_' parameter to the end with the current time
-                    const reQueryString = /\?/;
-
-                    this.url += (reQueryString.test(this.url) ? '&' : '?') + '_=' + new Date().getTime();
-                }
-            }
         }
     }
 
