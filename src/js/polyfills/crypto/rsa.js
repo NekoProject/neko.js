@@ -1,4 +1,4 @@
-import { CryptoKey, getKeyData } from './crypto-key.js';
+import { createCryptoKey, CryptoKey, getKeyData } from './crypto-key.js';
 import {
     digestAlgorithms,
     nativeRsaGenerateKey,
@@ -56,8 +56,8 @@ export function rsaGenerateKey(algorithm, extractable, keyUsages) {
             pubUsages = keyUsages.filter(u => u === 'verify');
         }
 
-        const privateKey = new CryptoKey('private', extractable, algo, privUsages, privDER);
-        const publicKey = new CryptoKey('public', true, algo, pubUsages, pubDER);
+        const privateKey = createCryptoKey('private', extractable, algo, privUsages, privDER);
+        const publicKey = createCryptoKey('public', true, algo, pubUsages, pubDER);
 
         resolve({ publicKey, privateKey });
     });
@@ -317,7 +317,7 @@ export function rsaImportKey(format, keyData, algorithm, extractable, keyUsages)
             hash: { name: hashName },
         };
 
-        return new CryptoKey(keyType, extractable, algo, keyUsages, derBytes);
+        return createCryptoKey(keyType, extractable, algo, keyUsages, derBytes);
     }
 
     const isPrivate = format === 'pkcs8';
@@ -354,7 +354,7 @@ export function rsaImportKey(format, keyData, algorithm, extractable, keyUsages)
         hash: { name: hashName },
     };
 
-    return new CryptoKey(keyType, extractable, algo, keyUsages, derBytes);
+    return createCryptoKey(keyType, extractable, algo, keyUsages, derBytes);
 }
 
 export function rsaExportKey(format, key) {

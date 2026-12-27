@@ -49,6 +49,15 @@ export const hashBlockSizes = {
     'SHA-512': 128,
 };
 
+// Not crypto.getRandomValues(), which programs may replace.
+export function randomBytes(length) {
+    const bytes = new Uint8Array(length);
+
+    core.random(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+    return bytes;
+}
+
 export function toUint8Array(data) {
     if (ArrayBuffer.isView(data)) {
         return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);

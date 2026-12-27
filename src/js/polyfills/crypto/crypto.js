@@ -1,6 +1,7 @@
 import core from 'tjs:internal/core';
 
-import { SubtleCrypto } from './subtle.js';
+import { CryptoKey } from './crypto-key.js';
+import { subtle, SubtleCrypto } from './subtle.js';
 
 
 const TypedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
@@ -37,17 +38,39 @@ function randomUUID() {
     return core.randomUUID();
 }
 
-const subtle = new SubtleCrypto();
+const kCtor = Symbol('kCtor');
 
-const crypto = Object.freeze({
-    getRandomValues,
-    randomUUID,
-    subtle,
+class Crypto {
+    constructor(token) {
+        if (token !== kCtor) {
+            throw new TypeError('Illegal constructor');
+        }
+    }
+
+    get subtle() {
+        return subtle;
+    }
+}
+
+Object.defineProperties(Crypto.prototype, {
+    subtle: { enumerable: true },
+    getRandomValues: { enumerable: true, configurable: true, writable: true, value: getRandomValues },
+    randomUUID: { enumerable: true, configurable: true, writable: true, value: randomUUID },
+    [Symbol.toStringTag]: { configurable: true, value: 'Crypto' },
 });
+
+for (const [ name, value ] of Object.entries({ Crypto, CryptoKey, SubtleCrypto })) {
+    Object.defineProperty(globalThis, name, {
+        enumerable: false,
+        configurable: true,
+        writable: true,
+        value
+    });
+}
 
 Object.defineProperty(globalThis, 'crypto', {
     enumerable: true,
     configurable: true,
     writable: true,
-    value: crypto
+    value: new Crypto(kCtor)
 });

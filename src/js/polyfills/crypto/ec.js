@@ -1,4 +1,4 @@
-import { CryptoKey, getKeyData } from './crypto-key.js';
+import { createCryptoKey, CryptoKey, getKeyData } from './crypto-key.js';
 import {
     curveAlgorithms,
     curveIdToName,
@@ -54,8 +54,8 @@ export function ecGenerateKey(algorithm, extractable, keyUsages) {
             pubUsages = [];
         }
 
-        const privateKey = new CryptoKey('private', extractable, algo, privUsages, privKeyBytes);
-        const publicKey = new CryptoKey('public', true, algo, pubUsages, pubKeyBytes);
+        const privateKey = createCryptoKey('private', extractable, algo, privUsages, privKeyBytes);
+        const publicKey = createCryptoKey('public', true, algo, pubUsages, pubKeyBytes);
 
         resolve({ publicKey, privateKey });
     });
@@ -244,7 +244,7 @@ export function ecImportKey(format, keyData, algorithm, extractable, keyUsages) 
                 }
             }
 
-            return new CryptoKey('private', extractable, { name: algoName, namedCurve }, keyUsages, d);
+            return createCryptoKey('private', extractable, { name: algoName, namedCurve }, keyUsages, d);
         }
 
         const validUsages = algoName === 'ECDSA' ? [ 'verify' ] : [];
@@ -261,7 +261,7 @@ export function ecImportKey(format, keyData, algorithm, extractable, keyUsages) 
         pubBytes.set(x, 1);
         pubBytes.set(y, 1 + size);
 
-        return new CryptoKey('public', extractable, { name: algoName, namedCurve }, keyUsages, pubBytes);
+        return createCryptoKey('public', extractable, { name: algoName, namedCurve }, keyUsages, pubBytes);
     }
 
     let rawBytes;
@@ -293,7 +293,7 @@ export function ecImportKey(format, keyData, algorithm, extractable, keyUsages) 
             throw new DOMException('Invalid uncompressed point format', 'DataError');
         }
 
-        return new CryptoKey('public', extractable, { name: algoName, namedCurve }, keyUsages, rawBytes);
+        return createCryptoKey('public', extractable, { name: algoName, namedCurve }, keyUsages, rawBytes);
     }
 
     if (format === 'spki') {
@@ -312,7 +312,7 @@ export function ecImportKey(format, keyData, algorithm, extractable, keyUsages) 
             throw new DOMException(`Key curve ${parsedCurve} does not match ${namedCurve}`, 'DataError');
         }
 
-        return new CryptoKey('public', extractable, { name: algoName, namedCurve }, keyUsages, parsed.keyData);
+        return createCryptoKey('public', extractable, { name: algoName, namedCurve }, keyUsages, parsed.keyData);
     }
 
     if (format === 'pkcs8') {
@@ -331,7 +331,7 @@ export function ecImportKey(format, keyData, algorithm, extractable, keyUsages) 
             throw new DOMException(`Key curve ${parsedCurve} does not match ${namedCurve}`, 'DataError');
         }
 
-        return new CryptoKey('private', extractable, { name: algoName, namedCurve }, keyUsages, parsed.keyData);
+        return createCryptoKey('private', extractable, { name: algoName, namedCurve }, keyUsages, parsed.keyData);
     }
 
     throw new DOMException(`Unsupported key format: ${format}`, 'NotSupportedError');

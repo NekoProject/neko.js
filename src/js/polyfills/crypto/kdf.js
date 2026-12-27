@@ -1,4 +1,4 @@
-import { CryptoKey, getKeyData } from './crypto-key.js';
+import { createCryptoKey, CryptoKey, getKeyData } from './crypto-key.js';
 import { digestAlgorithms, nativePbkdf2, nativeHkdf, normalizeHashAlgorithm, toUint8Array } from './helpers.js';
 
 const validKdfUsages = [ 'deriveBits', 'deriveKey' ];
@@ -30,7 +30,7 @@ export function kdfImportKey(format, keyData, algorithm, extractable, keyUsages)
 
     const algoName = typeof algorithm === 'string' ? algorithm : algorithm?.name;
 
-    return new CryptoKey('secret', false, { name: algoName }, keyUsages, rawBytes);
+    return createCryptoKey('secret', false, { name: algoName }, keyUsages, rawBytes);
 }
 
 export function pbkdf2DeriveBits(algorithm, baseKey, length, requiredUsage = 'deriveBits') {

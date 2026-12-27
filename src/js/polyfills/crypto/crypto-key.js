@@ -2,9 +2,14 @@
 // reach them via getKeyData(key) without exposing them on the public API of
 // CryptoKey.
 const keyDataMap = new WeakMap();
+const kCtor = Symbol('kCtor');
 
 export function getKeyData(key) {
     return keyDataMap.get(key);
+}
+
+export function createCryptoKey(type, extractable, algorithm, usages, keyData) {
+    return new CryptoKey(kCtor, type, extractable, algorithm, usages, keyData);
 }
 
 export class CryptoKey {
@@ -13,7 +18,11 @@ export class CryptoKey {
     #algorithm;
     #usages;
 
-    constructor(type, extractable, algorithm, usages, keyData) {
+    constructor(token, type, extractable, algorithm, usages, keyData) {
+        if (token !== kCtor) {
+            throw new TypeError('Illegal constructor');
+        }
+
         this.#type = type;
         this.#extractable = extractable;
         this.#algorithm = Object.freeze({ ...algorithm });
@@ -37,3 +46,11 @@ export class CryptoKey {
         return this.#usages;
     }
 }
+
+Object.defineProperties(CryptoKey.prototype, {
+    type: { enumerable: true },
+    extractable: { enumerable: true },
+    algorithm: { enumerable: true },
+    usages: { enumerable: true },
+    [Symbol.toStringTag]: { configurable: true, value: 'CryptoKey' },
+});

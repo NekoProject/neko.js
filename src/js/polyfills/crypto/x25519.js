@@ -1,4 +1,4 @@
-import { CryptoKey, getKeyData } from './crypto-key.js';
+import { createCryptoKey, CryptoKey, getKeyData } from './crypto-key.js';
 import {
     nativeX25519GenerateKey,
     nativeX25519DeriveBits,
@@ -37,8 +37,8 @@ export function x25519GenerateKey(algorithm, extractable, keyUsages) {
         const algo = { name: 'X25519' };
         const privUsages = keyUsages.filter(u => validUsages.includes(u));
 
-        const privateKey = new CryptoKey('private', extractable, algo, privUsages, privKeyBytes);
-        const publicKey = new CryptoKey('public', true, algo, [], pubKeyBytes);
+        const privateKey = createCryptoKey('private', extractable, algo, privUsages, privKeyBytes);
+        const publicKey = createCryptoKey('public', true, algo, [], pubKeyBytes);
 
         resolve({ publicKey, privateKey });
     });
@@ -134,14 +134,14 @@ export function x25519ImportKey(format, keyData, algorithm, extractable, keyUsag
                 }
             }
 
-            return new CryptoKey('private', extractable, { name: 'X25519' }, keyUsages, d);
+            return createCryptoKey('private', extractable, { name: 'X25519' }, keyUsages, d);
         }
 
         if (keyUsages.length > 0) {
             throw new DOMException('X25519 public keys must have empty usages', 'SyntaxError');
         }
 
-        return new CryptoKey('public', extractable, { name: 'X25519' }, keyUsages, x);
+        return createCryptoKey('public', extractable, { name: 'X25519' }, keyUsages, x);
     }
 
     let rawBytes;
@@ -164,7 +164,7 @@ export function x25519ImportKey(format, keyData, algorithm, extractable, keyUsag
             throw new DOMException('X25519 public keys must have empty usages', 'SyntaxError');
         }
 
-        return new CryptoKey('public', extractable, { name: 'X25519' }, keyUsages, rawBytes);
+        return createCryptoKey('public', extractable, { name: 'X25519' }, keyUsages, rawBytes);
     }
 
     if (format === 'spki') {
@@ -184,7 +184,7 @@ export function x25519ImportKey(format, keyData, algorithm, extractable, keyUsag
 
         const pubkey = rawBytes.slice(SPKI_HEADER.length);
 
-        return new CryptoKey('public', extractable, { name: 'X25519' }, keyUsages, pubkey);
+        return createCryptoKey('public', extractable, { name: 'X25519' }, keyUsages, pubkey);
     }
 
     if (format === 'pkcs8') {
@@ -206,7 +206,7 @@ export function x25519ImportKey(format, keyData, algorithm, extractable, keyUsag
 
         const privkey = rawBytes.slice(PKCS8_HEADER.length);
 
-        return new CryptoKey('private', extractable, { name: 'X25519' }, keyUsages, privkey);
+        return createCryptoKey('private', extractable, { name: 'X25519' }, keyUsages, privkey);
     }
 
     throw new DOMException(`Unsupported key format: ${format}`, 'NotSupportedError');

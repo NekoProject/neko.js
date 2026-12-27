@@ -1,4 +1,4 @@
-import { CryptoKey, getKeyData } from './crypto-key.js';
+import { createCryptoKey, CryptoKey, getKeyData } from './crypto-key.js';
 import {
     nativeEd25519GenerateKey,
     nativeEd25519Sign,
@@ -39,8 +39,8 @@ export function ed25519GenerateKey(algorithm, extractable, keyUsages) {
         const privUsages = keyUsages.filter(u => u === 'sign');
         const pubUsages = keyUsages.filter(u => u === 'verify');
 
-        const privateKey = new CryptoKey('private', extractable, algo, privUsages, privKeyBytes);
-        const publicKey = new CryptoKey('public', true, algo, pubUsages, pubKeyBytes);
+        const privateKey = createCryptoKey('private', extractable, algo, privUsages, privKeyBytes);
+        const publicKey = createCryptoKey('public', true, algo, pubUsages, pubKeyBytes);
 
         resolve({ publicKey, privateKey });
     });
@@ -154,7 +154,7 @@ export function ed25519ImportKey(format, keyData, algorithm, extractable, keyUsa
                 }
             }
 
-            return new CryptoKey('private', extractable, { name: 'Ed25519' }, keyUsages, d);
+            return createCryptoKey('private', extractable, { name: 'Ed25519' }, keyUsages, d);
         }
 
         for (const usage of keyUsages) {
@@ -163,7 +163,7 @@ export function ed25519ImportKey(format, keyData, algorithm, extractable, keyUsa
             }
         }
 
-        return new CryptoKey('public', extractable, { name: 'Ed25519' }, keyUsages, x);
+        return createCryptoKey('public', extractable, { name: 'Ed25519' }, keyUsages, x);
     }
 
     let rawBytes;
@@ -188,7 +188,7 @@ export function ed25519ImportKey(format, keyData, algorithm, extractable, keyUsa
             }
         }
 
-        return new CryptoKey('public', extractable, { name: 'Ed25519' }, keyUsages, rawBytes);
+        return createCryptoKey('public', extractable, { name: 'Ed25519' }, keyUsages, rawBytes);
     }
 
     if (format === 'spki') {
@@ -210,7 +210,7 @@ export function ed25519ImportKey(format, keyData, algorithm, extractable, keyUsa
 
         const pubkey = rawBytes.slice(SPKI_HEADER.length);
 
-        return new CryptoKey('public', extractable, { name: 'Ed25519' }, keyUsages, pubkey);
+        return createCryptoKey('public', extractable, { name: 'Ed25519' }, keyUsages, pubkey);
     }
 
     if (format === 'pkcs8') {
@@ -232,7 +232,7 @@ export function ed25519ImportKey(format, keyData, algorithm, extractable, keyUsa
 
         const privkey = rawBytes.slice(PKCS8_HEADER.length);
 
-        return new CryptoKey('private', extractable, { name: 'Ed25519' }, keyUsages, privkey);
+        return createCryptoKey('private', extractable, { name: 'Ed25519' }, keyUsages, privkey);
     }
 
     throw new DOMException(`Unsupported key format: ${format}`, 'NotSupportedError');

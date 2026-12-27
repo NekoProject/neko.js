@@ -69,7 +69,7 @@ Each [Worker](https://developer.mozilla.org/en-US/docs/Web/API/Worker) has its o
 
 The global `crypto` object implements both [`getRandomValues()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/getRandomValues) / [`randomUUID()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID) and the full [`crypto.subtle`](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto) ([`SubtleCrypto`](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto)) API.
 
-All twelve `SubtleCrypto` methods are available: `digest`, `encrypt`, `decrypt`, `sign`, `verify`, `generateKey`, `deriveBits`, `deriveKey`, `importKey`, `exportKey`, `wrapKey`, and `unwrapKey`.
+All twelve `SubtleCrypto` methods are available: `digest`, `encrypt`, `decrypt`, `sign`, `verify`, `generateKey`, `deriveBits`, `deriveKey`, `importKey`, `exportKey`, `wrapKey`, and `unwrapKey`. The interfaces `Crypto`, `SubtleCrypto` and [`CryptoKey`](https://developer.mozilla.org/en-US/docs/Web/API/CryptoKey) are globals, so `key instanceof CryptoKey` works.
 
 | Category | Algorithms |
 |----------|-----------|

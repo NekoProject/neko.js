@@ -1,5 +1,5 @@
-import { CryptoKey, getKeyData } from './crypto-key.js';
-import { nativeCipher, nativeAesKw, toUint8Array, base64urlEncode, base64urlDecode } from './helpers.js';
+import { createCryptoKey, CryptoKey, getKeyData } from './crypto-key.js';
+import { nativeCipher, nativeAesKw, randomBytes, toUint8Array, base64urlEncode, base64urlDecode } from './helpers.js';
 
 const CIPHER_AES_CBC = nativeCipher.CIPHER_AES_CBC;
 const CIPHER_AES_GCM = nativeCipher.CIPHER_AES_GCM;
@@ -249,12 +249,7 @@ export function aesGenerateKey(algorithm, extractable, keyUsages) {
         }
     }
 
-    const byteLength = length / 8;
-    const keyData = new Uint8Array(byteLength);
-
-    crypto.getRandomValues(keyData);
-
-    return new CryptoKey('secret', extractable, { name: algoName, length }, keyUsages, keyData);
+    return createCryptoKey('secret', extractable, { name: algoName, length }, keyUsages, randomBytes(length / 8));
 }
 
 function aesJwkAlg(algoName, bitLength) {
@@ -321,7 +316,7 @@ export function aesImportKey(format, keyData, algorithm, extractable, keyUsages)
 
     const length = rawBytes.byteLength * 8;
 
-    return new CryptoKey('secret', extractable, { name: algoName, length }, keyUsages, rawBytes);
+    return createCryptoKey('secret', extractable, { name: algoName, length }, keyUsages, rawBytes);
 }
 
 export function aesExportKey(format, key) {

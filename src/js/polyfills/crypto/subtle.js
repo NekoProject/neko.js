@@ -81,7 +81,15 @@ function normalizeLength(length) {
     return number;
 }
 
+const kCtor = Symbol('kCtor');
+
 export class SubtleCrypto {
+    constructor(token) {
+        if (token !== kCtor) {
+            throw new TypeError('Illegal constructor');
+        }
+    }
+
     async digest(algorithm, data) {
         return digest(normalizeAlgorithm(algorithm), copyBufferSource(data));
     }
@@ -401,3 +409,13 @@ export class SubtleCrypto {
         }
     }
 }
+
+for (const name of Object.getOwnPropertyNames(SubtleCrypto.prototype)) {
+    if (name !== 'constructor') {
+        Object.defineProperty(SubtleCrypto.prototype, name, { enumerable: true });
+    }
+}
+
+Object.defineProperty(SubtleCrypto.prototype, Symbol.toStringTag, { configurable: true, value: 'SubtleCrypto' });
+
+export const subtle = new SubtleCrypto(kCtor);
