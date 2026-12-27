@@ -10,7 +10,8 @@ export const nullBodyStatuses = new Set([ 101, 103, 204, 205, 304 ]);
 export class Response {
     constructor(bodyInit, options = {}) {
         this.type = 'default';
-        this.status = options.status === undefined ? 200 : options.status;
+        // An unsigned short in Web IDL. The checks need the number that is sent.
+        this.status = options.status === undefined ? 200 : options.status & 0xffff;
 
         if (this.status < 200 || this.status > 599) {
             throw new RangeError(`The status provided (${this.status}) is outside the range [200, 599].`);
@@ -20,6 +21,10 @@ export class Response {
         this.statusText = options.statusText === undefined ? '' : '' + options.statusText;
         this.headers = new Headers(options.headers);
         this.url = options.url || '';
+
+        if (bodyInit !== undefined && bodyInit !== null && nullBodyStatuses.has(this.status)) {
+            throw new TypeError(`A response with status ${this.status} cannot have a body`);
+        }
 
         initBody(this, bodyInit);
     }
