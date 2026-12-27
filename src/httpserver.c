@@ -1033,17 +1033,14 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                 return 0;
             }
 
-            /* h2 has no Transfer-Encoding: a body without Content-Length is
-             * framed by DATA frames up to END_STREAM, so stream it like an h1
-             * chunked one. lws raises HTTP_BODY_COMPLETION at END_STREAM, also
-             * when it came on the HEADERS (an empty body; for methods other
-             * than POST that is a change of our fork's).
-             * Only POST, PUT and PATCH: lws frames a no-CL h2 body for those
-             * alone (lws_http_request_body_framing()); for any other method it
-             * never delivers nor completes the DATA, so streaming would hang.
-             * Not h3: lws never completes an h3 request whose FIN came on the
-             * HEADERS, so an empty no-CL h3 body would never end. */
-            if (req->http_version == TJS_HTTP_2 && lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_CONTENT_LENGTH) <= 0 &&
+            /* h2 and h3 have no Transfer-Encoding: a body without Content-Length
+             * is framed by DATA frames up to the end of the stream, so stream it
+             * like an h1 chunked one. lws raises HTTP_BODY_COMPLETION at the end
+             * of the stream, also when that came with the HEADERS (an empty body).
+             * Only POST, PUT and PATCH: lws frames such a body for those alone
+             * (lws_http_request_body_framing()); for any other method it never
+             * delivers nor completes the DATA, so streaming would hang. */
+            if (req->http_version != TJS_HTTP_1_1 && lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_CONTENT_LENGTH) <= 0 &&
                 (req->method == LWSHUMETH_POST || req->method == LWSHUMETH_PUT || req->method == LWSHUMETH_PATCH)) {
                 req->chunked = true;
                 tjs_http_invoke_handler(s, req);

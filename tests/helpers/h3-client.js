@@ -1,6 +1,8 @@
-// A client that makes one HTTP/3 request and can present a certificate, which
-// fetch() can't. It is as small as RFC 9000, 9001 and 8446 let it be: it does
-// not verify the server, and neither acknowledges packets nor sends any again.
+// A client that makes one HTTP/3 request, and can do what fetch() can't: present
+// a certificate, or send a request as it is told to. It is as small as RFC 9000,
+// 9001 and 8446 let it be: it does not verify the server, and neither
+// acknowledges packets nor sends any again. So the request and the answer have to
+// fit in a few packets.
 
 import { deadline } from './deadline.js';
 import {
@@ -13,15 +15,51 @@ const P256 = { name: 'ECDH', namedCurve: 'P-256' };
 
 const { subtle } = crypto;
 
-// GET / with the static table of QPACK, after the control stream every client has to open
-const request = authority => bytes(
-    0x0a, 2, 3, 0 /* control stream */, 4, 0 /* no settings */,
-    0x0b, 0, vec(1, 1 /* HEADERS */, vec(1, 0, 0, 0xd1, 0xd7, 0xc1, 0x50, vec(1, authority))));
+const sized = data => bytes(varint(data.length), data);
+
+// The request, after the control stream every client has to open. Its fields are literals named by
+// the static table of QPACK, but for :protocol, which is not in it.
+function requestFrames(authority, { method = 'GET', path = '/', protocol, body = [] } = {}) {
+    const fields = bytes(0, 0,
+        0x5f, 0 /* :method */, vec(1, method),
+        path === null ? none : bytes(0xd7 /* :scheme https */, 0x51 /* :path */, vec(1, path)),
+        0x50 /* :authority */, vec(1, authority),
+        protocol ? bytes(0x27, 2, ':protocol', vec(1, protocol)) : none);
+    const stream = bytes(1 /* HEADERS */, sized(fields),
+        ...body.map(chunk => bytes(0 /* DATA */, sized(new TextEncoder().encode(chunk)))));
+
+    return bytes(
+        0x0a, 2, 3, 0 /* control stream */, 4, 0 /* no settings */,
+        0x0b /* STREAM with a length and FIN */, 0, sized(stream));
+}
+
+// What the frames (of a stream, or fields of a SETTINGS one) have, as [ type, data ].
+function* parseH3Frames(data) {
+    for (let pos = 0; pos < data.length;) {
+        const [ type, lenAt ] = readVarint(data, pos);
+        const [ len, start ] = readVarint(data, lenAt);
+
+        pos = start + len;
+        yield [ type, data.slice(start, pos) ];
+    }
+}
+
+function parseSettings(data) {
+    const settings = {};
+
+    for (let pos = 0; pos < data.length;) {
+        const [ id, valueAt ] = readVarint(data, pos);
+
+        [ settings[id], pos ] = readVarint(data, valueAt);
+    }
+
+    return settings;
+}
 
 // How many varints the frames without any other content have.
 const VARINTS = { 0x01: 0, 0x10: 1, 0x11: 2, 0x12: 1, 0x13: 1, 0x14: 1, 0x15: 2, 0x16: 1, 0x17: 1, 0x19: 1, 0x1e: 0 };
 
-// The frames that matter here, as [ type, first field, data ].
+// The frames that matter here, as [ type, first field, data ], and for a STREAM also its offset.
 function* parseFrames(data) {
     let pos = 0;
     const next = () => {
@@ -45,14 +83,19 @@ function* parseFrames(data) {
             }
         } else if (type === 0x06) { // CRYPTO
             yield [ type, next(), take(next()) ];
-        } else if (type >= 0x08 && type <= 0x0f) { // STREAM
+        } else if (type === 0x04 || type === 0x05) { // RESET_STREAM, STOP_SENDING
             const id = next();
 
-            if (type & 0x04) {
+            yield [ type, id, next() ];
+
+            if (type === 0x04) {
                 next();
             }
+        } else if (type >= 0x08 && type <= 0x0f) { // STREAM
+            const id = next();
+            const offset = type & 0x04 ? next() : 0;
 
-            yield [ type, id, take(type & 0x02 ? next() : data.length) ];
+            yield [ type, id, take(type & 0x02 ? next() : data.length), offset ];
         } else if (type === 0x18) { // NEW_CONNECTION_ID
             next();
             next();
@@ -72,11 +115,16 @@ function* parseFrames(data) {
 }
 
 /**
- * Requests / from an HTTP/3 server on 127.0.0.1 and returns 'answered', or 'refused' if the server
- * closes the connection with a TLS alert. The request goes out right behind the client's half of
- * the handshake, so before the client can know whether the server takes its certificate.
+ * Makes a request to an HTTP/3 server on 127.0.0.1, GET / by default. Its body is a list of strings,
+ * each a DATA frame, and goes out in one with the headers. A path of null leaves out :scheme too, as
+ * a CONNECT does.
+ *
+ * Returns { body } of the answer and the { settings } of the server by their ID, with { reset } the
+ * error code instead of a body if the server resets the stream, or 'refused' if it closes the
+ * connection with a TLS alert. The request goes out right behind the client's half of the handshake,
+ * so before the client can know whether the server takes its certificate.
  */
-export async function requestOverH3(port, { cert, key } = {}) {
+export async function requestOverH3(port, { cert, key, request } = {}) {
     const socket = await neko.connect('udp', '127.0.0.1', port);
     const { readable, writable } = await socket.opened;
     const writer = writable.getWriter();
@@ -156,7 +204,7 @@ export async function requestOverH3(port, { cert, key } = {}) {
             const frame = cryptoFrame(0, bytes(...flight));
 
             await send(await seal(await packetKeys(clientSecret), longHeader(HANDSHAKE, dcid, scid, frame), 0, frame));
-            await send(await seal(appKeys, bytes(0x41, dcid), 0, request(`127.0.0.1:${port}`)));
+            await send(await seal(appKeys, bytes(0x41, dcid), 0, requestFrames(`127.0.0.1:${port}`, request)));
         } else if (m[0] !== 4 /* NewSessionTicket */) {
             transcript = bytes(transcript, m);
         }
@@ -215,6 +263,45 @@ export async function requestOverH3(port, { cert, key } = {}) {
         }
     }
 
+    const streams = new Map();
+    let ended = false;
+    let reset;
+
+    // Keeps the data of a STREAM frame. Returns whether the stream has ended.
+    function onStream(type, id, data, offset) {
+        const stream = streams.get(id) ?? { data: none, size: Infinity };
+
+        streams.set(id, stream);
+
+        if (offset > stream.data.length) {
+            throw new Error('the packets of the server came out of order');
+        }
+
+        stream.data = bytes(stream.data, data.slice(stream.data.length - offset));
+
+        if (type & 0x01) {
+            stream.size = offset + data.length;
+        }
+
+        return stream.data.length === stream.size;
+    }
+
+    // What to return, once the settings came as well: they are on a stream of their own, which may be
+    // later than the answer.
+    function answer(reset) {
+        const control = [ ...streams.entries() ].find(([ id, { data } ]) => id % 4 === 3 && data[0] === 0)?.[1].data;
+        const [ , settings ] = control?.length > 1 ? parseH3Frames(control.slice(1)).next().value : [];
+
+        if (!settings) {
+            return;
+        }
+
+        const body = parseH3Frames(streams.get(0)?.data ?? none).filter(([ type ]) => type === 0)
+            .map(([ , data ]) => new TextDecoder().decode(data)).toArray().join('');
+
+        return { settings: parseSettings(settings), ...reset === undefined ? { body } : { reset } };
+    }
+
     const padded = bytes(cryptoFrame(0, hello), new Uint8Array(1200 - hello.length));
 
     await send(await seal(await packetKeys(await expand(initial, 'client in')),
@@ -231,16 +318,26 @@ export async function requestOverH3(port, { cert, key } = {}) {
                     throw new Error('the packets of the server came out of order');
                 }
 
-                for (const [ frame, first, body ] of parseFrames((await open(readKeys[type], packet, pnPos)).frames)) {
+                const { frames } = await open(readKeys[type], packet, pnPos);
+
+                for (const [ frame, first, body, offset ] of parseFrames(frames)) {
                     if (frame === 0x06) {
                         await onCrypto(type, first, body);
                     } else if (frame === 0x1c && first >> 8 === 1) { // a TLS alert
                         return 'refused';
                     } else if (frame === 0x1c || frame === 0x1d) {
                         throw new Error(`the server closed the connection with error ${first}`);
-                    } else if (first === 0) {
-                        return 'answered';
+                    } else if (frame === 0x04) {
+                        reset = body;
+                    } else if (frame >= 0x08 && onStream(frame, first, body, offset) && first === 0) {
+                        ended = true;
                     }
+                }
+
+                const result = (ended || reset !== undefined) && answer(reset);
+
+                if (result) {
+                    return result;
                 }
             }
         }

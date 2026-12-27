@@ -24,7 +24,7 @@ export async function tryRequest(tls, client) {
             return new Response('hello');
         },
     });
-    const outcome = await requestOverH3(server.port, client);
+    const outcome = await requestOverH3(server.port, client) === 'refused' ? 'refused' : 'answered';
 
     assert.eq(requests, outcome === 'answered' ? 1 : 0, 'requests handled');
 
