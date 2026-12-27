@@ -58,7 +58,7 @@ export default {
 
 `server` is used to upgrade requests to WebSockets (see below).
 
-`request.method` is the method as the client sent it. Over HTTP/2 and HTTP/3 that can be any method. Over HTTP/1.1 it is one of those Node.js takes as well, its `http.METHODS` (`PROPFIND`, `REPORT`, `QUERY` and so on, in uppercase): any other gets a `400` response. `CONNECT` always gets a `405` response. The handler is not called for these.
+`request.method` is the method as the client sent it. Over HTTP/2 and HTTP/3 that can be any method. Over HTTP/1.1 it is one of those Node.js takes as well, its `http.METHODS` (`PROPFIND`, `REPORT`, `QUERY` and so on, in uppercase): any other gets a `400` response. So does a header name with characters that are not allowed. `CONNECT` always gets a `405` response. The handler is not called for these.
 
 ## WebSockets
 
@@ -90,7 +90,9 @@ export default {
 };
 ```
 
-`server.upgrade()` must be called synchronously inside `fetch`, and the handler should return without a `Response` once it does. The connection object passed to the handlers exposes:
+`server.upgrade()` must be called synchronously inside `fetch`, and the handler should return without a `Response` once it does. If the handler throws instead, the client gets a `500` response, and the error is printed with `console.error()`. An error after `server.upgrade()` is only printed: the client is connected.
+
+The connection object passed to the handlers exposes:
 
 | Member | Description |
 |--------|-------------|

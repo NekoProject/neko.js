@@ -233,28 +233,34 @@ class Server {
         return this.#handle.acceptUpgrade(upgradeId, data, headerNames, headerValues);
     }
 
-    #handleWsUpgrade(upgradeId, method, url, headersArr, remoteAddr) {
-        const headers = Server.#parseHeaders(headersArr);
-        const host = headers.get('host') || 'localhost';
-        const scheme = this.#isTLS ? 'https' : 'http';
-        const fullUrl = `${scheme}://${host}${url}`;
-        const request = Server.#createRequest(fullUrl, method, headers);
+    // The handshake is over once this has returned and the microtasks have run: a
+    // handler that calls server.upgrade(req) or throws later comes too late to
+    // change how it went.
+    async #handleWsUpgrade(upgradeId, method, url, headersArr, remoteAddr) {
+        const request = this.#createRequest(method, url, headersArr);
+
+        if (!request) {
+            this.#handle.refuseUpgrade(upgradeId, 400);
+
+            return;
+        }
 
         wsUpgrades.set(request, upgradeId);
-        this.#handler(request, { server: this, remoteAddress: remoteAddr });
-        // server.upgrade(req) must have been called synchronously
+
+        try {
+            await this.#handler(request, { server: this, remoteAddress: remoteAddr });
+        } catch (error) {
+            // Often the only trace of it: nobody waits for an answer any more once the
+            // upgrade was accepted or the connection closed.
+            console.error(error);
+            this.#handle.refuseUpgrade(upgradeId, 500);
+        }
     }
 
     async #handleRequest(requestId, method, url, headersArr, bodyBuffer, remoteAddr, isStreaming, httpVersion) {
         let headersSent = false;
 
         try {
-            const headers = Server.#parseHeaders(headersArr);
-
-            // Build Request.
-            const host = headers.get('host') || 'localhost';
-            const scheme = this.#isTLS ? 'https' : 'http';
-            const fullUrl = `${scheme}://${host}${url}`;
             let body = null;
 
             if (method !== 'GET' && method !== 'HEAD') {
@@ -273,7 +279,13 @@ class Server {
                 }
             }
 
-            const request = Server.#createRequest(fullUrl, method, headers, body);
+            const request = this.#createRequest(method, url, headersArr, body);
+
+            if (!request) {
+                this.#sendError(requestId, 400, 'Bad Request');
+
+                return;
+            }
 
             // Call user handler.
             let response = this.#handler(request, { server: this, remoteAddress: remoteAddr, httpVersion });
@@ -356,11 +368,7 @@ class Server {
                 }
             } else {
                 try {
-                    const errorBody = new TextEncoder().encode('Internal Server Error');
-
-                    this.#handle.sendResponse(
-                        requestId, 500, [ [ 'content-type', 'text/plain' ] ], errorBody,
-                    );
+                    this.#sendError(requestId, 500, 'Internal Server Error');
                 } catch {
                     // Nothing we can do.
                 }
@@ -368,16 +376,34 @@ class Server {
         }
     }
 
-    // The Request constructor changes some methods ('get' to 'GET') and refuses
-    // others ('TRACE'), but the handler gets the one the client sent.
-    static #createRequest(url, method, headers, body = null) {
-        const request = new Request(url, {
-            method: body ? 'POST' : 'GET',
-            headers,
-            body,
-            duplex: body ? 'half' : undefined,
-        });
+    #sendError(requestId, status, text) {
+        this.#handle.sendResponse(
+            requestId, status, [ [ 'content-type', 'text/plain' ] ], new TextEncoder().encode(text),
+        );
+    }
 
+    // Returns null for a request that no Request can be made of, which is up to the
+    // client: lws lets header names through that are no token, "a(b)" for one.
+    #createRequest(method, url, headersArr, body = null) {
+        let request;
+
+        try {
+            const headers = Server.#parseHeaders(headersArr);
+            const host = headers.get('host') || 'localhost';
+            const scheme = this.#isTLS ? 'https' : 'http';
+
+            request = new Request(`${scheme}://${host}${url}`, {
+                method: body ? 'POST' : 'GET',
+                headers,
+                body,
+                duplex: body ? 'half' : undefined,
+            });
+        } catch {
+            return null;
+        }
+
+        // The constructor changes some methods ('get' to 'GET') and refuses others
+        // ('TRACE'), but the handler gets the one the client sent.
         request.method = method;
 
         return request;

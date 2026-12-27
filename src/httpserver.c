@@ -142,6 +142,7 @@ typedef struct {
     struct lws *wsi;
     UT_hash_handle hh;
     char remote_addr[64];
+    int refuse_status; /* set by refuseUpgrade, 0 to close the connection without an answer */
 } TJSUpgradeCtx;
 
 /*
@@ -964,14 +965,19 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
 
             /* Clean up upgrade context if acceptUpgrade didn't consume it. */
             TJSUpgradeCtx *remaining = NULL;
+            int refuse_status = 0;
             HASH_FIND(hh, s->upgrade_contexts, &upgrade_id, sizeof(uint64_t), remaining);
             if (remaining) {
+                refuse_status = remaining->refuse_status;
                 HASH_DEL(s->upgrade_contexts, remaining);
                 js_free(ctx, remaining);
             }
 
             if (pending) {
                 return 0; /* allow upgrade → lws sends 101 */
+            }
+            if (refuse_status) {
+                lws_return_http_status(wsi, (unsigned int) refuse_status, NULL);
             }
             return -1; /* reject */
         }
@@ -1408,6 +1414,33 @@ static JSValue tjs_httpserver_accept_upgrade(JSContext *ctx, JSValue this_val, i
     HASH_ADD_PTR(s->pending_upgrades, wsi, ws);
     JS_FreeValue(ctx, ws_obj);
     return JS_TRUE;
+}
+
+/*
+ * HttpServer.prototype.refuseUpgrade(upgradeId, status)
+ *
+ * Has an upgrade that is not accepted answered with an HTTP status. Does nothing
+ * for one that was accepted, or whose onRequest call has returned.
+ */
+static JSValue tjs_httpserver_refuse_upgrade(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSHttpServer *s = tjs_httpserver_get(ctx, this_val);
+    if (!s) {
+        return JS_EXCEPTION;
+    }
+
+    int64_t id_val;
+    int status;
+    if (JS_ToInt64(ctx, &id_val, argv[0]) || JS_ToInt32(ctx, &status, argv[1])) {
+        return JS_EXCEPTION;
+    }
+    uint64_t upgrade_id = (uint64_t) id_val;
+
+    TJSUpgradeCtx *uctx = NULL;
+    HASH_FIND(hh, s->upgrade_contexts, &upgrade_id, sizeof(uint64_t), uctx);
+    if (uctx) {
+        uctx->refuse_status = status;
+    }
+    return JS_UNDEFINED;
 }
 
 /*
@@ -2418,6 +2451,7 @@ static const JSCFunctionListEntry tjs_httpserver_proto_funcs[] = {
     TJS_CFUNC_DEF("sendHeaders", 3, tjs_httpserver_send_headers),
     TJS_CFUNC_DEF("sendBody", 3, tjs_httpserver_send_body),
     TJS_CFUNC_DEF("acceptUpgrade", 4, tjs_httpserver_accept_upgrade),
+    TJS_CFUNC_DEF("refuseUpgrade", 2, tjs_httpserver_refuse_upgrade),
 };
 
 void tjs__mod_httpserver_init(JSContext *ctx, JSValue ns) {
