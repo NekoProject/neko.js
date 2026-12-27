@@ -1,0 +1,105 @@
+Windows: use the time zone offset at the given date. It was the one at the time
+of the call, so that dates in the other half of the year were off by an hour.
+
+Upstream has the same bug.
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..f975f44 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -49195,18 +49195,88 @@ static const JSCFunctionListEntry js_math_obj[] = {
+ 
+ /* Date */
+ 
++#if defined(_WIN32)
++/* Get the time zone rules of a year. Reading them is slow, because they come
++   from the registry. The time zone is only looked up once: a change of the
++   system's setting does not reach a running process, like with localtime_r(). */
++static void get_timezone_rules(int year, TIME_ZONE_INFORMATION *rules)
++{
++    static SRWLOCK lock = SRWLOCK_INIT;
++    static DYNAMIC_TIME_ZONE_INFORMATION zone;
++    static bool has_zone;
++    /* direct-mapped, so that a program can go through dates of many years */
++    static struct {
++        int year;
++        TIME_ZONE_INFORMATION rules;
++    } cache[64], *c;
++
++    AcquireSRWLockExclusive(&lock);
++    if (!has_zone) {
++        if (GetDynamicTimeZoneInformation(&zone) == TIME_ZONE_ID_INVALID)
++            memset(&zone, 0, sizeof(zone)); /* UTC */
++        has_zone = true;
++    }
++    c = &cache[year % countof(cache)];
++    if (c->year != year) {
++        c->year = year;
++        if (zone.DynamicDaylightTimeDisabled &&
++            !memcmp(&zone.StandardDate, &zone.DaylightDate, sizeof(zone.StandardDate))) {
++            /* the user has turned daylight saving time off, which
++               GetTimeZoneInformationForYear() does not take into account */
++            memset(&c->rules, 0, sizeof(c->rules));
++            c->rules.Bias = zone.Bias;
++        } else if (!GetTimeZoneInformationForYear(year, &zone, &c->rules)) {
++            /* not a zone from the registry; the first members are the same */
++            memcpy(&c->rules, &zone, sizeof(c->rules));
++        }
++    }
++    *rules = c->rules;
++    ReleaseSRWLockExclusive(&lock);
++}
++#endif
++
+ /* OS dependent. d = argv[0] is in ms from 1970. Return the difference
+    between UTC time and local time 'd' in minutes */
+ static int getTimezoneOffset(int64_t time) {
+ #if defined(_WIN32)
+-    DWORD r;
+-    TIME_ZONE_INFORMATION t;
+-    r = GetTimeZoneInformation(&t);
+-    if (r == TIME_ZONE_ID_INVALID)
++    const int64_t cycle = 146097 * INT64_C(86400000); /* 400 years */
++    const int64_t epoch = INT64_C(11644473600000); /* from 1601 to 1970 */
++    TIME_ZONE_INFORMATION rules;
++    SYSTEMTIME utc, local;
++    ULARGE_INTEGER t1, t2;
++    FILETIME ft;
++    int year, i;
++
++    /* SYSTEMTIME ends in the year 30827 and starts in 1601. Use a year with the
++       same calendar outside of that: the rules of all years before the first
++       and after the last one that Windows knows are the same. */
++    if (time >= 2 * cycle) {
++        time = time % cycle + cycle;
++    } else if (time < 86400000 - epoch) {
++        time %= cycle;
++        if (time < 86400000 - epoch)
++            time += cycle;
++    }
++    t1.QuadPart = (time + epoch) * 10000;
++    ft.dwLowDateTime = t1.LowPart;
++    ft.dwHighDateTime = t1.HighPart;
++    if (!FileTimeToSystemTime(&ft, &utc))
+         return 0;
+-    if (r == TIME_ZONE_ID_DAYLIGHT)
+-         return (int)(t.Bias + t.DaylightBias);
+-    return (int)t.Bias;
++    /* the rules are those of the local year */
++    year = utc.wYear;
++    for (i = 0; i < 2; i++) {
++        get_timezone_rules(year, &rules);
++        if (!SystemTimeToTzSpecificLocalTime(&rules, &utc, &local))
++            return rules.Bias;
++        if (local.wYear == year)
++            break;
++        year = local.wYear;
++    }
++    if (!SystemTimeToFileTime(&local, &ft))
++        return rules.Bias;
++    t2.LowPart = ft.dwLowDateTime;
++    t2.HighPart = ft.dwHighDateTime;
++    return (int64_t)(t1.QuadPart - t2.QuadPart) / 600000000;
+ #else
+     time_t ti;
+     struct tm tm;

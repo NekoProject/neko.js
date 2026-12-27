@@ -1,0 +1,32 @@
+Convert a local time to UTC with the offset at that local time. The offset was
+looked up as if the local time were UTC, so that dates on the day of a daylight
+saving time change were off by an hour.
+
+Upstream has the same bug. Its pull request 2026 was closed without a merge.
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..7452988 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -57556,8 +57556,19 @@ static double set_date_fields(double fields[minimum_length(7)], int is_local) {
+ 
+     /* adjust for local time and clip */
+     if (is_local) {
+-        int64_t ti = tv < INT64_MIN ? INT64_MIN : tv >= 0x1p63 ? INT64_MAX : (int64_t)tv;
+-        tv += getTimezoneOffset(ti) * 60000;
++        /* 'tv' is a local time: look the offset up at the instant that it
++           stands for. If there are two, because the clock was set back, take
++           the first one. If there is none, because it was set forward, use the
++           offset before the change. */
++        int64_t ti = tv < -0x1p62 ? -0x1p62 : tv > 0x1p62 ? 0x1p62 : (int64_t)tv;
++        int before = getTimezoneOffset(ti - 86400000);
++        int after = getTimezoneOffset(ti + 86400000);
++        if (before != after &&
++            getTimezoneOffset(ti + before * INT64_C(60000)) != before &&
++            getTimezoneOffset(ti + after * INT64_C(60000)) == after) {
++            before = after;
++        }
++        tv += before * 60000;
+     }
+     d = time_clip(tv);
+ out:
