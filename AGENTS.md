@@ -40,9 +40,9 @@ Label an issue with each area it touches:
 | `area:docs` | `website/`, `types/`, `README.md` and `AGENTS.md` |
 | `area:build` | CMake, Makefile, Nix, Docker, CI, `deps/` and `patches/` |
 
-An issue counts as Shipped once its change is merged into `master` and pushed to `origin`. Every push to `master` also publishes a snapshot of the types package to npm, `<next patch>-master.<commit time>.g<commit>` under the `master` dist-tag (`deploy-types.yml`).
+An issue counts as Shipped once its change is merged into `master` and pushed to `origin`. Every push to `master` also publishes a snapshot of the types package to npm, `<next patch>-master.<commit time>.g<commit>` under the `master` dist-tag (`deploy-types.yml`), and builds the executables for every platform with that same version, which stay on the workflow run as artifacts (`release.yml`).
 
-Releases are separate, and the user decides when to make one. Set `TJS__VERSION_*` in `CMakeLists.txt`, merge that, then push a `vYY.MM.MICRO` tag on it. The tag triggers `release.yml` (binaries) and `deploy-types.yml` (npm types package, under `latest`), which fails if the tag and `CMakeLists.txt` disagree. `deploy-docs.yml` (website) only runs when started by hand.
+Releases are separate, and the user decides when to make one. Run `scripts/version.sh set YY.MM.MICRO`, which edits `CMakeLists.txt`, merge that, then push a `vYY.MM.MICRO` tag on it. The tag triggers `release.yml` (a GitHub release with the executables) and `deploy-types.yml` (npm types package, under `latest`). Both fail if the tag and `CMakeLists.txt` disagree. `deploy-docs.yml` (website) only runs when started by hand.
 
 CI runs on pull requests only, so a branch merged directly into `master` is never checked by it. Before handing over a branch, run `make lint`, `make format`, `make js` and `make test`, and commit whatever `make format` and `make js` changed.
 
@@ -138,6 +138,7 @@ nix build                     # Package from the root flake. Output: result/bin/
 nix build .#nekojs-cross      # Every released platform, cross-compiled. Output: result/neko-<platform>
 nix build .#nekojs-macos-arm64  # One of them. Output: result/bin/neko
 scripts/sync-nix-deps.sh      # Run after bumping a deps/ submodule, then commit flake.nix and flake.lock
+scripts/smoke-test.sh result/bin/neko  # Quick check of an executable built on another machine
 ```
 
 The devshell (`.nix/`) and the package (repo root) are separate flakes with separate locks, on
@@ -154,6 +155,10 @@ compile or link: add the function to the header and to the `.tbd` there.
 Linux comes in two variants. `neko-linux-<arch>` is static (musl) and runs on every distribution, but
 has no `neko:ffi`, because a static executable cannot load libraries. `neko-linux-<arch>-gnu` has it and
 needs glibc.
+
+`release.yml` publishes what `cross/default.nix` builds: one job per target on Linux, then
+`scripts/smoke-test.sh` on a machine of the target's own platform. It lists the targets again, so add a
+new one there too.
 
 ## Running Tests
 

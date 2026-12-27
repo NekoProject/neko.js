@@ -1,123 +1,127 @@
-name: Releases
+name: Binaries
 
+# A push to master leaves the executables as artifacts of its run. A release tag also publishes
+# them as a GitHub release.
 on:
   push:
+    branches:
+      - master
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
   pull_request:
     branches:
       - master
 
+permissions:
+  contents: read
+
 jobs:
-  build-windows-x86_64:
-    runs-on: windows-latest
-    timeout-minutes: 60
-    env:
-      VCPKG_DEFAULT_TRIPLET: x64-windows
-      VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  check:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - name: Export GitHub Actions cache environment variables
-        uses: actions/github-script@v9
-        with:
-          script: |
-            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
-      - name: Setup vcpkg
-        uses: lukka/run-vcpkg@v11
-        with:
-          vcpkgGitCommitId: '66c0373dc7fca549e5803087b9487edfe3aca0a1'
-      - name: Install dependencies
-        run: vcpkg install libffi:x64-windows-static
-      - name: Configure
+      - name: Check that the tag is the version in CMakeLists.txt
+        if: github.ref_type == 'tag'
+        run: scripts/version.sh release "${GITHUB_REF_NAME#v}"
+      # Nix builds the revisions in flake.lock, whatever the submodules point to.
+      - name: Check that flake.nix matches the submodules
         run: |
-          cmake -B build -DCMAKE_TOOLCHAIN_FILE=${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows-static
+          git submodule update --init --depth 1 deps/mbedtls deps/wamr
+          scripts/sync-nix-deps.sh --check
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: &targets
+        include:
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            smoke-test-args: --no-ffi
+          - target: linux-arm64-gnu
+            runner: ubuntu-24.04-arm
+          - target: linux-x86_64
+            runner: ubuntu-latest
+            smoke-test-args: --no-ffi
+          - target: linux-x86_64-gnu
+            runner: ubuntu-latest
+          - target: macos-arm64
+            runner: macos-15
+          - target: macos-x86_64
+            runner: macos-15-intel
+          - target: windows-arm64
+            runner: windows-11-arm
+          - target: windows-x86_64
+            runner: windows-latest
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      # The version that deploy-types.yml gives the types package of the same commit.
+      - name: Set the snapshot version
+        if: github.ref == 'refs/heads/master'
+        run: scripts/version.sh set "$(scripts/version.sh snapshot)"
       - name: Build
-        run: cmake --build build --config Release
-      - name: Show DLL dependencies
-        run: |
-          $dumpbin = (Resolve-Path "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe")[-1].Path
-          & $dumpbin /DEPENDENTS build/Release/neko.exe
+        run: nix build -L ".#nekojs-$TARGET"
       - name: Package
         run: |
-          mkdir neko-windows-x86_64
-          cp build/Release/neko.exe neko-windows-x86_64/neko.exe
-
-      - name: Upload windows x86_64 Artifact
+          install -Dm755 result/bin/* -t "neko-$TARGET"
+          zip -r "neko-$TARGET.zip" "neko-$TARGET"
+      # The zip that upload-artifact would make has no executable bits.
+      - name: Upload
         uses: actions/upload-artifact@v7
         with:
-          name: neko-windows-x86_64
-          path: neko-windows-x86_64
+          path: neko-${{ matrix.target }}.zip
+          archive: false
+          if-no-files-found: error
 
-  build-macos-arm64:
-    runs-on: macos-15
+  test:
+    name: Test (${{ matrix.target }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: *targets
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
+      - name: Download
+        uses: actions/download-artifact@v8
         with:
-          submodules: recursive
-      - name: build macos arm64
-        run: |
-          make
-
-          mkdir neko-macos-arm64
-          cp build/neko neko-macos-arm64/neko
-
-      - name: Upload macos arm64 Artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: neko-macos-arm64
-          path: neko-macos-arm64
-
-  build-macos-x86_64:
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - name: build macos x86_64
-        run: |
-          make
-
-          mkdir neko-macos-x86_64
-          cp build/neko neko-macos-x86_64/neko
-
-      - name: Upload macos x86_64 Artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: neko-macos-x86_64
-          path: neko-macos-x86_64
+          name: neko-${{ matrix.target }}.zip
+          skip-decompress: true
+      - name: Unpack
+        run: unzip "neko-$TARGET.zip"
+      - name: Smoke test
+        run: scripts/smoke-test.sh ${{ matrix.smoke-test-args }} "neko-$TARGET/neko"
 
   release:
-    needs: [build-windows-x86_64, build-macos-arm64, build-macos-x86_64]
-    name: release
+    needs: test
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
+      - name: Download
+        uses: actions/download-artifact@v8
         with:
           path: dist
-          pattern: neko-*
-          merge-multiple: false
-
-      - name: compress
-        run: |
-          cd dist
-          for dir in */; do
-            # actions/upload-artifact strips the executable bit, so restore it on the
-            # Unix binary before zipping (Info-ZIP preserves Unix permissions, so the
-            # bit then survives all the way to the downloaded zip).
-            [ -f "${dir}neko" ] && chmod +x "${dir}neko"
-            zip -r "${dir%/}.zip" "$dir"
-          done
-
+          pattern: neko-*.zip
+          merge-multiple: true
+          skip-decompress: true
       - name: Release
         uses: softprops/action-gh-release@v3
         with:
-          files: "dist/*.zip"
+          files: dist/*.zip
+          fail_on_unmatched_files: true
+          # GitHub's default makes every new release the latest one, even one with an older version.
+          make_latest: legacy

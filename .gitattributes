@@ -4,3 +4,6 @@ src/bundles/** -diff
 
 # Keep PEM files with LF line endings on all platforms
 *.pem text eol=lf
+
+# bash cannot run scripts with the CRLF line endings that Git for Windows checks out
+*.sh text eol=lf

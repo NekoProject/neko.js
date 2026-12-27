@@ -14,8 +14,9 @@ neko.js has no release yet, so the commands on this page only work once the firs
 published. Until then, [build from source](../building.md).
 
 neko.js isn't in the mise registry either, so you install it straight from GitHub Releases via
-mise's `github` backend. Releases ship binaries for **macOS** (arm64 / x86_64) and **Windows**
-(x86_64) only; on Linux and other Unixes, build from source.
+mise's `github` backend. Releases ship binaries for **Linux**, **macOS** and **Windows** (arm64 /
+x86_64); on other Unixes, build from source. On Linux, mise picks the `-gnu` binary if your
+distribution uses glibc, and the static one otherwise.
 :::
 
 ## Prerequisites

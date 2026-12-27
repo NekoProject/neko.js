@@ -79,6 +79,7 @@ let
     format = "PE32\\+ executable .*\\(console\\)";
   };
 
+  # .github/workflows/release.yml lists these again, with a machine to test each on.
   targets = {
     linux-arm64 = linux "aarch64";
     linux-arm64-gnu = linuxGnu "aarch64";

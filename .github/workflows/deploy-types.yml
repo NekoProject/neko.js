@@ -30,12 +30,12 @@ jobs:
       - name: Publish package
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            version="$(scripts/types-version.sh release "${GITHUB_REF_NAME#v}")"
+            version="$(scripts/version.sh release "${GITHUB_REF_NAME#v}")"
             # npm publishes as `latest` by default. With an explicit `--tag latest` it would no
             # longer refuse a version older than the newest release.
             tag_args=()
           else
-            version="$(scripts/types-version.sh snapshot)"
+            version="$(scripts/version.sh snapshot)"
             # Runs can start out of order, so only the newest commit is tagged `master`. The
             # others still need a tag, because npm rejects a prerelease without one.
             git fetch --depth 1 origin master

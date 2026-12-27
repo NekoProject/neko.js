@@ -12,7 +12,7 @@ It's built on the shoulders of giants: it uses [QuickJS-ng](https://github.com/q
 ## Installation
 
 :::note
-There is no neko.js release yet. For now, build it from source or with Nix.
+There is no neko.js release yet. For now, build it from source or with Nix, or download a [build of `master`](#builds-of-master).
 :::
 
 ### Build from source
@@ -31,14 +31,21 @@ nix build
 
 ### Prebuilt binaries
 
-*Available from the first release on.* The [GitHub Releases](https://github.com/NekoProject/neko.js/releases) page will have binaries for macOS and Windows:
+*Available from the first release on.* The [GitHub Releases](https://github.com/NekoProject/neko.js/releases) page will have binaries for these platforms:
 
 | Platform | Architecture |
 |----------|-------------|
-| macOS | arm64, x86_64 |
-| Windows | x86_64 |
+| Linux | arm64, x86_64 |
+| macOS 13 or later | arm64, x86_64 |
+| Windows 10 or later | arm64, x86_64 |
 
 Download the zip for your platform, extract it, and add the `neko` binary to your `PATH`.
+
+There are two zips for Linux. `neko-linux-<arch>.zip` runs on every distribution, but it cannot load shared libraries, so it has no `neko:ffi`. Use `neko-linux-<arch>-gnu.zip` if you need that; it requires glibc 2.28 or later.
+
+#### Builds of `master`
+
+The same zips are built on every push to `master`. Open the latest successful run of the [Binaries workflow](https://github.com/NekoProject/neko.js/actions/workflows/release.yml?query=branch%3Amaster+is%3Asuccess) and pick one under **Artifacts**. You need to be signed in to GitHub, and the artifacts are deleted after 90 days. `neko --version` shows which commit such a build is from, for example `v26.11.1-master.20261227050500.g4d3a5a1`.
 
 ### [mise](https://mise.jdx.dev/) (per-project)
 
