@@ -69,11 +69,18 @@ let
     # - clang takes a comment that ends in a backslash and a space for one that
     #   continues on the next line.
     # - COFF has no .type directive.
+    # - WAMR passes arguments by the x86_64 convention on any Windows, but arm64
+    #   has the same one everywhere.
     postPatch = ''
       substituteInPlace deps/wamr/core/shared/platform/windows/platform_internal.h \
         --replace-fail '__declspec(thread)' __thread
       sed -i 's/\\ $/\\./' deps/wamr/core/shared/platform/windows/win_file.c
       sed -i '/^ *\.type /d' deps/wamr/core/iwasm/common/arch/invokeNative_aarch64_simd.s
+      substituteInPlace deps/wamr/core/iwasm/common/wasm_runtime_common.c \
+        --replace-fail $'#if defined(_WIN32) || defined(_WIN32_)\n#define MAX_REG_FLOATS' \
+                       $'#if defined(_WIN32) && !defined(BUILD_TARGET_AARCH64)\n#define MAX_REG_FLOATS' \
+        --replace-fail '#if defined(_WIN32) || defined(_WIN32_) || defined(BUILD_TARGET_RISCV64_LP64)' \
+                       '#if (defined(_WIN32) && !defined(BUILD_TARGET_AARCH64)) || defined(BUILD_TARGET_RISCV64_LP64)'
     '';
     ffiHost = "${arch}-w64-mingw32";
     format = "PE32\\+ executable .*\\(console\\)";
