@@ -85,86 +85,62 @@ function readBytes(target) {
     return readAllChunks(state.stream);
 }
 
-// Build the body state for a Request/Response and apply default content-type
-// headers. Called from their constructors once target.headers is set.
-export function initBody(target, body) {
-    const headers = target.headers;
+// What a body is sent as: a Blob or a copy of the bytes, and the Content-Type to
+// give it unless the caller did, or null.
+// https://fetch.spec.whatwg.org/#concept-bodyinit-extract
+export function extractBody(body) {
+    if (isPrototypeOf(Blob.prototype, body)) {
+        return { source: body, type: body.type || null };
+    }
 
-    let stream;
-    let size;
-
-    if (!body) {
-        size = 0;
-        stream = null;
-    } else if (body instanceof ReadableStream) {
-        size = -1;  // Unknown size (streaming)
-        stream = body;
-    } else if (typeof body === 'string') {
-        const encoded = new TextEncoder().encode(body);
-
-        size = encoded.byteLength;
-        stream = new ReadableStream({
-            start(controller) {
-                controller.enqueue(encoded);
-                controller.close();
-            }
-        });
-    } else if (isPrototypeOf(Blob.prototype, body)) {
-        size = body.size;
-        stream = body.stream();
-    } else if (isPrototypeOf(FormData.prototype, body)) {
+    if (isPrototypeOf(FormData.prototype, body)) {
         // Serialize as multipart/form-data so File/Blob parts are sent as
         // their raw bytes (WHATWG Fetch). getFormDataBlob() builds the
         // multipart body and reports the boundary via the Blob's type.
-        const blob = getFormDataBlob(body);
+        const source = getFormDataBlob(body);
 
-        size = blob.size;
-        stream = blob.stream();
-
-        if (!headers.get('content-type')) {
-            headers.set('content-type', blob.type);
-        }
-    } else if (isPrototypeOf(URLSearchParams.prototype, body)) {
-        const encoded = new TextEncoder().encode(body.toString());
-
-        size = encoded.byteLength;
-        stream = new ReadableStream({
-            start(controller) {
-                controller.enqueue(encoded);
-                controller.close();
-            }
-        });
-    } else if (isPrototypeOf(ArrayBuffer.prototype, body) || ArrayBuffer.isView(body)) {
-        const bytes = bufferClone(body);
-
-        size = bytes.byteLength;
-        stream = new ReadableStream({
-            start(controller) {
-                controller.enqueue(bytes);
-                controller.close();
-            }
-        });
-    } else {
-        // Fallback: convert to string
-        const encoded = new TextEncoder().encode(Object.prototype.toString.call(body));
-
-        size = encoded.byteLength;
-        stream = new ReadableStream({
-            start(controller) {
-                controller.enqueue(encoded);
-                controller.close();
-            }
-        });
+        return { source, type: source.type };
     }
 
-    // Set content-type header if not already set
-    if (!headers.get('content-type')) {
-        if (typeof body === 'string') {
-            headers.set('content-type', 'text/plain;charset=UTF-8');
-        } else if (body && isPrototypeOf(Blob.prototype, body) && body.type) {
-            headers.set('content-type', body.type);
-        } else if (isPrototypeOf(URLSearchParams.prototype, body)) {
-            headers.set('content-type', 'application/x-www-form-urlencoded;charset=UTF-8');
+    if (isPrototypeOf(ArrayBuffer.prototype, body) || ArrayBuffer.isView(body)) {
+        return { source: bufferClone(body), type: null };
+    }
+
+    return {
+        source: new TextEncoder().encode(`${body}`),
+        type: isPrototypeOf(URLSearchParams.prototype, body)
+            ? 'application/x-www-form-urlencoded;charset=UTF-8'
+            : 'text/plain;charset=UTF-8',
+    };
+}
+
+// Build the body state for a Request/Response and apply default content-type
+// headers. Called from their constructors once target.headers is set.
+export function initBody(target, body) {
+    let stream = null;
+    let size = 0;
+
+    if (body instanceof ReadableStream) {
+        size = -1;  // Unknown size (streaming)
+        stream = body;
+    } else if (body || body === '') {
+        const { source, type } = extractBody(body);
+
+        if (isPrototypeOf(Blob.prototype, source)) {
+            size = source.size;
+            stream = source.stream();
+        } else if (body !== '') { // which has a type, but leaves body null
+            size = source.byteLength;
+            stream = new ReadableStream({
+                start(controller) {
+                    controller.enqueue(source);
+                    controller.close();
+                }
+            });
+        }
+
+        if (type !== null && !target.headers.get('content-type')) {
+            target.headers.set('content-type', type);
         }
     }
 

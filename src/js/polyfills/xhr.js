@@ -1,4 +1,5 @@
 import { defineEventAttribute } from './event-target.js';
+import { extractBody } from './fetch/body.js';
 import { isValidHeaderName, isValidHeaderValue, trimHeaderValue } from './fetch/headers.js';
 import { isForbiddenMethod, isValidMethod, normalizeMethod } from './fetch/method.js';
 import { HttpClient } from './http-client.js';
@@ -81,6 +82,8 @@ class XMLHttpRequest extends EventTarget {
     #method = '';
     #url = '';
     #client = null;
+    #hasContentType = false;
+    #starting = false; // send() was called, #client does not have the request yet
 
     constructor() {
         super();
@@ -277,9 +280,16 @@ class XMLHttpRequest extends EventTarget {
     }
 
     abort() {
-        if (this.#client) {
-            this.#client.abort();
-            this.#client = null;
+        const client = this.#client;
+
+        // Cleared first: an abort listener may open() the next request.
+        this.#client = null;
+
+        if (this.#starting) {
+            this.#starting = false;
+            client.oncomplete('ABORTED');
+        } else {
+            client?.abort();
         }
     }
 
@@ -346,6 +356,8 @@ class XMLHttpRequest extends EventTarget {
         this.#contentLength = -1;
         this.#method = normalizeMethod(method);
         this.#url = url;
+        this.#hasContentType = false;
+        this.#starting = false;
 
         // Create a fresh HttpClient for each request
         this.#createClient();
@@ -369,51 +381,46 @@ class XMLHttpRequest extends EventTarget {
     }
 
     send(body) {
-        let payload;
+        const client = this.#client;
+        let source = null;
+
+        if (client === null) {
+            throw new DOMException('send() needs a request made with open()', 'InvalidStateError');
+        }
 
         if (this.#method === 'GET' || this.#method === 'HEAD') {
             body = null;
         }
 
-        if (!body) {
-            payload = null;
-        } else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
-            let buffer, offset, length;
-
-            if (body instanceof ArrayBuffer) {
-                buffer = body;
-                offset = length = 0;
-            } else {
-                buffer = body.buffer;
-                offset = body.byteOffset;
-                length = body.byteLength;
-            }
-
-            payload = new Uint8Array(buffer, offset, length);
-            this.setRequestHeader('Content-Type', '');
-        } else if (body instanceof Blob) {
-            payload = body;
-            this.setRequestHeader('Content-Type', body.type);
-        } else if (body instanceof URLSearchParams) {
-            payload = body.toString();
-            this.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded;charset=UTF-8');
-        } else if (body instanceof FormData) {
-            payload = body['_blob'](); // We use a polyfill.
-        } else if (body instanceof ReadableStream) {
-            // Unsupported.
-        } else {
-            payload = String(body);
+        if (body instanceof ReadableStream) {
+            throw new Error('Unsupported payload type');
         }
 
-        if (typeof payload === 'undefined') {
-            throw new Error('Unsupported payload type');
-        } else if (payload instanceof Blob) {
-            payload.arrayBuffer().then(buffer => {
-                this.#client.open(this.#method, this.#url, new Uint8Array(buffer));
-            });
+        if (body !== null && body !== undefined) {
+            const extracted = extractBody(body);
+
+            source = extracted.source;
+
+            if (extracted.type !== null && !this.#hasContentType) {
+                this.setRequestHeader('Content-Type', extracted.type);
+            }
+        }
+
+        this.#starting = true;
+        this.dispatchEvent(new Event('loadstart'));
+
+        if (source instanceof Blob) {
+            source.arrayBuffer().then(buffer => this.#start(client, new Uint8Array(buffer)));
         } else {
-            this.dispatchEvent(new Event('loadstart'));
-            this.#client.open(this.#method, this.#url, payload);
+            this.#start(client, source);
+        }
+    }
+
+    #start(client, bytes) {
+        // Since send(), a listener or the caller may have called abort() or open().
+        if (this.#client === client) {
+            this.#starting = false;
+            client.open(this.#method, this.#url, bytes);
         }
     }
 
@@ -423,6 +430,10 @@ class XMLHttpRequest extends EventTarget {
 
         if (!isValidHeaderName(name) || !isValidHeaderValue(value)) {
             throw new DOMException('Invalid header name or value', 'SyntaxError');
+        }
+
+        if (name.toLowerCase() === 'content-type') {
+            this.#hasContentType = true;
         }
 
         return this.#client.setRequestHeader(name, value);
