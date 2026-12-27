@@ -504,7 +504,8 @@ The C type behind the mapping is not in the mapping, so it is the second
 argument — `defineEnum({ LOW: 0, HIGH: 1 }, 'u8')` for an `enum : uint8_t`. It
 defaults to `int`, which is what a compiler gives an enum whose enumerators fit
 in one, and the only default under which a negative enumerator (an error code)
-round trips.
+round trips. A value the type cannot hold is a `RangeError`: an enum with a flag
+like `0x80000000` needs `'u32'`, which is also what GCC and Clang make of it.
 
 A name the enum does not have, or bytes holding a value it has no name for, throw
 a `RangeError` naming the field: passing the raw number through would put a value

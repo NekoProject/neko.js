@@ -486,8 +486,9 @@ declare module 'neko:ffi'{
      * ```
      *
      * @param members - The enumerators, as `{ NAME: value }`. Values must be
-     *                  safe integers; two names for one value is legal C, and
-     *                  the last one declared is what unpacking reports.
+     *                  safe integers that `type` can hold, or a `RangeError` is
+     *                  thrown; two names for one value is legal C, and the last
+     *                  one declared is what unpacking reports.
      * @param type - The integer type the enum is stored in. Defaults to
      *               `types.sint` (C's `int`), which is also the only default
      *               under which a negative enumerator round trips.

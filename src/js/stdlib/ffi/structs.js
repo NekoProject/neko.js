@@ -406,6 +406,8 @@ export default function buildDefineStruct(
                 throw new TypeError(`defineEnum needs an integer type, got: ${this.#type.name}`);
             }
 
+            const [ min, max ] = integerRange(this.#type);
+
             // Null-prototype maps, so that a member named 'constructor' or a value
             // that spells 'toString' cannot be answered by Object.prototype.
             this.#members = Object.create(null);
@@ -414,6 +416,14 @@ export default function buildDefineStruct(
             for (const [ member, value ] of entries) {
                 if (!Number.isSafeInteger(value)) {
                     throw new TypeError(`enum member '${member}' must be a safe integer, got: ${String(value)}`);
+                }
+
+                // It would wrap around in the struct, to what may well be another member.
+                if (value < min || value > max) {
+                    throw new RangeError(
+                        `enum member '${member}' does not fit the type ${typeName(this.#type)}: ` +
+                        `${value} is ${value < min ? `less than ${min}` : `more than ${max}`}. ` +
+                        'Pass a type that can hold it as the second argument of defineEnum()');
                 }
 
                 this.#members[member] = value;
