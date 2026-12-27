@@ -82,8 +82,8 @@ typedef struct TJSHttpRequest {
     /* Request data accumulated during callbacks. */
     JSValue headers_arr; /* flat JS array: [name, value, name, value, ...] */
     JSValue method;      /* JS string */
+    JSValue url;         /* JS string: path and query, as the client sent them */
     TBuf body_buf;
-    char url[2048];
     char remote_addr[64];
     TJSHttpVersion http_version; /* wire protocol the request arrived over */
     bool body_complete;
@@ -187,6 +187,7 @@ static void tjs_http_req_free(JSRuntime *rt, TJSHttpRequest *req) {
     }
     JS_FreeValueRT(rt, req->headers_arr);
     JS_FreeValueRT(rt, req->method);
+    JS_FreeValueRT(rt, req->url);
     tbuf_free(&req->body_buf);
     js_free_rt(rt, req->response_data);
 
@@ -538,7 +539,7 @@ static void tjs_http_invoke_handler(TJSHttpServer *s, TJSHttpRequest *req) {
     JSValue args[9];
     args[0] = JS_NewInt64(ctx, req->id);
     args[1] = JS_DupValue(ctx, req->method);
-    args[2] = JS_NewString(ctx, req->url);
+    args[2] = JS_DupValue(ctx, req->url);
     args[3] = JS_DupValue(ctx, req->headers_arr);
     if (req->body_buf.size > 0) {
         args[4] = JS_NewArrayBufferCopy(ctx, req->body_buf.buf, req->body_buf.size);
@@ -960,11 +961,8 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             req->wsi = wsi;
             req->id = s->next_req_id++;
             req->method = method;
+            req->url = JS_NewStringLen(s->ctx, uri_ptr, uri_len);
             tbuf_init(s->ctx, &req->body_buf);
-
-            size_t url_len = MIN((size_t) uri_len, sizeof(req->url) - 1);
-            memcpy(req->url, uri_ptr, url_len);
-            req->url[url_len] = '\0';
 
             /* Collect headers. */
             req->headers_arr = tjs_http_collect_headers(s->ctx, wsi);

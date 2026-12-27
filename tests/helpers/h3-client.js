@@ -1,8 +1,8 @@
 // A client that makes one HTTP/3 request, and can do what fetch() can't: present
 // a certificate, or send a request as it is told to. It is as small as RFC 9000,
 // 9001 and 8446 let it be: it does not verify the server, and neither
-// acknowledges packets nor sends any again. So the request and the answer have to
-// fit in a few packets.
+// acknowledges packets nor sends any again. So none may get lost, and the answer
+// has to fit in a few packets.
 
 import { deadline } from './deadline.js';
 import {
@@ -17,27 +17,56 @@ const { subtle } = crypto;
 
 const sized = data => bytes(varint(data.length), data);
 
-// A field that is not in the static table of QPACK.
-const literal = (name, value) => bytes(
-    name.length < 7 ? 0x20 | name.length : bytes(0x27, name.length - 7), name, vec(1, value));
+// A string of QPACK, its length in the lower bits of its first byte, whose other bits are given, and
+// in as many more as that takes (RFC 9204 §4.1).
+function string(s, bits = 7, first = 0) {
+    const data = new TextEncoder().encode(s);
+    const max = (1 << bits) - 1;
+    const len = [ first | Math.min(data.length, max) ];
 
-// The request, after the control stream every client has to open. Its fields are literals named by
-// the static table of QPACK, but for :protocol and the headers, which are not in it.
-function requestFrames(port, {
+    if (data.length >= max) {
+        let rest = data.length - max;
+
+        for (; rest > 127; rest >>= 7) {
+            len.push(rest & 127 | 128);
+        }
+
+        len.push(rest);
+    }
+
+    return bytes(len, data);
+}
+
+// A field that is not in the static table of QPACK.
+const literal = (name, value) => bytes(string(name, 3, 0x20), string(value));
+
+const PACKET_DATA = 1000;
+
+// What each packet with the request has, the first one also the control stream every client has to
+// open. The fields are literals named by the static table of QPACK, but for :protocol and the
+// headers, which are not in it.
+function requestPackets(port, {
     method = 'GET', path = '/', authority = `127.0.0.1:${port}`, protocol, headers = [], body = [],
 } = {}) {
     const fields = bytes(0, 0,
-        0x5f, 0 /* :method */, vec(1, method),
-        path === null ? none : bytes(0xd7 /* :scheme https */, 0x51 /* :path */, vec(1, path)),
-        0x50 /* :authority */, vec(1, authority),
+        0x5f, 0 /* :method */, string(method),
+        path === null ? none : bytes(0xd7 /* :scheme https */, 0x51 /* :path */, string(path)),
+        0x50 /* :authority */, string(authority),
         protocol ? literal(':protocol', protocol) : none,
         ...headers.map(([ name, value ]) => literal(name, value)));
     const stream = bytes(1 /* HEADERS */, sized(fields),
         ...body.map(chunk => bytes(0 /* DATA */, sized(new TextEncoder().encode(chunk)))));
 
-    return bytes(
-        0x0a, 2, 3, 0 /* control stream */, 4, 0 /* no settings */,
-        0x0b /* STREAM with a length and FIN */, 0, sized(stream));
+    const packets = [];
+
+    for (let at = 0; at < stream.length; at += PACKET_DATA) {
+        packets.push(bytes(
+            at ? none : bytes(0x0a, 2, 3, 0 /* control stream */, 4, 0 /* no settings */),
+            0x0e /* STREAM with an offset and a length */ | at + PACKET_DATA >= stream.length /* FIN */, 0,
+            varint(at), sized(stream.slice(at, at + PACKET_DATA))));
+    }
+
+    return packets;
 }
 
 // What the frames (of a stream, or fields of a SETTINGS one) have, as [ type, data ].
@@ -153,7 +182,10 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
             const frame = cryptoFrame(0, bytes(...flight));
 
             await send(await seal(await packetKeys(clientSecret), longHeader(HANDSHAKE, dcid, scid, frame), 0, frame));
-            await send(await seal(appKeys, bytes(0x41, dcid), 0, requestFrames(port, request)));
+
+            for (const [ pn, frames ] of requestPackets(port, request).entries()) {
+                await send(await seal(appKeys, bytes(0x41, dcid), pn, frames));
+            }
         } else if (m[0] !== 4 /* NewSessionTicket */) {
             transcript = bytes(transcript, m);
         }
