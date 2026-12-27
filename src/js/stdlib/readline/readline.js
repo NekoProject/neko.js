@@ -46,6 +46,8 @@ class ReadlineInterface {
     #encoder = new TextEncoder();
     #terminal;
     #closed = false;
+    #inputEnded = false;
+    #inputFailure = null;
     #line = '';
     #cursor = 0;
     #historyArr = [];
@@ -209,19 +211,15 @@ class ReadlineInterface {
     }
 
     async question(prompt) {
-        if (this.#closed && this.#lineQueue.length === 0) {
-            return null;
-        }
-
         const saved = this.#prompt;
 
         this.#prompt = prompt;
 
-        const answer = await this.readline();
-
-        this.#prompt = saved;
-
-        return answer;
+        try {
+            return await this.readline();
+        } finally {
+            this.#prompt = saved;
+        }
     }
 
     close() {
@@ -230,30 +228,12 @@ class ReadlineInterface {
         }
 
         this.#closed = true;
-
-        if (this.#terminal) {
-            try {
-                this.#input.setRawMode(false);
-            } catch {
-                // Ignore.
-            }
-        }
-
-        try {
-            this.#reader.releaseLock();
-        } catch {
-            // Ignore.
-        }
+        this.#endInput();
 
         try {
             this.#writer.releaseLock();
         } catch {
             // Ignore.
-        }
-
-        if (this.#pending) {
-            this.#pending(null);
-            this.#pending = null;
         }
     }
 
@@ -266,7 +246,11 @@ class ReadlineInterface {
             return this.#lineQueue.shift();
         }
 
-        if (this.#closed) {
+        if (this.#inputFailure && !this.#closed) {
+            throw this.#inputFailure.reason;
+        }
+
+        if (this.#inputEnded) {
             return null;
         }
 
@@ -278,11 +262,9 @@ class ReadlineInterface {
             this.#puts(this.#prompt);
         }
 
-        const { promise, resolve } = Promise.withResolvers();
+        this.#pending = Promise.withResolvers();
 
-        this.#pending = resolve;
-
-        return promise;
+        return this.#pending.promise;
     }
 
     [Symbol.asyncIterator]() {
@@ -1025,24 +1007,25 @@ class ReadlineInterface {
     #controlD() {
         if (this.#multilineEnabled) {
             // In multiline mode, Ctrl+D submits.
-            const full = this.#multilineBuffer +
-                (this.#multilineBuffer ? '\n' : '') + this.#line;
+            const full = this.#takeInput();
 
             this.#puts('\n');
-            this.#multilineBuffer = '';
 
             if (full) {
                 this.addHistoryEntry(full);
+                this.#enqueueLine(full);
+
+                return ACCEPT;
             }
 
-            this.#enqueueLine(full || null);
+            this.#endInput();
 
-            return ACCEPT;
+            return EOF;
         }
 
         if (this.#line.length === 0) {
             this.#puts('\n');
-            this.#enqueueLine(null);
+            this.#endInput();
 
             return EOF;
         }
@@ -1226,6 +1209,14 @@ class ReadlineInterface {
 
     // --- Private: Line delivery ---
 
+    #takeInput() {
+        const full = this.#multilineBuffer + (this.#multilineBuffer ? '\n' : '') + this.#line;
+
+        this.#multilineBuffer = '';
+
+        return full;
+    }
+
     #enqueueLine(line) {
         this.#line = '';
         this.#cursor = 0;
@@ -1235,7 +1226,7 @@ class ReadlineInterface {
         this.#prompted = false;
 
         if (this.#pending) {
-            const resolve = this.#pending;
+            const { resolve } = this.#pending;
 
             this.#pending = null;
             resolve(line);
@@ -1244,13 +1235,55 @@ class ReadlineInterface {
         }
     }
 
+    /**
+     * No more lines come after this. Gives the input back to the program, so it can read from it
+     * again and a terminal or pipe that stays open doesn't keep the process running.
+     */
+    #endInput(failure = null) {
+        if (this.#inputEnded) {
+            return;
+        }
+
+        this.#inputEnded = true;
+        this.#inputFailure = failure;
+        this.#prompted = false;
+        this.#reader.releaseLock();
+
+        if (this.#terminal) {
+            try {
+                this.#input.setRawMode(false);
+            } catch {
+                // Ignore.
+            }
+        }
+
+        if (this.#pending) {
+            const { resolve, reject } = this.#pending;
+
+            this.#pending = null;
+
+            if (failure) {
+                reject(failure.reason);
+            } else {
+                resolve(null);
+            }
+        }
+    }
+
     // --- Private: Read loop ---
 
     async #startReadLoop() {
-        if (this.#terminal) {
-            await this.#ttyReadLoop();
-        } else {
-            await this.#lineReadLoop();
+        try {
+            if (this.#terminal) {
+                await this.#ttyReadLoop();
+            } else {
+                await this.#lineReadLoop();
+            }
+
+            this.#endInput();
+        } catch (reason) {
+            // Does nothing for the read that #endInput() itself abandoned.
+            this.#endInput({ reason });
         }
     }
 
@@ -1261,22 +1294,22 @@ class ReadlineInterface {
             // Ignore.
         }
 
-        try {
-            while (!this.#closed) {
-                const { value, done } = await this.#reader.read();
+        while (!this.#inputEnded) {
+            const { value, done } = await this.#reader.read();
 
-                if (done) {
-                    this.#enqueueLine(null);
+            if (done) {
+                const rest = this.#takeInput();
 
-                    break;
+                if (rest) {
+                    this.#enqueueLine(rest);
                 }
 
-                for (let i = 0; i < value.byteLength; i++) {
-                    this.#handleByte(value[i]);
-                }
+                break;
             }
-        } catch {
-            // Stream closed or errored.
+
+            for (let i = 0; i < value.byteLength && !this.#inputEnded; i++) {
+                this.#handleByte(value[i]);
+            }
         }
     }
 
@@ -1284,38 +1317,31 @@ class ReadlineInterface {
         const decoder = new TextDecoder();
         let buffer = '';
 
-        try {
-            while (!this.#closed) {
-                const { value, done } = await this.#reader.read();
+        while (!this.#inputEnded) {
+            const { value, done } = await this.#reader.read();
 
-                if (done) {
-                    if (buffer.length > 0) {
-                        this.#enqueueLine(buffer);
-                        buffer = '';
-                    }
-
-                    this.#enqueueLine(null);
-
-                    break;
+            if (done) {
+                if (buffer.length > 0) {
+                    this.#enqueueLine(buffer);
                 }
 
-                buffer += decoder.decode(value, { stream: true });
-
-                let nlIndex;
-
-                while ((nlIndex = buffer.indexOf('\n')) !== -1) {
-                    let line = buffer.substring(0, nlIndex);
-
-                    if (line.endsWith('\r')) {
-                        line = line.slice(0, -1);
-                    }
-
-                    buffer = buffer.substring(nlIndex + 1);
-                    this.#enqueueLine(line);
-                }
+                break;
             }
-        } catch {
-            // Stream closed or errored.
+
+            buffer += decoder.decode(value, { stream: true });
+
+            let nlIndex;
+
+            while ((nlIndex = buffer.indexOf('\n')) !== -1) {
+                let line = buffer.substring(0, nlIndex);
+
+                if (line.endsWith('\r')) {
+                    line = line.slice(0, -1);
+                }
+
+                buffer = buffer.substring(nlIndex + 1);
+                this.#enqueueLine(line);
+            }
         }
     }
 }

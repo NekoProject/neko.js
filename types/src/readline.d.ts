@@ -83,7 +83,8 @@ declare module 'neko:readline' {
          * Read a single line from input.
          *
          * Displays the configured prompt and waits for the user to submit a line.
-         * Returns `null` on EOF (Ctrl+D on empty line) or after {@link close} is called.
+         * Returns `null` once the input has ended (EOF, or Ctrl+D on an empty line) or
+         * {@link close} was called. Rejects if reading the input fails.
          */
         readline(): Promise<string | null>;
 
