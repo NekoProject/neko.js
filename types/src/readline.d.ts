@@ -60,6 +60,30 @@ declare module 'neko:readline' {
         colorize?: (line: string) => ColorToken[];
         /** If true, Enter inserts a newline and Ctrl+D submits. Default: `false`. */
         multiline?: boolean;
+        /**
+         * Function called when the user presses Ctrl+C on a terminal. No `SIGINT` is sent
+         * while the interface is open.
+         *
+         * The line is empty again by then; the function gets the text that was discarded.
+         * Afterwards the prompt is shown again, or the string that the function returns. The
+         * function can also call {@link ReadlineInterface.close}.
+         *
+         * Without this function, Ctrl+C closes the interface.
+         *
+         * @example
+         * ```js
+         * const rl = createInterface({
+         *   input: neko.stdin,
+         *   output: neko.stdout,
+         *   onInterrupt(line) {
+         *     if (!line) {
+         *       rl.close();
+         *     }
+         *   },
+         * });
+         * ```
+         */
+        onInterrupt?: (line: string) => string | void;
     }
 
     /**
@@ -83,15 +107,16 @@ declare module 'neko:readline' {
          * Read a single line from input.
          *
          * Displays the configured prompt and waits for the user to submit a line.
-         * Returns `null` once the input has ended (EOF, or Ctrl+D on an empty line) or
-         * {@link close} was called. Rejects if reading the input fails.
+         * Returns `null` once the input has ended (EOF, or Ctrl+D on an empty line) or the
+         * interface was closed. Rejects if reading the input fails.
          */
         readline(): Promise<string | null>;
 
         /**
          * Display a one-shot prompt and read a line.
          *
-         * Like {@link readline} but temporarily overrides the prompt string.
+         * Like {@link readline} but temporarily overrides the prompt string, and rejects with
+         * an `AbortError` if Ctrl+C closed the interface.
          *
          * @param prompt The prompt to display.
          */

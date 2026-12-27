@@ -6,7 +6,7 @@ import { createTestInterface, watchReads } from './helpers/readline-input.js';
 const stopWatching = watchReads();
 
 // Ctrl-C cancels the lines before the current one, too.
-const multiline = createTestInterface({ terminal: true, multiline: true });
+const multiline = createTestInterface({ terminal: true, multiline: true, onInterrupt() {} });
 const text = multiline.rl.readline();
 
 multiline.type('one\rtwo\x03three\x04');
@@ -14,7 +14,7 @@ assert.eq(await text, 'three');
 multiline.rl.close();
 
 // The line that Up leaves unfinished comes back with Down, but is not part of the history.
-const { rl, type } = createTestInterface({ terminal: true });
+const { rl, type } = createTestInterface({ terminal: true, onInterrupt() {} });
 const first = rl.readline();
 
 type('one\r');

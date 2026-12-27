@@ -50,6 +50,7 @@ class ReadlineInterface {
     #closed = false;
     #inputEnded = false;
     #inputFailure = null;
+    #interrupted = false;
     #line = '';
     #cursor = 0;
     #historyArr = [];
@@ -222,7 +223,13 @@ class ReadlineInterface {
         this.#prompt = prompt;
 
         try {
-            return await this.readline();
+            const answer = await this.readline();
+
+            if (answer === null && this.#interrupted) {
+                throw new DOMException('Aborted with Ctrl+C', 'AbortError');
+            }
+
+            return answer;
         } finally {
             this.#prompt = saved;
         }
@@ -1013,14 +1020,22 @@ class ReadlineInterface {
         this.#historyDraft = '';
         this.#multilineBuffer = '';
 
-        if (this.#onInterrupt) {
-            this.#prompt = this.#onInterrupt(canceled) ?? this.#prompt;
+        if (!this.#onInterrupt) {
+            this.#interrupted = true;
+            this.#lineQueue.length = 0;
+            this.close();
+
+            return EOF;
         }
+
+        this.#prompt = this.#onInterrupt(canceled) ?? this.#prompt;
 
         // Without a readline() in progress, the next one prints the prompt.
         if (this.#prompted) {
             this.#printPrompt();
         }
+
+        return undefined;
     }
 
     #controlD() {

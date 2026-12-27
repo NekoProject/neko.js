@@ -20,6 +20,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [Workers](#workers)
 - [SQLite](#sqlite)
 - [Files](#files)
+- [`neko:readline`](#readline)
 - [Assertions](#assertions)
 - [The command line](#command-line)
 
@@ -155,6 +156,12 @@ A `bigint` parameter that doesn't fit in 64 bits throws a `TypeError`; txiki.js 
 ## Files
 
 `close()` on a file handle waits for the reads and writes in progress. A read that waits for input, for example from a FIFO, keeps it waiting too; in txiki.js, `close()` is done at once.
+
+## Readline
+
+As in Node.js, `Ctrl-C` closes a [`neko:readline`](/docs/api/neko-readline) interface on a terminal, and a waiting `question()` rejects with an `AbortError`. In txiki.js it only clears the line, so it can't be used to leave the program. Pass `onInterrupt` to decide yourself what it does.
+
+`Ctrl-D` on an empty line ends the input: every later `readline()` and `question()` returns `null`. In txiki.js the next one waits for input again.
 
 ## Assertions
 
