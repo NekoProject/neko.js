@@ -53,20 +53,6 @@ function extractCloseInfo(reason) {
     return { code: 1000, reason: '' };
 }
 
-function closeWebSocket(ws, code, reason) {
-    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-        try {
-            if (code !== undefined) {
-                ws.close(code, reason);
-            } else {
-                ws.close();
-            }
-        } catch (_) {
-            // Ignored.
-        }
-    }
-}
-
 class WebSocketStream {
     #ws;
     #opened;
@@ -138,8 +124,7 @@ class WebSocketStream {
             cancel(reason) {
                 const info = extractCloseInfo(reason);
 
-                self.#closeInfo = { closeCode: info.code, reason: info.reason };
-                closeWebSocket(ws, info.code, info.reason);
+                self.#closeSocket(info.code, info.reason);
             }
         });
 
@@ -155,13 +140,12 @@ class WebSocketStream {
                 ws.send(chunk);
             },
             close() {
-                closeWebSocket(ws);
+                self.#closeSocket();
             },
             abort(reason) {
                 const info = extractCloseInfo(reason);
 
-                self.#closeInfo = { closeCode: info.code, reason: info.reason };
-                closeWebSocket(ws, info.code, info.reason);
+                self.#closeSocket(info.code, info.reason);
             }
         });
 
@@ -280,15 +264,10 @@ class WebSocketStream {
 
                 if (!closedSettled) {
                     closedSettled = true;
-                    // Use the close info we explicitly sent rather than what the
-                    // server echoed back, since server behavior varies across
-                    // platforms. When no code was sent, report 1005 (No Status).
-                    const info = self.#closeInfo;
-
-                    closed.resolve({
-                        closeCode: info ? info.closeCode : 1005,
-                        reason: info ? info.reason : ''
-                    });
+                    // If we closed it, use the close info we explicitly sent rather
+                    // than what the server echoed back, since server behavior varies
+                    // across platforms.
+                    closed.resolve(self.#closeInfo ?? { closeCode: code, reason });
                 }
             }
         });
@@ -302,7 +281,7 @@ class WebSocketStream {
                     opened.reject(error);
                 }
 
-                closeWebSocket(ws, 1000, '');
+                self.#closeSocket(1000);
 
                 try {
                     readableController.error(error);
@@ -363,18 +342,20 @@ class WebSocketStream {
             }
         }
 
+        this.#closeSocket(closeCode, reason);
+    }
+
+    #closeSocket(closeCode, reason = '') {
         const ws = this.#ws;
 
-        if (!ws) {
+        // There is none if the signal was aborted from the start.
+        if (ws?.readyState !== WebSocket.OPEN && ws?.readyState !== WebSocket.CONNECTING) {
             return;
         }
 
-        if (closeCode !== undefined) {
-            this.#closeInfo = { closeCode, reason };
-            closeWebSocket(ws, closeCode, reason);
-        } else {
-            closeWebSocket(ws, undefined, undefined);
-        }
+        // Without a code the Close frame has none, which is reported as 1005.
+        this.#closeInfo = { closeCode: closeCode ?? 1005, reason };
+        ws.close(closeCode, reason);
     }
 }
 
