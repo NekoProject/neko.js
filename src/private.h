@@ -393,6 +393,7 @@ void tjs__lws_conn_ref(JSContext *ctx);
 void tjs__lws_conn_unref(JSContext *ctx);
 struct lws_vhost *tjs__lws_select_vhost(JSContext *ctx, const char *scheme, const char *hostname, int port);
 int tjs__lws_load_http(TJSRuntime *qrt, TBuf *dbuf, const char *url);
+lws_parse_uri_t *tjs__lws_parse_url(const char *url);
 void tjs__lws_format_host(char *buf, size_t buflen, const char *scheme, const char *host, int port);
 void tjs__lws_request_path(const char *url, char *buf, size_t buflen);
 

@@ -360,7 +360,7 @@ static JSValue tjs_ws_constructor(JSContext *ctx, JSValue new_target, int argc, 
     }
 
     /* Parse the URL. */
-    lws_parse_uri_t *uri = lws_parse_uri_create(url);
+    lws_parse_uri_t *uri = tjs__lws_parse_url(url);
     if (!uri) {
         JS_FreeCString(ctx, url);
         JS_FreeCString(ctx, protocols);

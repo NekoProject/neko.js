@@ -16,7 +16,7 @@ await using server = neko.serve({
     },
 });
 
-for (const host of [ 'a b', 'x:99999', '[::1' ]) {
+for (const host of [ 'a b', 'x:99999', '[::1', 'user@x' ]) {
     for (const [ line, body ] of [ [ 'GET /a', '' ], [ 'POST /a', '3\r\none\r\n0\r\n\r\n' ] ]) {
         const framing = body ? 'Transfer-Encoding: chunked\r\n' : '';
         const answers = await rawHttp1(server.port,
@@ -28,4 +28,4 @@ for (const host of [ 'a b', 'x:99999', '[::1' ]) {
     }
 }
 
-assert.deepEqual(urls, Array(6).fill('http://x/next'), 'the handler is not called');
+assert.deepEqual(urls, Array(8).fill('http://x/next'), 'the handler is not called');

@@ -18,7 +18,7 @@ await using server = neko.serve({
     },
 });
 
-for (const host of [ 'a b', 'x:99999', '[::1' ]) {
+for (const host of [ 'a b', 'x:99999', '[::1', 'user@x' ]) {
     const answer = await rawHttp1(server.port, [
         'GET /a HTTP/1.1', `Host: ${host}`, 'Connection: Upgrade', 'Upgrade: websocket', 'Sec-WebSocket-Version: 13',
         'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', '', '',

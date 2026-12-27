@@ -1381,7 +1381,7 @@ static int tjs_httpclient_connect(TJSHttpClient *h, char *reason, size_t reason_
 
     snprintf(reason, reason_len, "cannot connect");
 
-    lws_parse_uri_t *uri = lws_parse_uri_create(h->url_str);
+    lws_parse_uri_t *uri = tjs__lws_parse_url(h->url_str);
     if (!uri) {
         return -1;
     }

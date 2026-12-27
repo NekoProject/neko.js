@@ -43,6 +43,49 @@
 extern const struct lws_protocols tjs_ws_protocol;
 extern const struct lws_protocols tjs_http_protocol;
 
+static const char *tjs__lws_url_authority(const char *url) {
+    const char *p = strstr(url, "://");
+
+    return p ? p + 3 : url;
+}
+
+/* Where the host of url starts: behind the user name and password, which end at the
+ * last '@' of the authority. */
+static const char *tjs__lws_url_host(const char *url) {
+    const char *p = tjs__lws_url_authority(url);
+    const char *host = p;
+
+    for (const char *end = p + strcspn(p, "/?"); p < end; p++) {
+        if (*p == '@') {
+            host = p + 1;
+        }
+    }
+
+    return host;
+}
+
+/* lws_parse_uri_create() takes everything up to the first ':' for the host, so with
+ * a user name in the URL it would name another server than the URL does. Returns
+ * NULL on failure; free the result with lws_parse_uri_destroy(). */
+lws_parse_uri_t *tjs__lws_parse_url(const char *url) {
+    const char *host = tjs__lws_url_host(url);
+    size_t prefix = (size_t) (tjs__lws_url_authority(url) - url);
+
+    if (host == url + prefix) {
+        return lws_parse_uri_create(url);
+    }
+
+    char *clean = tjs__malloc(prefix + strlen(host) + 1);
+    CHECK_NOT_NULL(clean);
+    memcpy(clean, url, prefix);
+    strcpy(clean + prefix, host);
+
+    lws_parse_uri_t *uri = lws_parse_uri_create(clean);
+    tjs__free(clean);
+
+    return uri;
+}
+
 /* Format the value of the HTTP "Host" header for a client connection into buf.
  * lws emits lws_client_connect_info.host verbatim, so a non-default port must
  * be appended and IPv6 literals bracketed (RFC 7230 §5.4 / RFC 3986 §3.2.2).
@@ -68,8 +111,7 @@ void tjs__lws_format_host(char *buf, size_t buflen, const char *scheme, const ch
  * come from "", "/" or "//". The authority ends at the first '/' or '?', the
  * same place lws's host/port scan stops. */
 void tjs__lws_request_path(const char *url, char *buf, size_t buflen) {
-    const char *p = strstr(url, "://");
-    p = p ? p + 3 : url;
+    const char *p = tjs__lws_url_authority(url);
     p += strcspn(p, "/?");
 
     lws_snprintf(buf, buflen, "%s%.*s", *p == '/' ? "" : "/", (int) strcspn(p, "#"), p);
@@ -406,10 +448,9 @@ static void tjs__set_ca_info(TJSRuntime *qrt, struct lws_context_creation_info *
  *      which is then used verbatim as the DNS peer address and breaks
  *      resolution.  Passing the port separately keeps the address clean.
  *
- *   2. lws_parse_uri_create() does not understand userinfo: its host scan
- *      stops at the first ':', so "user:pass@host" would parse as host="user".
- *      We therefore split any "userinfo@" prefix off ourselves before parsing,
- *      and hand it back to lws_set_proxy() (which base64-encodes it for the
+ *   2. lws_parse_uri_create() does not understand userinfo, see
+ *      tjs__lws_parse_url(). We split any "userinfo@" prefix off ourselves and
+ *      hand it back to lws_set_proxy() (which base64-encodes it for the
  *      Proxy-Authorization header) as part of http_proxy_address.
  *
  * Setting http_proxy_address in the info struct also makes lws skip its own
@@ -438,44 +479,16 @@ static bool tjs__parse_proxy_url(const char *env_name1, const char *env_name2, T
         return false;
     }
 
-    /*
-     * Split off any "userinfo@" prefix before handing the URL to
-     * lws_parse_uri_create() (see the note above on why it can't parse
-     * userinfo itself).  userinfo ends at the last '@' within the authority.
-     */
-    const char *authority = buf;
-    const char *scheme_sep = strstr(buf, "://");
-    if (scheme_sep) {
-        authority = scheme_sep + 3;
-    }
-
-    const char *path = authority + strcspn(authority, "/?");
-    const char *userinfo_end = NULL;
-    for (const char *p = authority; p < path; p++) {
-        if (*p == '@') {
-            userinfo_end = p;
-        }
-    }
-
+    const char *authority = tjs__lws_url_authority(buf);
+    const char *host = tjs__lws_url_host(buf);
     char userinfo[256] = { 0 };
-    char clean[512];
 
-    if (userinfo_end) {
-        size_t ulen = (size_t) (userinfo_end - authority);
-        lws_strncpy(userinfo, authority, ulen + 1 < sizeof(userinfo) ? ulen + 1 : sizeof(userinfo));
-
-        /* Rebuild the URL without the userinfo: scheme + host[:port][/...]. */
-        size_t prefix = (size_t) (authority - buf);
-        if (prefix >= sizeof(clean)) {
-            return false;
-        }
-        memcpy(clean, buf, prefix);
-        lws_strncpy(clean + prefix, userinfo_end + 1, sizeof(clean) - prefix);
-    } else {
-        lws_strncpy(clean, buf, sizeof(clean));
+    if (host > authority) {
+        size_t size = (size_t) (host - authority); /* with room for the NUL instead of the '@' */
+        lws_strncpy(userinfo, authority, size < sizeof(userinfo) ? size : sizeof(userinfo));
     }
 
-    lws_parse_uri_t *uri = lws_parse_uri_create(clean);
+    lws_parse_uri_t *uri = tjs__lws_parse_url(buf);
     if (!uri) {
         return false;
     }
@@ -798,7 +811,7 @@ static int tjs__lws_load_http_once(TJSRuntime *qrt, TJSHttpLoadCtx *load_ctx, co
     load_ctx->location = NULL;
 
     /* Parse URL. */
-    lws_parse_uri_t *uri = lws_parse_uri_create(url);
+    lws_parse_uri_t *uri = tjs__lws_parse_url(url);
     if (!uri) {
         return -1;
     }
@@ -1002,7 +1015,8 @@ int tjs__lws_load_http(TJSRuntime *qrt, TBuf *dbuf, const char *url) {
         redirect_url = next_url;
         status = -1;
 
-        if (!redirect_url) {
+        /* fetch does not follow one with a user name in it either. */
+        if (!redirect_url || tjs__lws_url_host(redirect_url) != tjs__lws_url_authority(redirect_url)) {
             break;
         }
     }

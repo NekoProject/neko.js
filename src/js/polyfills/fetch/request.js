@@ -102,6 +102,10 @@ function serializeUrl(url) {
         throw new TypeError(`Failed to parse URL from ${url}`);
     }
 
+    if (parsed.username || parsed.password) {
+        throw new TypeError(`Request cannot be constructed from a URL that includes credentials: ${url}`);
+    }
+
     return parsed.href;
 }
 

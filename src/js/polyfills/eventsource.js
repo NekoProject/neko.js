@@ -14,6 +14,7 @@ class EventSource extends EventTarget {
     CLOSED = 2;
 
     #url;
+    #requestUrl;
     #withCredentials;
     #readyState;
 
@@ -51,6 +52,10 @@ class EventSource extends EventTarget {
         }
 
         this.#url = urlRecord.href;
+
+        // fetch() refuses a URL with credentials. Node connects without them.
+        urlRecord.username = urlRecord.password = '';
+        this.#requestUrl = urlRecord.href;
         this.#withCredentials = Boolean(options?.withCredentials);
         this.#readyState = EventSource.CONNECTING;
 
@@ -115,7 +120,7 @@ class EventSource extends EventTarget {
         let response;
 
         try {
-            response = await fetch(this.#url, {
+            response = await fetch(this.#requestUrl, {
                 headers,
                 signal: controller.signal,
                 redirect: 'follow',

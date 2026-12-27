@@ -65,6 +65,15 @@ Each [Worker](https://developer.mozilla.org/en-US/docs/Web/API/Worker) has its o
 - A `Content-Length` header you set must be the length of the body. If it is not, `fetch` rejects with a `TypeError`.
 - A `ReadableStream` body has no known length, so over HTTP/1.1 it is sent chunked. If you know the length, set `Content-Length`, and the body is sent with that instead.
 
+## URLs with a user name and password
+
+For a URL like `https://user:password@example.com/`, as in Node.js:
+
+- `fetch` and `new Request()` throw a `TypeError`. A redirect to such a URL fails too.
+- `WebSocket` and `EventSource` connect to `example.com` without sending the user name and password.
+
+`XMLHttpRequest` sends them as `Authorization: Basic` if the server answers with a 401 that asks for it. This also works for a user name and password given to `open()`.
+
 ## Web Crypto (SubtleCrypto)
 
 The global `crypto` object implements both [`getRandomValues()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/getRandomValues) / [`randomUUID()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID) and the full [`crypto.subtle`](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto) ([`SubtleCrypto`](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto)) API.

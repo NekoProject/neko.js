@@ -166,6 +166,7 @@ class XMLHttpRequest extends EventTarget {
         }
 
         client.setEnableCookies(this.withCredentials);
+        client.setUseUrlCredentials(true);
 
         this.#client = client;
     }
@@ -331,7 +332,7 @@ class XMLHttpRequest extends EventTarget {
         return values.length > 0 ? values.join(', ') : null;
     }
 
-    open(method, url, async = true) {
+    open(method, url, async = true, username = null, password = null) {
         method = String(method);
 
         if (!isValidMethod(method)) {
@@ -350,6 +351,14 @@ class XMLHttpRequest extends EventTarget {
 
         if (async === false) {
             throw new TypeError('Synchronous XHR is not supported');
+        }
+
+        if (username !== null) {
+            parsedUrl.username = username;
+        }
+
+        if (password !== null) {
+            parsedUrl.password = password;
         }
 
         // Reset state for reuse

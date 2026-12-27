@@ -19,6 +19,14 @@ function isHttpUrl(url) {
     return /^https?:/.test(url);
 }
 
+// In a URL they are percent-encoded.
+function basicAuthorization({ username, password }) {
+    const decoded = `${username}:${password}`.replace(/%([0-9a-f]{2})/gi,
+        (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+
+    return `Basic ${btoa(decoded)}`;
+}
+
 class HttpClient {
     #redirectMode = 'follow';
     #redirectCount = 0;
@@ -29,6 +37,7 @@ class HttpClient {
     #headers = [];
     #cookies = false;
     #allowInsecure = false;
+    #useUrlCredentials = false;
     #client = null;
 
     get onstatus() {
@@ -154,6 +163,13 @@ class HttpClient {
         }
     }
 
+    // Whether to answer a 401 with the user name and password of the URL, which are
+    // ignored otherwise. Not for a request with a streaming body, which can't be sent again.
+    // https://fetch.spec.whatwg.org/#concept-request-use-url-credentials-flag
+    setUseUrlCredentials(use) {
+        this.#useUrlCredentials = !!use;
+    }
+
     sendData(data) {
         // A read from the body stream may finish after a redirect dropped the
         // body. The client is then the next request's, which has none.
@@ -236,6 +252,14 @@ class HttpClient {
                 return;
             }
 
+            // The standard lets a same-origin one pass. There is no origin here
+            // that it could be the same as, so like Node we refuse them all.
+            if (target.username || target.password) {
+                this._oncomplete?.('REDIRECT_FAILED', 'redirected to a URL that includes credentials');
+
+                return;
+            }
+
             // Removed for good, not just for this hop: a later redirect back to
             // the original origin must not get it either.
             // https://fetch.spec.whatwg.org/#http-redirect-fetch
@@ -257,6 +281,33 @@ class HttpClient {
             }
 
             // Reconnect to the new URL.
+            this.#connect();
+        };
+    }
+
+    // What to send as Authorization if the server asks for it, or null.
+    #urlAuthorization() {
+        if (!this.#useUrlCredentials || this.#headers.some(([ name ]) => name.toLowerCase() === 'authorization')) {
+            return null;
+        }
+
+        const url = new URL(this.#url);
+
+        return url.username || url.password ? basicAuthorization(url) : null;
+    }
+
+    // Send the request again once the 401 response has ended.
+    #authenticate(client, authorization) {
+        client.ondata = null;
+
+        client.oncomplete = error => {
+            if (error) {
+                this._oncomplete?.(error);
+
+                return;
+            }
+
+            this.#headers.push([ 'Authorization', authorization ]);
             this.#connect();
         };
     }
@@ -293,22 +344,26 @@ class HttpClient {
         }
 
         client.onstatus = status => {
-            if (this.#redirectMode === 'manual' || !kRedirectStatuses.has(status)) {
+            const redirect = this.#redirectMode !== 'manual' && kRedirectStatuses.has(status);
+            const authorization = status === 401 ? this.#urlAuthorization() : null;
+
+            if (!redirect && authorization === null) {
                 this._onstatus?.(status);
 
                 return;
             }
 
-            if (this.#redirectMode === 'error') {
+            if (redirect && this.#redirectMode === 'error') {
                 this.#failResponse(client, 'REDIRECT_ERROR');
 
                 return;
             }
 
-            // Without a Location the caller gets this response, so hold it back
-            // until all the headers are in.
+            // Without a Location, or a challenge we can answer, the caller gets this
+            // response, so hold it back until all the headers are in.
             const headers = [];
             let location = null;
+            let challenged = false;
             let responseUrl;
 
             client.onurl = url => {
@@ -318,14 +373,24 @@ class HttpClient {
             client.onheader = (name, value) => {
                 headers.push([ name, value ]);
 
-                if (name.toLowerCase() === 'location') {
+                name = name.toLowerCase();
+
+                if (name === 'location') {
                     location = value;
+                } else if (name === 'www-authenticate' && /(^|,)\s*basic(\s|,|$)/i.test(value)) {
+                    challenged = true;
                 }
             };
 
             client.onheadersend = () => {
-                if (location !== null) {
+                if (redirect && location !== null) {
                     this.#followRedirect(client, status, location);
+
+                    return;
+                }
+
+                if (authorization !== null && challenged) {
+                    this.#authenticate(client, authorization);
 
                     return;
                 }
