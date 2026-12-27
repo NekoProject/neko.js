@@ -183,6 +183,8 @@ JSModuleDef *tjs_module_loader(JSContext *ctx, const char *module_name, void *op
         if (r != 200) {
             if (r == -2) {
                 val = JS_ThrowReferenceError(ctx, "could not load '%s': request timed out", module_name);
+            } else if (r == -3) {
+                val = JS_ThrowReferenceError(ctx, "could not load '%s': redirected to http:", module_name);
             } else if (r < 0) {
                 val = JS_ThrowReferenceError(ctx, "could not load '%s': network error", module_name);
             } else {
@@ -492,7 +494,7 @@ static void tjs__throw_internal_module(JSContext *ctx, const char *name) {
     JS_ThrowReferenceError(ctx, "module '%s' is not exposed to user code", name);
 }
 
-char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *name, void *opaque) {
+static char *tjs__resolve_module(JSContext *ctx, const char *base_name, const char *name, void *opaque) {
     char *filename, *p;
     const char *r;
     bool rooted;
@@ -618,6 +620,21 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
     tjs__normalize_pathsep(filename);
 
     return filename;
+}
+
+char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *name, void *opaque) {
+    char *ret = tjs__resolve_module(ctx, base_name, name, opaque);
+
+    if (ret && tjs__http_url_is_downgrade(base_name, ret)) {
+        JS_ThrowReferenceError(ctx,
+                               "could not load '%s': the module that imports it, '%s', was loaded over https:",
+                               ret,
+                               base_name);
+        js_free(ctx, ret);
+        return NULL;
+    }
+
+    return ret;
 }
 
 #undef TJS__PATHSEP

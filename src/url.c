@@ -902,6 +902,13 @@ char *tjs__http_url_normalize(const char *url, const char *base) {
     return ret;
 }
 
+/* Whether to is a plain HTTP URL and from is not. Loading code from there would give up
+ * what HTTPS is for: that nobody can replace it on the way. Both URLs are the way that
+ * tjs__http_url_normalize() writes them. */
+bool tjs__http_url_is_downgrade(const char *from, const char *to) {
+    return !strncmp(from, "https:", 6) && !strncmp(to, "http:", 5);
+}
+
 void tjs__mod_url_init(JSContext *ctx, JSValue ns) {
     JSValue proto, obj;
 

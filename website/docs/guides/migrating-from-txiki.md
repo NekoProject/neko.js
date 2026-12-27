@@ -17,6 +17,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [Events](#events)
 - [Timers](#timers)
 - [Top-level `await`](#top-level-await)
+- [HTTP imports](#http-imports)
 - [Workers](#workers)
 - [SQLite](#sqlite)
 - [Files](#files)
@@ -134,6 +135,10 @@ As in Node.js, `setTimeout()` and `setInterval()` wait for 1 ms if the delay is 
 As in Node.js, a program exits with 13 and a warning if it ends while a top-level `await` is still waiting, because the rest of it never ran. txiki.js exits with 0. If such an `await` is there on purpose, call `neko.exit()` instead.
 
 The `load` event fires once the program has run to its end; txiki.js already fires it at the first top-level `await`, and also when the program fails.
+
+## HTTP imports
+
+Importing an `https:` URL fails if the server redirects to an `http:` URL. A module that was loaded over HTTPS can't import from an `http:` URL either. txiki.js loads both, although anyone on the network can replace code that arrives over plain HTTP. Change the URL to the final `https:` one. If the server has no HTTPS, import its `http:` URL from a file of your own.
 
 ## Workers
 

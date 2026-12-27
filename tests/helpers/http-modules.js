@@ -29,6 +29,9 @@ export async function createModuleServer(respond) {
         url: server.url,
         close: server.close,
 
+        // How many there were since the last import().
+        requests: () => heads.length,
+
         // Resolves with the request lines, the heads, and the default export or the error.
         async import(specifier) {
             heads.length = 0;

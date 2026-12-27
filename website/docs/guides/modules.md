@@ -43,6 +43,13 @@ The module is fetched synchronously during module resolution. The URL is used as
 
 In a module that was imported this way, relative specifiers and those that start with `/` or `//` are resolved against its URL, as in a browser.
 
+Code that arrives over plain HTTP can be replaced by anyone on the network, so an import that starts with HTTPS stays on HTTPS:
+
+- Importing an `https:` URL fails if the server redirects to an `http:` URL.
+- A module that was loaded over HTTPS can't import from an `http:` URL, as in Deno. This also applies to URLs that come from an [import map](#import-maps).
+
+Your own files can still import from `http:` URLs.
+
 ## Import attributes
 
 Import attributes let you import non-JavaScript files as modules. The `type` attribute controls how the file is interpreted.

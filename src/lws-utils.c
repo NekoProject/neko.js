@@ -1010,7 +1010,8 @@ static int tjs__lws_load_http_once(TJSRuntime *qrt, TJSHttpLoadCtx *load_ctx, co
 
 #define TJS__MAX_REDIRECTS 20
 
-/* url comes from tjs__http_url_normalize(). */
+/* url comes from tjs__http_url_normalize(). Returns the status of the response, or one of
+ * the negative values that tjs_module_loader() has a message for. */
 int tjs__lws_load_http(TJSRuntime *qrt, TBuf *dbuf, const char *url) {
     TJSHttpLoadCtx load_ctx = {
         .dbuf = dbuf,
@@ -1039,6 +1040,11 @@ int tjs__lws_load_http(TJSRuntime *qrt, TBuf *dbuf, const char *url) {
         tjs__free(redirect_url);
         redirect_url = next_url;
         status = -1;
+
+        if (follow && tjs__http_url_is_downgrade(url, next_url)) {
+            status = -3;
+            follow = false;
+        }
 
         if (!follow) {
             break;

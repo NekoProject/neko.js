@@ -363,6 +363,7 @@ JSModuleDef *tjs_module_loader(JSContext *ctx, const char *module_name, void *op
 char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *name, void *opaque);
 bool tjs__is_file_url(const char *s);
 char *tjs__http_url_normalize(const char *url, const char *base);
+bool tjs__http_url_is_downgrade(const char *from, const char *to);
 /* Convert a file:// URL into a native path. Returns a js_malloc'd string, or
  * NULL with a pending TypeError if the URL can't be mapped to a local path. */
 char *tjs__file_url_to_path(JSContext *ctx, const char *url);
