@@ -63,6 +63,9 @@ enum {
     HC_CALLBACK_MAX,
 };
 
+/* How many times more a request goes to a server that keeps refusing it. */
+#define TJS_HTTPCLIENT_MAX_RESENDS 10
+
 typedef struct {
     TJSHandlePin pin;
     JSContext *ctx;
@@ -88,6 +91,7 @@ typedef struct {
     bool sent_on_mux;    /* headers went out on an h2/h3 stream */
     bool mux_body;       /* streaming body sent as raw DATA (h2/h3), not chunked */
     bool retried;        /* the one retry of the request was used */
+    int resends;         /* times it was sent again because the server refused it */
     bool retry_pending;  /* retry_sul is scheduled */
     bool kill_stream;    /* aborted before its h2 stream was known: kill it on adoption */
     lws_usec_t start_us; /* request start */
@@ -159,6 +163,7 @@ static void tjs_httpclient_detach(TJSHandlePin *pin) {
         lws_sul_cancel(&h->retry_sul);
     }
     h->retried = true;
+    h->resends = TJS_HTTPCLIENT_MAX_RESENDS;
 }
 
 static void maybe_invoke_callback(TJSHttpClient *h, int callback, int argc, JSValue *argv) {
@@ -179,23 +184,22 @@ static void maybe_invoke_callback(TJSHttpClient *h, int callback, int argc, JSVa
     }
 }
 
-/* Browsers put no limit on the wait for response headers; only the user's
- * timeout (XHR timeout, AbortSignal) ends it. lws, however, arms its own reply
- * timer (PENDING_TIMEOUT_AWAITING_SERVER_RESPONSE, the context's timeout_secs,
- * 15 s by default) inside its state machine once the request is sent, where no
- * callback of ours runs. So while the reply is pending we wake up every
- * TJS_HTTPCLIENT_REPLY_TICK_US and clear it. The tick must stay below
- * timeout_secs: lws re-arms the reply timer at several points (after a 1xx
- * interim response, when a queued h1 request reuses a pooled connection) and
- * each tick has to undo that before it fires.
- *
- * The same goes for a server that answers before it has the whole request body:
- * until the body is out, the stream can't be opted out of lws's rx timeout for
- * good (see httpclient_keep_idle_stream). */
+/* Browsers put no limit on the wait for response headers, nor on how long a
+ * request body takes; only the user's timeout (XHR timeout, AbortSignal) ends
+ * them. lws, however, arms timers of its own for both (the context's
+ * timeout_secs, 15 s by default) inside its state machine, where no callback of
+ * ours runs: one for the body, one for the reply once the request is sent, and
+ * over h2 one for a connection the server is silent on, which it can be for
+ * long while it consumes what it let us send. So from the moment the request
+ * headers go out until both the body is out and the reply is in, we wake up
+ * every TJS_HTTPCLIENT_REPLY_TICK_US and clear them. The tick must stay below
+ * timeout_secs: lws re-arms them at several points (e.g. when a queued h1
+ * request reuses a pooled connection) and each tick has to undo that before
+ * they fire. */
 #define TJS_HTTPCLIENT_REPLY_TICK_US (5 * LWS_USEC_PER_SEC)
 
 static bool httpclient_needs_tick(TJSHttpClient *h) {
-    return h->req_sent != h->got_response;
+    return h->headers_sent && !(h->req_sent && h->got_response);
 }
 
 static lws_usec_t httpclient_deadline(TJSHttpClient *h) {
@@ -404,8 +408,8 @@ static bool httpclient_method_is_idempotent(const char *method) {
  *    so either counts. It swallows 1xx interim responses and exposes no way
  *    to tell one, or a partial or malformed response head, arrived: a request
  *    whose connection dies after one of those is resent too. h2/h3 streams
- *    are left out: a stream closed there is a RST_STREAM/GOAWAY matter, not a
- *    stale socket.
+ *    are left out: a stream closed there is a RST_STREAM/GOAWAY matter (see
+ *    httpclient_should_resend), not a stale socket.
  *
  * Either way the retry is the request's only one. */
 static bool httpclient_should_retry(TJSHttpClient *h, enum lws_callback_reasons reason) {
@@ -413,6 +417,23 @@ static bool httpclient_should_retry(TJSHttpClient *h, enum lws_callback_reasons 
            ((reason == LWS_CALLBACK_CLOSED_CLIENT_HTTP && !h->headers_sent) ||
             (h->headers_sent && !h->got_response && !h->sent_on_mux && !h->streaming &&
              httpclient_method_is_idempotent(h->method)));
+}
+
+/* The one failure that says the server has not processed the request, nor will:
+ * REFUSED_STREAM (RFC 9113 §8.7), H3_REQUEST_REJECTED (RFC 9114 §4.1.1), or a
+ * GOAWAY that leaves the request out. After any other it may have been carried
+ * out. */
+static bool httpclient_refused(TJSHttpClient *h, struct lws *wsi) {
+    return !h->got_response && lws_h2_get_peer_rst_status(wsi) == H2_ERR_REFUSED_STREAM;
+}
+
+/* A refused request can go again whatever its method. A server refuses requests
+ * in the normal course of things: it ends a connection with a GOAWAY when it
+ * restarts, or after so many requests. A streamed body is not kept, so it can
+ * only go again if none of it was asked for yet. */
+static bool httpclient_should_resend(TJSHttpClient *h, struct lws *wsi) {
+    return !h->completed && h->resends < TJS_HTTPCLIENT_MAX_RESENDS && !(h->streaming && h->headers_sent) &&
+           httpclient_refused(h, wsi);
 }
 
 static int tjs_httpclient_connect(TJSHttpClient *h);
@@ -452,7 +473,6 @@ static void httpclient_schedule_retry(TJSHttpClient *h, struct lws *cbwsi) {
     h->send_offset = 0;
     h->keepalive = true;
     h->connecting = false;
-    h->retried = true;
     h->retry_pending = true;
     lws_sul_schedule(tjs__lws_get_context(h->ctx), 0, &h->retry_sul, httpclient_retry_cb, 1);
 }
@@ -703,6 +723,10 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
             h->headers_sent = true;
             h->sent_on_mux = httpclient_wsi_is_mux(wsi);
             h->mux_body = h->streaming && h->sent_on_mux;
+            /* lws sends an h3 GET again by itself, from the start, when the
+             * connection ended without an answer to it. */
+            h->req_sent = false;
+            httpclient_arm_timer(h, wsi);
 
             /* Add User-Agent header unless the user already set one. */
             if (!has_request_header(&h->req_headers, "User-Agent")) {
@@ -1119,22 +1143,35 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
 
         case LWS_CALLBACK_CLOSED_CLIENT_HTTP:
         case LWS_CALLBACK_CLIENT_CONNECTION_ERROR: {
+            if (httpclient_should_resend(h, wsi)) {
+                h->resends++;
+                httpclient_schedule_retry(h, wsi);
+                break;
+            }
             if (httpclient_should_retry(h, reason)) {
+                h->retried = true;
                 httpclient_schedule_retry(h, wsi);
                 break;
             }
 
             if (!h->completed) {
                 h->completed = true;
-                if (reason == LWS_CALLBACK_CLIENT_CONNECTION_ERROR) {
-                    JSValue args[2];
+                JSValue args[2];
+                if (httpclient_refused(h, wsi)) {
+                    args[0] = JS_NewString(h->ctx, "CONNECTION_CLOSED");
+                    args[1] = JS_NewString(h->ctx, "the server did not take the request");
+                } else if (reason == LWS_CALLBACK_CLIENT_CONNECTION_ERROR) {
                     args[0] = JS_NewString(h->ctx, "CONNECTION_ERROR");
                     args[1] = JS_NewString(h->ctx, in ? (const char *) in : "Connection error");
-                    maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 2, args);
                 } else {
-                    JSValue error = JS_NewString(h->ctx, "CONNECTION_CLOSED");
-                    maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 1, &error);
+                    char cause[128];
+                    char msg[sizeof(cause) + 32];
+                    lws_wsi_close_cause(wsi, cause, sizeof(cause));
+                    snprintf(msg, sizeof(msg), "connection closed (%s)", cause);
+                    args[0] = JS_NewString(h->ctx, "CONNECTION_CLOSED");
+                    args[1] = JS_NewString(h->ctx, msg);
                 }
+                maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 2, args);
             }
 
             httpclient_teardown(h, wsi);
@@ -1323,7 +1360,9 @@ static int tjs_httpclient_connect(TJSHttpClient *h) {
     cci.port = uri->port;
     cci.path = full_path;
     cci.host = host_hdr;
-    cci.origin = uri->host;
+    /* cci.origin stays unset: lws would send it as an Origin header, which is
+     * for a browser to send, and which makes servers take the request for a
+     * cross-origin one. */
     /* LCCSCF_PIPELINE opts this connection into lws's client connection pool:
      * requests to the same endpoint (address+port+tls, per vhost) reuse a warm
      * connection instead of a fresh TCP+TLS handshake each time — h1 pipelines
@@ -1347,10 +1386,12 @@ static int tjs_httpclient_connect(TJSHttpClient *h) {
      *
      * The one retry of a request (httpclient_should_retry) gets its own
      * connection too, so it can't be queued behind, fail with, or race the
-     * idle close of another connection again. */
+     * idle close of another connection again. So does a request that was
+     * refused twice: the pooled connection may be one that refuses them all. */
     cci.ssl_connection = (use_ssl ? LCCSCF_USE_SSL : 0) | h->ssl_flags | LCCSCF_HTTP_NO_FOLLOW_REDIRECT |
-                         LCCSCF_H2_QUIRK_OVERFLOWS_TXCR | LCCSCF_H2_QUIRK_NGHTTP2_END_STREAM |
-                         (h->streaming || h->conn_close || h->retried ? 0 : LCCSCF_PIPELINE);
+                         LCCSCF_HTTP_NO_CACHE_CONTROL | LCCSCF_H2_QUIRK_OVERFLOWS_TXCR |
+                         LCCSCF_H2_QUIRK_NGHTTP2_END_STREAM |
+                         (h->streaming || h->conn_close || h->retried || h->resends > 1 ? 0 : LCCSCF_PIPELINE);
     cci.method = h->method;
     cci.local_protocol_name = TJS_LWS_HTTP_PROTOCOL_NAME;
     cci.userdata = h;
@@ -1363,9 +1404,8 @@ static int tjs_httpclient_connect(TJSHttpClient *h) {
      *
      * The ALPN list is per connection: lws's TLS client offers only this list,
      * never the vhost's. It must name h3, or lws takes it as pinning the
-     * protocol and never upgrades the origin to h3 (upstream 4761cafff); h3 is
-     * kept off the TCP handshake itself by
-     * patches/lws-mbedtls-client-no-h3-alpn-over-tcp.patch. */
+     * protocol and never upgrades the origin to h3 (upstream 4761cafff); lws
+     * keeps h3 off the TCP handshake itself. */
     cci.alpn = "h2,http/1.1,h3";
 
     struct lws *wsi = lws_client_connect_via_info(&cci);
@@ -1437,7 +1477,9 @@ static JSValue tjs_httpclient_open(JSContext *ctx, JSValue this_val, int argc, J
         tjs__lws_conn_unref(ctx);
         h->sent = false;
         tjs__handle_unpin(ctx, &h->pin);
-        return JS_ThrowPlainError(ctx, "Connection failed");
+        /* lws has no callback for this, so no reason either. A missing
+         * nameserver is what ends up here in practice. */
+        return JS_ThrowTypeError(ctx, "Network request failed: cannot connect (is a DNS server configured?)");
     }
 
     return JS_UNDEFINED;

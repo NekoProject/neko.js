@@ -17,5 +17,4 @@
 	ignore = dirty
 [submodule "deps/libwebsockets"]
 	path = deps/libwebsockets
-	url = https://github.com/warmcat/libwebsockets
-	ignore = dirty
+	url = https://github.com/orz-forks/libwebsockets
