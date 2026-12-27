@@ -17,6 +17,7 @@ const kConnectionHeaders = new Set([
 // uri-host [ ":" port ] (RFC 9110 §7.2). Any other character could make a part of the path from the rest of
 // the host, or of the query from the path.
 const kAuthority = /^(?:[\w.~!$&'()*+,;=%-]+|\[[\da-f:.]+\])(?::\d*)?$/i;
+const kAbsoluteUrl = /^([a-z][a-z\d+.-]*):\/\/([^/?#]*)(.*)$/i;
 
 // The request ID of each Request handed to the user that can still become a WebSocket.
 // Request is a foreign class we don't own, so a WeakMap is used rather than a
@@ -263,7 +264,7 @@ class Server {
                 }
             }
 
-            const request = this.#createRequest(method, url, headersArr, body);
+            const request = this.#createRequest(method, url, headersArr, isMux, body);
 
             if (!request) {
                 this.#sendError(requestId, 400, 'Bad Request');
@@ -405,19 +406,18 @@ class Server {
 
     // Returns null for a request that no Request can be made of, which is up to the
     // client: lws checks neither the Host nor that every header name is a token.
-    #createRequest(method, target, headersArr, body = null) {
+    #createRequest(method, target, headersArr, isMux, body = null) {
         let request;
 
         try {
             const headers = Server.#parseHeaders(headersArr);
-            const host = headers.get('host') || 'localhost';
-            const scheme = this.#isTLS ? 'https' : 'http';
+            const url = this.#requestUrl(method, target, headers.get('host') || 'localhost', isMux);
 
-            if (!kAuthority.test(host) || !target.startsWith('/')) {
+            if (!url) {
                 return null;
             }
 
-            request = new Request(`${scheme}://${host}${target}`, {
+            request = new Request(url, {
                 method: body ? 'POST' : 'GET',
                 headers,
                 body,
@@ -432,6 +432,21 @@ class Server {
         request.method = method;
 
         return request;
+    }
+
+    // The four forms a target can have (RFC 9112 §3.2) but for a CONNECT, which lws refuses. null for any other.
+    #requestUrl(method, target, host, isMux) {
+        const scheme = this.#isTLS ? 'https' : 'http';
+        let url = [ scheme, host, target ];
+
+        if (target === '*' && (method === 'OPTIONS' || !isMux)) {
+            // It's about the server, and has no path.
+            url[2] = '/';
+        } else if (!target.startsWith('/')) {
+            url = isMux ? null : kAbsoluteUrl.exec(target)?.slice(1);
+        }
+
+        return url && kAuthority.test(url[1]) ? `${url[0]}://${url[1]}${url[2]}` : null;
     }
 
     static async #cancelReader(reader) {

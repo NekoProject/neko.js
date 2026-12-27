@@ -60,6 +60,8 @@ export default {
 
 `request.method` is the method as the client sent it. Over HTTP/2 and HTTP/3 that can be any method. Over HTTP/1.1 it is one of those Node.js takes as well, its `http.METHODS` (`PROPFIND`, `REPORT`, `QUERY` and so on, in uppercase): any other gets a `400` response. So does a header name with characters that are not allowed, and a `Host` that is not just a host with an optional port. `CONNECT` always gets a `405` response. The handler is not called for these.
 
+`request.url` has the host of the `Host` header. A client can also send a whole URL in its place, as for a proxy, and that is `request.url` then. For `OPTIONS *`, which is about the whole server, the path is `/`.
+
 ### The response
 
 If the handler throws, or returns something other than a `Response`, the client gets a `500` response, and the error is printed with `console.error()`.
