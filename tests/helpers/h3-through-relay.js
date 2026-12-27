@@ -5,6 +5,9 @@
 // drops what the server sends, relay.holdToServer = true what the client does.
 // relay.ports has the UDP port of the client for each connection it made.
 // fetch(path, init) goes over HTTP/3.
+// closedByClient(signal) resolves once the client has closed its connections, 5 s
+// after the last request. It silences the server, which would close them
+// otherwise; the client gives up on a silent server only after 15 s or more.
 //
 // closeFirst: the first connection does not get to neko.serve, but is closed
 // with its first request on the way, or left without an answer, or answered by
@@ -13,6 +16,23 @@
 import cert from '../fixtures/server-cert.pem' with { type: 'text' };
 import key from '../fixtures/server-key.pem' with { type: 'text' };
 import { closingQuicServer } from './closing-quic-server.js';
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// The port is free once the client has closed its socket.
+async function inUse(port) {
+    try {
+        (await neko.listen('udp', '127.0.0.1', port)).close();
+
+        return false;
+    } catch (e) {
+        if (e.code !== 'EADDRINUSE') {
+            throw e;
+        }
+
+        return true;
+    }
+}
 
 export async function serveH3ThroughRelay(handler, { closeFirst } = {}) {
     const relay = { toServer: 0, holdToClient: false, holdToServer: false, ports: [] };
@@ -77,6 +97,18 @@ export async function serveH3ThroughRelay(handler, { closeFirst } = {}) {
     return {
         relay,
         fetch: (path, init) => fetch(base + path, { ...init, allowInsecure: true }),
+        async closedByClient(signal) {
+            // the client is not to miss what acknowledges its last packets
+            await sleep(500);
+            relay.holdToClient = true;
+
+            for (const port of relay.ports) {
+                while (await inUse(port)) {
+                    signal.throwIfAborted();
+                    await sleep(100);
+                }
+            }
+        },
         async close() {
             await Promise.all([ server.close(), origin.close() ]);
             front.close();
