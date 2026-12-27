@@ -1,22 +1,22 @@
 {
-  "name": "@txikijs/types",
-  "description": "TypeScript types for the txiki.js runtime",
+  "name": "@neko.js/types",
+  "description": "TypeScript types for the neko.js runtime",
   "main": "",
   "types": "src/index.d.ts",
   "keywords": [
-    "tjs",
-    "txiki",
-    "txikijs"
+    "neko",
+    "neko.js",
+    "tjs"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/saghul/txiki.js.git",
+    "url": "git+https://github.com/NekoProject/neko.js.git",
     "directory": "types"
   },
   "bugs": {
-    "url": "https://github.com/saghul/txiki.js/issues"
+    "url": "https://github.com/NekoProject/neko.js/issues"
   },
-  "homepage": "https://github.com/saghul/txiki.js/blob/master/types/README.md",
+  "homepage": "https://github.com/NekoProject/neko.js/blob/master/types/README.md",
   "author": "Saúl Ibarra Corretgé <s@saghul.net>",
   "license": "MIT",
   "files": [

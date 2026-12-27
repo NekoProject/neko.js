@@ -1,9 +1,7 @@
-name: Publish @txikijs/types
+name: Publish @neko.js/types
 
-on:
-  push:
-    tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+# Run it on a version tag: the package version comes from the tag name.
+on: workflow_dispatch
 
 permissions:
   contents: write
@@ -24,6 +22,11 @@ jobs:
         working-directory: ./types
         # ensure that the version of the tag is used for publishing
         run: |
-          npm version ${GITHUB_REF_NAME#v}
-          npm publish --provenance --access public
+          version="${GITHUB_REF_NAME#v}"
+          case "$version" in
+            *-*) dist_tag=dev ;;
+            *) dist_tag=latest ;;
+          esac
+          npm version "$version"
+          npm publish --provenance --access public --tag "$dist_tag"
 

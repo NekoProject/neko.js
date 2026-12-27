@@ -23,7 +23,7 @@ Label an issue with each area it touches:
 | `area:docs` | `website/`, `types/`, `README.md` and `AGENTS.md` |
 | `area:build` | CMake, Makefile, Nix, Docker, CI, `deps/` and `patches/` |
 
-An issue counts as Shipped once its change is merged into `master` and pushed to `origin`. Releases are separate, and the user decides when to make one: pushing a `vX.Y.Z` tag triggers `release.yml` (binaries) and `deploy-types.yml` (npm types package).
+An issue counts as Shipped once its change is merged into `master` and pushed to `origin`. Releases are separate, and the user decides when to make one: pushing a `vX.Y.Z` tag triggers `release.yml` (binaries). `deploy-types.yml` (npm types package) and `deploy-docs.yml` (website) only run when started by hand; run `deploy-types.yml` on a version tag, because it takes the package version from the tag name.
 
 CI runs on pull requests only, so a branch merged directly into `master` is never checked by it. Before handing over a branch, run `make lint`, `make format`, `make js` and `make test`, and commit whatever `make format` and `make js` changed.
 
