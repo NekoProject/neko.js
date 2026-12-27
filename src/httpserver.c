@@ -471,6 +471,13 @@ static bool tjs_http_is_mux(struct lws *wsi) {
     return lws_get_network_wsi(wsi) != wsi;
 }
 
+static TJSHttpVersion tjs_http_get_version(TJSHttpServer *s, struct lws *wsi) {
+    if (!tjs_http_is_mux(wsi)) {
+        return TJS_HTTP_1_1;
+    }
+    return s->quic_vhost && lws_get_vhost(wsi) == s->quic_vhost ? TJS_HTTP_3 : TJS_HTTP_2;
+}
+
 /* The methods Node takes over HTTP/1.1 (http.METHODS) besides those lws has a
  * token for. It answers any other 400, but takes every one over HTTP/2. */
 static const char *const tjs_http_h1_methods[] = {
@@ -944,7 +951,7 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             }
 
             /* Call JS onRequest synchronously with upgrade ID and WS marker. */
-            JSValue args[7];
+            JSValue args[9];
             args[0] = JS_NewInt64(ctx, (int64_t) upgrade_id);
             args[1] = method;
             args[2] = JS_NewStringLen(ctx, full_url, strlen(full_url));
@@ -953,9 +960,11 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             args[3] = headers_arr;
             args[4] = JS_NULL;
             args[5] = JS_NewString(ctx, uctx->remote_addr);
-            args[6] = JS_TRUE; /* marker: this is a WS upgrade request */
-            tjs_call_handler(ctx, s->callback, 7, args);
-            for (int i = 0; i < 7; i++) {
+            args[6] = JS_TRUE;  /* marker: this is a WS upgrade request */
+            args[7] = JS_FALSE; /* no body to stream */
+            args[8] = JS_NewString(ctx, tjs_http_version_name(tjs_http_get_version(s, wsi)));
+            tjs_call_handler(ctx, s->callback, countof(args), args);
+            for (size_t i = 0; i < countof(args); i++) {
                 JS_FreeValue(ctx, args[i]);
             }
 
@@ -1041,13 +1050,7 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
 
             /* Record the version, so the handler can report the protocol and
              * the response takes the mux write path. */
-            if (!tjs_http_is_mux(wsi)) {
-                req->http_version = TJS_HTTP_1_1;
-            } else if (s->quic_vhost && lws_get_vhost(wsi) == s->quic_vhost) {
-                req->http_version = TJS_HTTP_3;
-            } else {
-                req->http_version = TJS_HTTP_2;
-            }
+            req->http_version = tjs_http_get_version(s, wsi);
 
             /* Add to active requests hash table. */
             HASH_ADD(hh, s->active_requests, id, sizeof(req->id), req);

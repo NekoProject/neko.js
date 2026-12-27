@@ -109,7 +109,7 @@ class Server {
             requestId, method, url, headersArr, bodyBuffer, remoteAddr, isWsUpgrade, isStreaming, httpVersion,
         ) => {
             if (isWsUpgrade) {
-                this.#handleWsUpgrade(requestId, method, url, headersArr, remoteAddr);
+                this.#handleWsUpgrade(requestId, method, url, headersArr, remoteAddr, httpVersion);
             } else {
                 this.#handleRequest(
                     requestId, method, url, headersArr, bodyBuffer, remoteAddr, isStreaming, httpVersion,
@@ -237,7 +237,7 @@ class Server {
     // The handshake is over once this has returned and the microtasks have run: a
     // handler that calls server.upgrade(req) or throws later comes too late to
     // change how it went.
-    async #handleWsUpgrade(upgradeId, method, url, headersArr, remoteAddr) {
+    async #handleWsUpgrade(upgradeId, method, url, headersArr, remoteAddr, httpVersion) {
         const request = this.#createRequest(method, url, headersArr);
 
         if (!request) {
@@ -249,7 +249,7 @@ class Server {
         wsUpgrades.set(request, upgradeId);
 
         try {
-            await this.#handler(request, { server: this, remoteAddress: remoteAddr });
+            await this.#handler(request, { server: this, remoteAddress: remoteAddr, httpVersion });
         } catch (error) {
             // Often the only trace of it: nobody waits for an answer any more once the
             // upgrade was accepted or the connection closed.

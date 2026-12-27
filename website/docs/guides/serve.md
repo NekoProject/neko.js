@@ -44,12 +44,12 @@ Listening on http://localhost:8000/
 
 ### The request context
 
-The `fetch` handler receives a second argument — a context object — with the server instance and the remote client address:
+The `fetch` handler receives a second argument — a context object — with the server instance, the remote client address and the HTTP version of the request (`'1.1'`, `'2'` or `'3'`):
 
 ```js
 export default {
-    fetch(request, { server, remoteAddress }) {
-        console.log(`request from ${remoteAddress}`);
+    fetch(request, { server, remoteAddress, httpVersion }) {
+        console.log(`HTTP/${httpVersion} request from ${remoteAddress}`);
 
         return new Response('ok');
     },
