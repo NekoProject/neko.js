@@ -440,6 +440,11 @@ static JSValue tjs_ws_constructor(JSContext *ctx, JSValue new_target, int argc, 
         return JS_ThrowPlainError(ctx, "failed to create lws context");
     }
 
+    /* lws emits cci.host verbatim as the Host header; include a non-default
+     * port so the server sees the correct authority (RFC 7230 §5.4). */
+    char host_hdr[512];
+    tjs__lws_format_host(host_hdr, sizeof(host_hdr), uri->scheme, uri->host, uri->port);
+
     struct lws_client_connect_info cci;
     memset(&cci, 0, sizeof(cci));
 
@@ -447,8 +452,9 @@ static JSValue tjs_ws_constructor(JSContext *ctx, JSValue new_target, int argc, 
     cci.address = uri->host;
     cci.port = uri->port;
     cci.path = full_path;
-    cci.host = uri->host;
-    cci.origin = uri->host;
+    cci.host = host_hdr;
+    /* cci.origin stays unset, like for fetch: lws would send it as an Origin
+     * header, which is for a browser to send. Node sends none either. */
     cci.ssl_connection = use_ssl ? LCCSCF_USE_SSL : 0;
     cci.protocol = protocols;
     /* Classic h1 Upgrade, never ws-over-h2 (RFC 8441): pin the ALPN rather
