@@ -3,6 +3,9 @@ const NativeHttpClient = core.HttpClient;
 
 const kMaxRedirects = 20;
 
+// How long the rest of a response that is not delivered may take, in milliseconds.
+const kLeaveDelay = 10;
+
 // https://fetch.spec.whatwg.org/#redirect-status
 const kRedirectStatuses = new Set([ 301, 302, 303, 307, 308 ]);
 
@@ -194,19 +197,41 @@ class HttpClient {
         this.#connect();
     }
 
-    // Fail the request once the response has ended, without delivering it.
-    #failResponse(client, error, reason) {
-        client.onstatus = null;
-        client.onheader = null;
-        client.onheadersend = null;
+    // Call next() without the rest of a response that nobody wants, which may never
+    // end. Most have a short body, or none, that comes along with the headers: that is
+    // worth the wait, because the connection can then be used for the next request.
+    #leaveResponse(client, next) {
+        const timer = core.setTimeout(() => {
+            client.oncomplete = null;
+            client.abort();
+            next();
+        }, kLeaveDelay);
+
         client.ondata = null;
 
-        client.oncomplete = () => {
-            this._oncomplete?.(error, reason);
+        client.oncomplete = error => {
+            core.clearTimeout(timer);
+
+            if (error === 'ABORTED' || error === 'TIMED_OUT') {
+                this._oncomplete?.(error);
+            } else {
+                next();
+            }
         };
     }
 
-    // Send the next request once the redirect response has ended.
+    // Fail the request without delivering the response.
+    #failResponse(client, error, reason) {
+        client.onstatus = null;
+        client.onurl = null;
+        client.onheader = null;
+        client.onheadersend = null;
+
+        this.#leaveResponse(client, () => {
+            this._oncomplete?.(error, reason);
+        });
+    }
+
     #followRedirect(client, status, location) {
         this.#redirectCount++;
 
@@ -226,15 +251,7 @@ class HttpClient {
             return;
         }
 
-        client.ondata = null;
-
-        client.oncomplete = error => {
-            if (error) {
-                this._oncomplete?.(error);
-
-                return;
-            }
-
+        this.#leaveResponse(client, () => {
             let target;
 
             // Resolve relative URLs.
@@ -282,7 +299,7 @@ class HttpClient {
 
             // Reconnect to the new URL.
             this.#connect();
-        };
+        });
     }
 
     // What to send as Authorization if the server asks for it, or null.
@@ -296,20 +313,11 @@ class HttpClient {
         return url.username || url.password ? basicAuthorization(url) : null;
     }
 
-    // Send the request again once the 401 response has ended.
     #authenticate(client, authorization) {
-        client.ondata = null;
-
-        client.oncomplete = error => {
-            if (error) {
-                this._oncomplete?.(error);
-
-                return;
-            }
-
+        this.#leaveResponse(client, () => {
             this.#headers.push([ 'Authorization', authorization ]);
             this.#connect();
-        };
+        });
     }
 
     #removeHeaders(names) {
