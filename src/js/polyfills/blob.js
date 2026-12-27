@@ -70,7 +70,8 @@ class Blob {
 
             if (isView(element)) {
                 part = new Uint8Array(element.buffer, element.byteOffset, element.byteLength).slice();
-            } else if (element instanceof ArrayBuffer) {
+            } else if (element instanceof ArrayBuffer || element instanceof SharedArrayBuffer) {
+                // The standard has no SharedArrayBuffer here, but Node takes one.
                 part = new Uint8Array(element).slice();
             } else if (element instanceof Blob) {
                 part = element;

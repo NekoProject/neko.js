@@ -114,14 +114,12 @@ class TextDecoder {
 
         if (buf === undefined) {
             buf = new Uint8Array(0);
-        } else if (typeof buf === 'object' && buf instanceof ArrayBuffer) {
-            buf = new Uint8Array(buf);
-        } else if (typeof buf === 'object' && 'buffer' in buf &&
-            buf.buffer instanceof ArrayBuffer
-        ) {
+        } else if (ArrayBuffer.isView(buf)) {
             buf = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        } else if (buf instanceof ArrayBuffer || buf instanceof SharedArrayBuffer) {
+            buf = new Uint8Array(buf);
         } else {
-            throw new TypeError('Expected TypedArray or ArrayBuffer or ArrayBufferView');
+            throw new TypeError('Expected an ArrayBuffer, a SharedArrayBuffer, a TypedArray or a DataView');
         }
 
         const res = this.#impl.decode(buf, opts);

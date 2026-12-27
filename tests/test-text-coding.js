@@ -42,9 +42,7 @@ const createBuffer = (type, length, opts) => {
 	if (type === "ArrayBuffer") {
 		return new ArrayBuffer(length, opts);
 	} else if (type === "SharedArrayBuffer") {
-		//return new SharedArrayBuffer(length);
-		//TODO: there is some issue with SharedArrayBuffer, why? return ArrayBuffer for now
-		return new ArrayBuffer(length, opts);
+		return new SharedArrayBuffer(length, opts);
 	} else {
 		throw new Error("type has to be ArrayBuffer or SharedArrayBuffer");
 	}
