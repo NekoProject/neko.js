@@ -19,6 +19,17 @@ function getCharset(mimeType) {
 }
 
 
+// Shorter than the list fetch() uses: 'patch' is a different method from 'PATCH'.
+// https://fetch.spec.whatwg.org/#concept-method-normalize
+const kNormalizedMethods = new Set([ 'DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT' ]);
+
+function normalizeMethod(method) {
+    const upcased = method.toUpperCase();
+
+    return kNormalizedMethods.has(upcased) ? upcased : method;
+}
+
+
 function statusTextForCode(code) {
     switch (code) {
         case 100: return 'Continue';
@@ -333,7 +344,7 @@ class XMLHttpRequest extends EventTarget {
         this.#responseHeaders = '';
         this.#responseBody = new Uint8Array(0);
         this.#contentLength = -1;
-        this.#method = method;
+        this.#method = normalizeMethod(String(method));
         this.#url = url;
 
         // Create a fresh HttpClient for each request
@@ -359,6 +370,10 @@ class XMLHttpRequest extends EventTarget {
 
     send(body) {
         let payload;
+
+        if (this.#method === 'GET' || this.#method === 'HEAD') {
+            body = null;
+        }
 
         if (!body) {
             payload = null;
