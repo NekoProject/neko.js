@@ -5,7 +5,7 @@ import pathModule from 'tjs:internal/path';
 import { buildSkipFilter } from './skip.js';
 
 const verbose = Boolean(tjs.env.VERBOSE_TESTS);
-const TIMEOUT = Number(tjs.env.NEKO_TEST_TIMEOUT ?? tjs.env.TJS_TEST_TIMEOUT) || 30 * 1000;
+const TIMEOUT = Number(fromEnv('TEST_TIMEOUT')?.value) || 30 * 1000;
 // How long a test that ran into the timeout has to deliver the output that was still on its way.
 const LAST_OUTPUT_TIMEOUT = 200;
 
@@ -30,6 +30,29 @@ const colors = {
     bright_white:   '\x1b[37;1m',
 };
 
+
+// CI systems pass an empty value for a variable that isn't defined, so it counts as not set.
+function fromEnv(name) {
+    const key = [ `NEKO_${name}`, `TJS_${name}` ].find(key => tjs.env[key]);
+
+    return key && { key, value: tjs.env[key] };
+}
+
+function getConcurrency() {
+    const setting = fromEnv('TEST_CONCURRENCY');
+
+    if (!setting) {
+        return navigator.hardwareConcurrency;
+    }
+
+    const concurrency = Number(setting.value);
+
+    if (!Number.isInteger(concurrency) || concurrency < 1) {
+        throw `${setting.key} must be a positive integer, not "${setting.value}"`;
+    }
+
+    return concurrency;
+}
 
 function sleep(ms) {
     const { promise, resolve } = Promise.withResolvers();
@@ -158,6 +181,7 @@ function printResult(result) {
 }
 
 export async function runTests(d) {
+    const testConcurrency = getConcurrency();
     const dir = await tjs.realPath(d || tjs.cwd);
     const shouldSkip = await buildSkipFilter(dir);
     const dirIter = await tjs.readDir(dir);
@@ -178,10 +202,7 @@ export async function runTests(d) {
         tests.push(new Test(pathModule.join(dir, name)));
     }
 
-    let failed = 0;
-    const testConcurrency = tjs.env.NEKO_TEST_CONCURRENCY
-        ?? tjs.env.TJS_TEST_CONCURRENCY
-        ?? navigator.hardwareConcurrency;
+    let failed = false;
     const running = new Set();
 
     while (true) {
@@ -207,9 +228,10 @@ export async function runTests(d) {
         printResult(result);
 
         if (result.failed) {
-            failed += 1;
+            failed = true;
         }
     }
 
-    tjs.exit(failed);
+    // Not the number of failures: only the low 8 bits of an exit code arrive, so 256 would be 0.
+    tjs.exit(failed ? 1 : 0);
 }

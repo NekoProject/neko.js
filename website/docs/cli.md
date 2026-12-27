@@ -81,7 +81,9 @@ The test runner is tuned with environment variables:
 |----------|-------------|
 | `VERBOSE_TESTS` | When set, print verbose output |
 | `NEKO_TEST_TIMEOUT` | Per-test timeout in milliseconds (default `30000`). It includes the time until all processes that the test started have closed its output |
-| `NEKO_TEST_CONCURRENCY` | Number of tests to run in parallel (default: `navigator.hardwareConcurrency`) |
+| `NEKO_TEST_CONCURRENCY` | Number of tests to run in parallel, at least 1 (default: `navigator.hardwareConcurrency`) |
+
+The exit code is 0 if all tests passed, and 1 if any test failed or a variable has an invalid value.
 
 ### `neko bundle`
 
