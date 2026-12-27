@@ -1,0 +1,66 @@
+Spread the hashes of numbers, objects and symbols in Map, Set, WeakMap and
+WeakSet, and of objects in JS_WriteObject(). The buckets are selected with the
+low bits, which were the same for most of these keys.
+
+Upstream has replaced the hash (c8b37fa0, 52f93a5f): drop this patch after
+bumping quickjs past them.
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..de5045c 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -3253,6 +3253,19 @@ static uint32_t hash_string_rope(JSValueConst val, uint32_t h)
+     }
+ }
+ 
++/* Hash of a pointer or of the bits of a double, for tables that are indexed
++   with the low bits. The low bits of 'a' hardly differ between keys: pointers
++   are aligned, and in the double of a small integer they are zero. Do not fold
++   'a' to 32 bits before the multiplication: x * 2**32 + y is a common key. */
++static inline uint32_t hash_u64(uint64_t a)
++{
++    const uint64_t c = 0xd6e8feb86659fd93;
++
++    a = (a ^ (a >> 32)) * c;
++    a = (a ^ (a >> 32)) * c;
++    return a >> 32;
++}
++
+ static __maybe_unused void JS_DumpString(JSRuntime *rt, JSString *p)
+ {
+     int i, c, sep;
+@@ -38455,7 +38468,7 @@ static void js_object_list_init(JSObjectList *s)
+ 
+ static uint32_t js_object_list_get_hash(JSObject *p, uint32_t hash_size)
+ {
+-    return ((uintptr_t)p * 3163) & (hash_size - 1);
++    return hash_u64((uintptr_t)p) & (hash_size - 1);
+ }
+ 
+ static int js_object_list_resize_hash(JSContext *ctx, JSObjectList *s,
+@@ -53442,7 +53455,6 @@ static JSValueConst map_normalize_key_const(JSContext *ctx, JSValueConst key)
+     return safe_const(map_normalize_key(ctx, unsafe_unconst(key)));
+ }
+ 
+-/* XXX: better hash ? */
+ static uint32_t map_hash_key(JSContext *ctx, JSValueConst key)
+ {
+     uint32_t tag = JS_VALUE_GET_NORM_TAG(key);
+@@ -53463,7 +53475,7 @@ static uint32_t map_hash_key(JSContext *ctx, JSValueConst key)
+         break;
+     case JS_TAG_OBJECT:
+     case JS_TAG_SYMBOL:
+-        h = (uintptr_t)JS_VALUE_GET_PTR(key) * 3163;
++        h = hash_u64((uintptr_t)JS_VALUE_GET_PTR(key));
+         break;
+     case JS_TAG_INT:
+         d = JS_VALUE_GET_INT(key);
+@@ -53482,7 +53494,7 @@ static uint32_t map_hash_key(JSContext *ctx, JSValueConst key)
+             d = NAN;
+     hash_float64:
+         u.d = d;
+-        h = (u.u32[0] ^ u.u32[1]) * 3163;
++        h = hash_u64(u.u64);
+         tag = JS_TAG_FLOAT64;
+         break;
+     default:
