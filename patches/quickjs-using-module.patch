@@ -1,0 +1,93 @@
+Make the `using` variables at the top level of a module module variables, like
+those of `const`. They were locals, which function declarations and `export {}`
+cannot refer to.
+
+A `var` in a nested block now conflicts with every lexical variable of the
+module, and not only with `using`, for which this was already the case.
+
+Upstream has the same bugs.
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..d07d22f 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -24581,6 +24581,15 @@ typedef enum {
+     JS_VAR_DEF_USING,
+ } JSVarDefEnum;
+ 
++/* A module's function is called twice: first to create the functions that are
++   declared in it, then to evaluate it. These functions capture the locals of
++   the first call, so a variable that they can refer to must not be a local. */
++static bool is_module_body(JSFunctionDef *fd)
++{
++    return fd->is_eval && fd->eval_type == JS_EVAL_TYPE_MODULE &&
++        fd->scope_level == fd->body_scope;
++}
++
+ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+                       JSVarDefEnum var_def_type)
+ {
+@@ -24645,13 +24654,14 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+                 (fd->eval_type == JS_EVAL_TYPE_GLOBAL ||
+                 fd->eval_type == JS_EVAL_TYPE_MODULE) &&
+                 fd->scope_level == fd->body_scope &&
+-                var_def_type != JS_VAR_DEF_USING) {
++                (var_def_type != JS_VAR_DEF_USING || is_module_body(fd))) {
+             JSGlobalVar *hf;
+             hf = add_global_var(s->ctx, fd, name);
+             if (!hf)
+                 return -1;
+             hf->is_lexical = true;
+-            hf->is_const = (var_def_type == JS_VAR_DEF_CONST);
++            hf->is_const = (var_def_type == JS_VAR_DEF_CONST ||
++                            var_def_type == JS_VAR_DEF_USING);
+             idx = GLOBAL_VAR_OFFSET;
+         } else {
+             JSVarKindEnum var_kind;
+@@ -24687,7 +24697,8 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+         if (fd->is_global_var) {
+             JSGlobalVar *hf;
+             hf = find_global_var(fd, name);
+-            if (hf && hf->is_lexical && hf->scope_level == fd->scope_level &&
++            /* a lexical module variable is always in the outermost scope */
++            if (hf && hf->is_lexical &&
+                 fd->eval_type == JS_EVAL_TYPE_MODULE) {
+                 goto invalid_lexical_redefinition;
+             }
+@@ -28836,12 +28847,23 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
+                 js_parse_error(s, "'let' is not a valid lexical identifier");
+                 goto var_error;
+             }
+-            int using_method_idx = -1;
++            int using_value_idx = -1, using_method_idx = -1;
+             if (next_token(s))
+                 goto var_error;
+             if (js_define_var(s, name, tok))
+                 goto var_error;
+             if (tok == TOK_USING) {
++                if (is_module_body(fd)) {
++                    /* OP_using_dispose needs a local: keep a copy of the
++                       value of the module variable in a hidden one */
++                    using_value_idx = add_scope_var(ctx, fd,
++                                                    JS_ATOM__using_dispose_,
++                                                    JS_VAR_USING);
++                    if (using_value_idx < 0)
++                        goto var_error;
++                    fd->vars[using_value_idx].is_lexical = 1;
++                    fd->vars[using_value_idx].is_const = 1;
++                }
+                 /* Allocate a paired hidden local for the cached dispose
+                    method. Must be allocated immediately after the value
+                    var so OP_using_dispose can locate it at value_idx + 1.
+@@ -28919,6 +28941,11 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
+                            atom name don't collide. */
+                         emit_op(s, OP_put_loc);
+                         emit_u16(s, using_method_idx);
++                        if (using_value_idx >= 0) {
++                            emit_op(s, OP_dup);
++                            emit_op(s, OP_put_loc);
++                            emit_u16(s, using_value_idx);
++                        }
+                     }
+ 
+                     init = (tok == TOK_CONST || tok == TOK_LET || tok == TOK_USING);
