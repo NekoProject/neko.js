@@ -301,7 +301,7 @@ void tjs__mod_hashing_init(JSContext *ctx, JSValue ns);
 void tjs__mod_httpclient_init(JSContext *ctx, JSValue ns);
 void tjs__mod_miniz_init(JSContext *ctx, JSValue ns);
 typedef struct TJSDecompressor TJSDecompressor;
-TJSDecompressor *tjs__decompressor_create(JSContext *ctx, const char *format);
+TJSDecompressor *tjs__decompressor_create(JSContext *ctx, const char *format, bool members);
 int tjs__decompressor_decompress(TJSDecompressor *d, const uint8_t *in, size_t in_len, TBuf *out);
 void tjs__decompressor_destroy(TJSDecompressor *d, JSRuntime *rt);
 void tjs__mod_os_init(JSContext *ctx, JSValue ns);

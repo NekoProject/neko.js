@@ -313,13 +313,17 @@ enum {
     GZIP_STATE_HEADER = 0,
     GZIP_STATE_DATA,
     GZIP_STATE_TRAILER,
+    GZIP_STATE_NEXT_MEMBER,
     GZIP_STATE_DONE,
 };
+
+#define GZIP_TRAILER_SIZE 8
 
 struct TJSDecompressor {
     JSContext *ctx;
     mz_stream stream;
     int format;
+    bool members; /* gzip: go on with the members after the first */
     bool initialized;
     int gzip_state;
     TBuf header_buf;
@@ -350,7 +354,7 @@ static JSValue tjs_decompressor_constructor(JSContext *ctx, JSValue new_target, 
         return JS_EXCEPTION;
     }
 
-    TJSDecompressor *d = tjs__decompressor_create(ctx, str);
+    TJSDecompressor *d = tjs__decompressor_create(ctx, str, false);
     if (!d) {
         JS_ThrowTypeError(ctx, "Invalid compression format: '%s'", str);
         JS_FreeCString(ctx, str);
@@ -368,9 +372,11 @@ static JSValue tjs_decompressor_constructor(JSContext *ctx, JSValue new_target, 
     return obj;
 }
 
-static int tjs_decompressor_inflate(TJSDecompressor *d, const uint8_t *in_data, size_t in_size, TBuf *out) {
-    d->stream.next_in = in_data;
-    d->stream.avail_in = (mz_uint32) in_size;
+/* Returns 1 at the end of the deflate data, with in and in_size moved on to what follows
+ * it, 0 if there is more to come, -1 on error. */
+static int tjs_decompressor_inflate(TJSDecompressor *d, const uint8_t **in, size_t *in_size, TBuf *out) {
+    d->stream.next_in = *in;
+    d->stream.avail_in = (mz_uint32) *in_size;
 
     uint8_t tmp[8192];
     int ret;
@@ -390,22 +396,126 @@ static int tjs_decompressor_inflate(TJSDecompressor *d, const uint8_t *in_data, 
             tbuf_put(out, tmp, produced);
         }
         if (ret == MZ_STREAM_END) {
-            if (d->format == FORMAT_GZIP) {
-                /* Collect any remaining input as trailer data. */
-                if (d->stream.avail_in > 0) {
-                    tbuf_put(&d->trailer_buf, d->stream.next_in, d->stream.avail_in);
-                    d->stream.avail_in = 0;
-                }
-                d->gzip_state = GZIP_STATE_TRAILER;
-            }
-            break;
+            *in = d->stream.next_in;
+            *in_size = d->stream.avail_in;
+            return 1;
         }
     } while (d->stream.avail_in > 0 || d->stream.avail_out == 0);
 
     return 0;
 }
 
-TJSDecompressor *tjs__decompressor_create(JSContext *ctx, const char *format) {
+static uint32_t read_le32(const uint8_t *p) {
+    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) | ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
+}
+
+/* Returns 1 with in and in_size moved past the header, 0 if it needs more, -1 on error. */
+static int tjs_decompressor_gzip_header(TJSDecompressor *d, const uint8_t **in, size_t *in_size) {
+    TBuf *buf = &d->header_buf;
+    size_t before = buf->size;
+    const uint8_t *data = *in;
+    size_t len = *in_size;
+
+    if (before > 0) {
+        tbuf_put(buf, *in, *in_size);
+        data = buf->buf;
+        len = buf->size;
+    }
+
+    size_t header_size;
+    int ret = parse_gzip_header(data, len, &header_size);
+
+    /* After a member zlib, and so Node, needs two bytes to see that no other follows: a
+     * single one, such as a line break, is no error. */
+    if (ret < 0 && !(d->initialized && len < 2)) {
+        return -1;
+    }
+
+    if (ret <= 0) {
+        if (before == 0) {
+            tbuf_put(buf, *in, *in_size);
+        }
+        return 0;
+    }
+
+    buf->size = 0;
+    *in += header_size - before;
+    *in_size -= header_size - before;
+
+    return 1;
+}
+
+static int tjs_decompressor_gzip(TJSDecompressor *d, const uint8_t *in, size_t in_size, TBuf *out) {
+    while (in_size > 0) {
+        switch (d->gzip_state) {
+            case GZIP_STATE_HEADER: {
+                int ret = tjs_decompressor_gzip_header(d, &in, &in_size);
+                if (ret <= 0) {
+                    return ret;
+                }
+
+                ret =
+                    d->initialized ? mz_inflateReset(&d->stream) : mz_inflateInit2(&d->stream, -MZ_DEFAULT_WINDOW_BITS);
+                if (ret != MZ_OK) {
+                    return -1;
+                }
+                d->initialized = true;
+                d->crc32 = MZ_CRC32_INIT;
+                d->total_out = 0;
+                d->gzip_state = GZIP_STATE_DATA;
+                break;
+            }
+
+            case GZIP_STATE_DATA: {
+                int ret = tjs_decompressor_inflate(d, &in, &in_size, out);
+                if (ret <= 0) {
+                    return ret;
+                }
+
+                /* DecompressionStream does not check a trailer that comes in a later
+                 * chunk than the end of the data. */
+                d->gzip_state = d->members || in_size >= GZIP_TRAILER_SIZE ? GZIP_STATE_TRAILER : GZIP_STATE_DONE;
+                break;
+            }
+
+            case GZIP_STATE_TRAILER: {
+                TBuf *trailer = &d->trailer_buf;
+                size_t n = GZIP_TRAILER_SIZE - trailer->size;
+                if (n > in_size) {
+                    n = in_size;
+                }
+                tbuf_put(trailer, in, n);
+                in += n;
+                in_size -= n;
+
+                if (trailer->size < GZIP_TRAILER_SIZE) {
+                    return 0;
+                }
+                if (read_le32(trailer->buf) != (uint32_t) d->crc32 ||
+                    read_le32(trailer->buf + 4) != (uint32_t) (d->total_out & 0xffffffff)) {
+                    return -1;
+                }
+                trailer->size = 0;
+                d->gzip_state = d->members ? GZIP_STATE_NEXT_MEMBER : GZIP_STATE_DONE;
+                break;
+            }
+
+            case GZIP_STATE_NEXT_MEMBER:
+                /* A zero byte is padding, and the end. */
+                d->gzip_state = *in == 0 ? GZIP_STATE_DONE : GZIP_STATE_HEADER;
+                break;
+
+            case GZIP_STATE_DONE:
+                return 0;
+        }
+    }
+
+    return 0;
+}
+
+/* members: a gzip file can have several, one after the other (RFC 1952). An HTTP body
+ * that does is all of them, but the Compression Standard wants one only. */
+TJSDecompressor *tjs__decompressor_create(JSContext *ctx, const char *format, bool members) {
     int fmt;
     if (!strcmp(format, "deflate-raw")) {
         fmt = FORMAT_DEFLATE_RAW;
@@ -424,6 +534,7 @@ TJSDecompressor *tjs__decompressor_create(JSContext *ctx, const char *format) {
 
     d->ctx = ctx;
     d->format = fmt;
+    d->members = members;
     d->crc32 = MZ_CRC32_INIT;
     d->total_out = 0;
 
@@ -456,72 +567,14 @@ TJSDecompressor *tjs__decompressor_create(JSContext *ctx, const char *format) {
 
 int tjs__decompressor_decompress(TJSDecompressor *d, const uint8_t *in, size_t in_len, TBuf *out) {
     if (d->format == FORMAT_GZIP) {
-        const uint8_t *p = in;
-        size_t remaining = in_len;
-
-        /* Parse gzip header. */
-        if (d->gzip_state == GZIP_STATE_HEADER) {
-            tbuf_put(&d->header_buf, p, remaining);
-            p += remaining;
-            remaining = 0;
-
-            size_t header_size;
-            int hret = parse_gzip_header(d->header_buf.buf, d->header_buf.size, &header_size);
-            if (hret < 0) {
-                return -1;
-            }
-            if (hret == 0) {
-                /* Need more data for the header. */
-                return 0;
-            }
-
-            /* Header parsed. Initialize raw inflate. */
-            int ret = mz_inflateInit2(&d->stream, -MZ_DEFAULT_WINDOW_BITS);
-            if (ret != MZ_OK) {
-                return -1;
-            }
-            d->initialized = true;
-            d->gzip_state = GZIP_STATE_DATA;
-
-            /* Feed any data past the header. */
-            remaining = d->header_buf.size - header_size;
-            p = d->header_buf.buf + header_size;
-        }
-
-        /* Inflate data. */
-        if (d->gzip_state == GZIP_STATE_DATA && remaining > 0) {
-            if (tjs_decompressor_inflate(d, p, remaining, out) < 0) {
-                return -1;
-            }
-        }
-
-        /* Verify trailer if we have enough data. */
-        if (d->gzip_state == GZIP_STATE_TRAILER && d->trailer_buf.size >= 8) {
-            const uint8_t *t = d->trailer_buf.buf;
-            uint32_t expected_crc =
-                (uint32_t) t[0] | ((uint32_t) t[1] << 8) | ((uint32_t) t[2] << 16) | ((uint32_t) t[3] << 24);
-            uint32_t expected_size =
-                (uint32_t) t[4] | ((uint32_t) t[5] << 8) | ((uint32_t) t[6] << 16) | ((uint32_t) t[7] << 24);
-
-            if ((uint32_t) d->crc32 != expected_crc) {
-                return -1;
-            }
-            if ((uint32_t) (d->total_out & 0xffffffff) != expected_size) {
-                return -1;
-            }
-            d->gzip_state = GZIP_STATE_DONE;
-        }
-    } else {
-        if (!d->initialized) {
-            return -1;
-        }
-
-        if (tjs_decompressor_inflate(d, in, in_len, out) < 0) {
-            return -1;
-        }
+        return tjs_decompressor_gzip(d, in, in_len, out);
     }
 
-    return 0;
+    if (!d->initialized) {
+        return -1;
+    }
+
+    return tjs_decompressor_inflate(d, &in, &in_len, out) < 0 ? -1 : 0;
 }
 
 void tjs__decompressor_destroy(TJSDecompressor *d, JSRuntime *rt) {

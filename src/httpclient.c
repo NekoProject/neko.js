@@ -688,7 +688,7 @@ static int httpclient_decode(TJSHttpClient *h, const uint8_t *in, size_t len, TB
          * header. Node tells them apart in the same way. */
         bool raw = !strcmp(h->encoding, "deflate") && (in[0] & 0x0f) != 0x08;
 
-        h->decompressor = tjs__decompressor_create(h->ctx, raw ? "deflate-raw" : h->encoding);
+        h->decompressor = tjs__decompressor_create(h->ctx, raw ? "deflate-raw" : h->encoding, true);
         if (!h->decompressor) {
             return -1;
         }
