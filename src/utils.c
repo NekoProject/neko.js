@@ -184,22 +184,16 @@ void tjs_dump_error1(JSContext *ctx, JSValue exception_val) {
 
 void tjs_call_handler(JSContext *ctx, JSValue func, int argc, JSValue *argv) {
     JSValue ret, func1;
+    if (tjs__has_uncaught_error(TJS_GetRuntime(ctx))) {
+        return;
+    }
     /* 'func' might be destroyed when calling itself (if it frees the
        handler), so must take extra care */
     func1 = JS_DupValue(ctx, func);
     ret = JS_Call(ctx, func1, JS_UNDEFINED, argc, argv);
     JS_FreeValue(ctx, func1);
     if (JS_IsException(ret)) {
-        TJSRuntime *qrt = TJS_GetRuntime(ctx);
-        CHECK_NOT_NULL(qrt);
-        if (qrt->is_worker) {
-            /* Report the uncaught error to the parent, then restore the pending
-             * exception so it is still dumped to stderr. */
-            JSValue exc = JS_GetException(ctx);
-            tjs__worker_handle_uncaught(ctx, exc);
-            JS_Throw(ctx, exc);
-        }
-        TJS_Stop(qrt);
+        tjs__handle_uncaught(ctx);
     }
     JS_FreeValue(ctx, ret);
     tjs__drain_microtasks(ctx);

@@ -1,3 +1,4 @@
+#include "mem.h"
 #include "private.h"
 
 #include <net/if.h>
@@ -39,7 +40,12 @@ static JSValue tjs_sock_new_from_fd(JSContext *ctx, int fd) {
         return obj;
     }
 
-    tjs_sock_t *tjs_sock = js_malloc(ctx, sizeof(tjs_sock_t));
+    /* Not js_malloc: at teardown the close callback frees it after the context. */
+    tjs_sock_t *tjs_sock = tjs__malloc(sizeof(tjs_sock_t));
+    if (!tjs_sock) {
+        JS_FreeValue(ctx, obj);
+        return JS_ThrowOutOfMemory(ctx);
+    }
     tjs_sock->sock = fd;
     tjs_sock->closed = false;
     tjs_sock->poll_init = false;
@@ -94,7 +100,7 @@ static void tjs_sock_uv_close_cb(uv_handle_t *handle) {
     tjs_sock_t *s = uv_handle_get_data(handle);
     s->poll_closed = true;
     if (s->finalized) {
-        js_free(s->jsctx, s);
+        tjs__free(s);
     }
 }
 
@@ -125,7 +131,7 @@ static void tjs_sock_finalizer(JSRuntime *rt, JSValue val) {
         JS_FreeValueRT(rt, u->this);
         u->finalized = true;
         if (u->poll_closed) {
-            js_free_rt(rt, u);
+            tjs__free(u);
         }
     }
 }
@@ -567,10 +573,16 @@ static JSValue tjs_sock_sendmsg(JSContext *ctx, JSValue this_val, int argc, JSVa
 
 static void tjs_sock_uv_poll_cb(uv_poll_t *handle, int status, int events) {
     tjs_sock_t *s = uv_handle_get_data((uv_handle_t *) handle);
+    if (tjs__has_uncaught_error(TJS_GetRuntime(s->jsctx))) {
+        return;
+    }
     JSValue args[] = { JS_NewInt32(s->jsctx, status), JS_NewInt32(s->jsctx, events) };
     s->in_cb = true;
     JSValue ret = JS_Call(s->jsctx, s->callback, s->this, countof(args), args);
     s->in_cb = false;
+    if (JS_IsException(ret)) {
+        tjs__handle_uncaught(s->jsctx);
+    }
     JS_FreeValue(s->jsctx, ret);
 }
 

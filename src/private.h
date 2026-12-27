@@ -155,6 +155,14 @@ struct TJSRuntime {
     atomic_bool terminating;
     bool draining_microtasks;
     bool microtasks_stopped;
+    /* The uncaught error that is stopping the runtime; TJS_Run dumps it before it
+     * returns. JS_UNINITIALIZED when there is none, since JS can throw undefined.
+     * It can't stay QuickJS's pending exception: the next `catch` would take it.
+     *
+     * TJS_Stop only takes effect on the next loop iteration, so callbacks that are
+     * already due still fire. While this is set they must not call into JS, which
+     * could even hide the error by calling tjs.exit(0). */
+    JSValue uncaught_error;
 #ifdef TJS_HAVE_WASM
     struct {
         bool initialized;
@@ -208,6 +216,10 @@ struct TJSRuntime {
     TJSBufPin *buf_pins;
     JSClassID class_ids[TJS_CLASS__COUNT];
 };
+
+static inline bool tjs__has_uncaught_error(TJSRuntime *qrt) {
+    return !JS_IsUninitialized(qrt->uncaught_error);
+}
 
 static inline JSClassID tjs__class_id(JSContext *ctx, TJSClass c) {
     return ((TJSRuntime *) JS_GetContextOpaque(ctx))->class_ids[c];
@@ -306,10 +318,9 @@ void tjs__execute_jobs(JSContext *ctx);
 /* Forward an uncaught error from a worker to its parent so the parent's Worker
  * 'error' handler fires. No-op on the main runtime or if the worker has no pipe. */
 void tjs__worker_post_error(JSContext *ctx, JSValueConst error);
-/* Dispatch a cancelable 'error' event at the worker global scope (so self.onerror
- * fires) and, unless the event was canceled, forward it to the parent. No-op on
- * the main runtime. */
-void tjs__worker_handle_uncaught(JSContext *ctx, JSValueConst exc);
+/* Take the pending exception as an uncaught error: report it to the parent if
+ * this is a worker, then stop the runtime, which dumps it to stderr. */
+void tjs__handle_uncaught(JSContext *ctx);
 /* Maps the part after `neko:` to the registered `tjs:` module name. Returns NULL
  * if there is no such module or it is internal. */
 const char *tjs__find_public_builtin(const char *name);

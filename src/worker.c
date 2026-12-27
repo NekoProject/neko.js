@@ -161,17 +161,8 @@ static JSValue worker_eval(JSContext *ctx, int argc, JSValue *argv) {
 
     return JS_UNDEFINED;
 
-error:;
-    TJSRuntime *qrt = TJS_GetRuntime(ctx);
-    CHECK_NOT_NULL(qrt);
-
-    /* Report the load/eval failure to the parent (self.onerror + Worker.onerror),
-     * then restore the pending exception so it is still dumped to stderr. */
-    JSValue exc = JS_GetException(ctx);
-    tjs__worker_handle_uncaught(ctx, exc);
-    JS_Throw(ctx, exc);
-
-    TJS_Stop(qrt);
+error:
+    tjs__handle_uncaught(ctx);
 
     return JS_UNDEFINED;
 }

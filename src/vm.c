@@ -366,7 +366,10 @@ static JSValue tjs__dispatch_event(JSContext *ctx, JSValue *event) {
     return ret;
 }
 
-void tjs__worker_handle_uncaught(JSContext *ctx, JSValueConst exc) {
+/* Dispatch a cancelable 'error' event at the worker global scope (so self.onerror
+ * fires) and, unless the event was canceled, forward it to the parent. No-op on
+ * the main runtime. */
+static void tjs__worker_handle_uncaught(JSContext *ctx, JSValueConst exc) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
 
@@ -414,6 +417,24 @@ void tjs__worker_handle_uncaught(JSContext *ctx, JSValueConst exc) {
     if (!canceled) {
         tjs__worker_post_error(ctx, exc);
     }
+}
+
+/* Takes ownership of `error`. It replaces one that a nested microtask checkpoint
+ * (dispatchEvent) recorded while the JS that now failed was still running. */
+static void tjs__stop_with_error(TJSRuntime *qrt, JSValue error) {
+    JS_FreeValue(qrt->ctx, qrt->uncaught_error);
+    qrt->uncaught_error = error;
+    TJS_Stop(qrt);
+}
+
+void tjs__handle_uncaught(JSContext *ctx) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    CHECK_NOT_NULL(qrt);
+
+    JSValue exc = JS_GetException(ctx);
+    /* Runs JS (self.onerror), so it must come before the error is recorded. */
+    tjs__worker_handle_uncaught(ctx, exc);
+    tjs__stop_with_error(qrt, exc);
 }
 
 static void uv__maybe_idle(TJSRuntime *qrt);
@@ -562,6 +583,7 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
 
     JS_SetRuntimeOpaque(rt, qrt);
     JS_SetContextOpaque(ctx, qrt);
+    qrt->uncaught_error = JS_UNINITIALIZED;
 
     /* Set memory limit */
     JS_SetMemoryLimit(rt, options->mem_limit);
@@ -908,6 +930,8 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
             js_free(qrt->ctx, pr);
         }
     }
+    /* Set again if JS threw during the drain above. */
+    JS_FreeValue(qrt->ctx, qrt->uncaught_error);
     JS_FreeContext(qrt->ctx);
     /* Finalizers look up class ids in qrt, so free qrt only after this. */
     JS_FreeRuntime(qrt->rt);
@@ -1057,7 +1081,7 @@ void tjs__drain_microtasks(JSContext *ctx) {
 
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
-    if (qrt->microtasks_stopped) {
+    if (qrt->microtasks_stopped || tjs__has_uncaught_error(qrt)) {
         return;
     }
 
@@ -1065,14 +1089,7 @@ void tjs__drain_microtasks(JSContext *ctx) {
         err = JS_ExecutePendingJob(JS_GetRuntime(ctx), &ctx1);
         if (err <= 0) {
             if (err < 0) {
-                if (qrt->is_worker) {
-                    /* Report the uncaught error to the parent, then restore the
-                     * pending exception so it is still dumped to stderr. */
-                    JSValue exc = JS_GetException(ctx1);
-                    tjs__worker_handle_uncaught(ctx1, exc);
-                    JS_Throw(ctx1, exc);
-                }
-                TJS_Stop(qrt);
+                tjs__handle_uncaught(ctx1);
             }
 
             break;
@@ -1096,6 +1113,10 @@ void tjs__execute_jobs(JSContext *ctx) {
     struct list_head *el, *el1;
     list_for_each_safe(el, el1, &qrt->pending_rejections) {
         TJSPendingRejection *pr = list_entry(el, TJSPendingRejection, link);
+
+        if (tjs__has_uncaught_error(qrt)) {
+            return;
+        }
 
         /* A terminated worker drops its rejections. Module evaluation turns the
          * interrupt that aborts a busy module body into a rejection of the module
@@ -1131,8 +1152,7 @@ void tjs__execute_jobs(JSContext *ctx) {
             JS_FreeValue(ctx, event);
 
             if (JS_IsException(ret)) {
-                /* Terminated mid-dispatch: the pending interrupt is replaced
-                 * below and freed silently by TJS_Run. */
+                /* Terminated mid-dispatch: TJS_Run drops the error silently. */
                 if (!tjs__worker_terminating(qrt)) {
                     tjs_dump_error(ctx);
                 }
@@ -1165,8 +1185,7 @@ void tjs__execute_jobs(JSContext *ctx) {
             if (qrt->is_worker) {
                 tjs__worker_post_error(ctx, reason);
             }
-            JS_Throw(ctx, reason);
-            TJS_Stop(qrt);
+            tjs__stop_with_error(qrt, reason);
             return;
         }
 
@@ -1197,9 +1216,10 @@ static bool tjs__fire_beforeunload(TJSRuntime *qrt) {
     bool prevented = false;
 
     /* dispatchEvent reports listener errors itself, so an exception here means
-     * the dispatch failed (e.g. a broken Event or dispatchEvent). Leave it
-     * pending so TJS_Run reports it once and exits with an error. */
-    if (!JS_IsException(ret)) {
+     * the dispatch failed (e.g. a broken Event or dispatchEvent). */
+    if (JS_IsException(ret)) {
+        tjs__handle_uncaught(ctx);
+    } else {
         prevented = JS_ToBool(ctx, ret);
     }
 
@@ -1233,7 +1253,7 @@ int TJS_Run(TJSRuntime *qrt) {
         do {
             uv__maybe_idle(qrt);
             r = uv_run(&qrt->loop, UV_RUN_DEFAULT);
-        } while (r == 0 && JS_IsJobPending(qrt->rt) && !JS_HasException(qrt->ctx));
+        } while (r == 0 && JS_IsJobPending(qrt->rt) && !tjs__has_uncaught_error(qrt));
 
         /* Only fire beforeunload for main runtime, not workers. */
         if (qrt->is_worker) {
@@ -1241,9 +1261,8 @@ int TJS_Run(TJSRuntime *qrt) {
         }
 
         /* A fatal error (unhandled rejection or uncaught exception) stopped the
-         * loop: skip beforeunload and keep the pending exception for the report
-         * below. */
-        if (JS_HasException(qrt->ctx)) {
+         * loop: skip beforeunload. */
+        if (tjs__has_uncaught_error(qrt)) {
             break;
         }
 
@@ -1260,14 +1279,15 @@ int TJS_Run(TJSRuntime *qrt) {
         }
     }
 
-    if (JS_HasException(qrt->ctx)) {
-        if (tjs__worker_terminating(qrt)) {
-            /* A terminated worker exits silently. */
-            JS_FreeValue(qrt->ctx, JS_GetException(qrt->ctx));
-        } else {
-            tjs_dump_error(qrt->ctx);
+    if (tjs__has_uncaught_error(qrt)) {
+        JSValue error = qrt->uncaught_error;
+        qrt->uncaught_error = JS_UNINITIALIZED;
+        /* A terminated worker exits silently. */
+        if (!tjs__worker_terminating(qrt)) {
+            tjs_dump_error1(qrt->ctx, error);
             ret = 1;
         }
+        JS_FreeValue(qrt->ctx, error);
     }
 
     return ret;
