@@ -64,6 +64,15 @@ static const char *tjs__lws_url_host(const char *url) {
     return host;
 }
 
+/* Whether two URLs from tjs__http_url_normalize() are the same up to the path: scheme,
+ * user name, password, host and port. */
+static bool tjs__lws_url_same_server(const char *a, const char *b) {
+    size_t prefix = (size_t) (tjs__lws_url_authority(a) - a);
+    size_t len = prefix + strcspn(a + prefix, "/") + 1;
+
+    return !strncmp(a, b, len);
+}
+
 /* lws_parse_uri_create() takes everything up to the first ':' for the host, so with
  * a user name in the URL it would name another server than the URL does. Returns
  * NULL on failure; free the result with lws_parse_uri_destroy(). */
@@ -1021,14 +1030,17 @@ int tjs__lws_load_http(TJSRuntime *qrt, TBuf *dbuf, const char *url) {
         }
 
         char *next_url = tjs__http_url_normalize(load_ctx.location, current_url);
+        /* fetch does not follow one with a user name in it either. But a relative
+         * Location has the one of the URL that the program named. */
+        bool follow = next_url && (tjs__lws_url_host(next_url) == tjs__lws_url_authority(next_url) ||
+                                   tjs__lws_url_same_server(next_url, current_url));
 
         tjs__free(load_ctx.location);
         tjs__free(redirect_url);
         redirect_url = next_url;
         status = -1;
 
-        /* fetch does not follow one with a user name in it either. */
-        if (!redirect_url || tjs__lws_url_host(redirect_url) != tjs__lws_url_authority(redirect_url)) {
+        if (!follow) {
             break;
         }
     }

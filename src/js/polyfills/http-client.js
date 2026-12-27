@@ -274,9 +274,12 @@ class HttpClient {
                 return;
             }
 
-            // The standard lets a same-origin one pass. There is no origin here
-            // that it could be the same as, so like Node we refuse them all.
-            if (target.username || target.password) {
+            const sameOrigin = target.origin === new URL(this.#url).origin;
+
+            // A relative Location takes them over from the URL it is resolved with. The
+            // standard lets them pass unless a redirect has led to another origin.
+            // fetch() has no such URL to start with, and like Node's refuses them all.
+            if ((target.username || target.password) && !(this.#useUrlCredentials && sameOrigin)) {
                 this._oncomplete?.('REDIRECT_FAILED', 'redirected to a URL that includes credentials');
 
                 return;
@@ -285,8 +288,9 @@ class HttpClient {
             // Removed for good, not just for this hop: a later redirect back to
             // the original origin must not get it either.
             // https://fetch.spec.whatwg.org/#http-redirect-fetch
-            if (target.origin !== new URL(this.#url).origin) {
+            if (!sameOrigin) {
                 this.#removeHeaders(kCredentialHeaders);
+                this.#useUrlCredentials = false;
             }
 
             this.#url = target.href;

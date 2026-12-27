@@ -4,7 +4,7 @@ import { createModuleServer } from './helpers/http-modules.js';
 
 // The server a module is imported from is what is behind the '@' in its URL, not
 // what is before it. It does not get the user name and password, and a redirect to
-// a URL with them is not followed, as with fetch().
+// a URL with others is not followed, as with fetch().
 
 let location;
 
@@ -36,6 +36,17 @@ try {
         assert.deepEqual(redirected.lines, [ 'GET /redirect HTTP/1.1' ], `${location} is not requested`);
         assert.ok(redirected.result.startsWith('ReferenceError: could not load'), redirected.result);
     }
+
+    // A relative Location has those of the URL the program named.
+    location = '/a';
+
+    const relative = await server.import(`http://user:password@${host}/redirect`);
+
+    assert.eq(relative.result, 'module');
+    assert.deepEqual(relative.lines, [ 'GET /redirect HTTP/1.1', 'GET /a HTTP/1.1' ]);
+
+    location = `http://other:password@${host}/a`;
+    assert.deepEqual((await server.import(`http://user:password@${host}/redirect`)).lines, [ 'GET /redirect HTTP/1.1' ]);
 } finally {
     server.close();
 }
