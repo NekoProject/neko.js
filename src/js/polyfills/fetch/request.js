@@ -59,10 +59,17 @@ export class Request {
 
     clone() {
         const body = cloneBody(this);
-
-        const request = new Request(this, { body, duplex: body ? 'half' : undefined });
+        const request = new Request(this, {
+            method: body ? 'POST' : 'GET',
+            body,
+            duplex: body ? 'half' : undefined,
+        });
 
         copyBodySize(this, request);
+
+        // Not through the constructor, which refuses some methods: neko.serve hands its
+        // handler a Request with whatever method the client sent.
+        request.method = this.method;
 
         return request;
     }
