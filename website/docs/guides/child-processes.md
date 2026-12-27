@@ -152,7 +152,7 @@ console.log(status);
 | Field | Type | Description |
 |-------|------|-------------|
 | `exit_status` | number | The process exit code. |
-| `term_signal` | `Signal \| null` | The signal that terminated the process, or `null` if it exited normally. |
+| `term_signal` | `Signal \| null` | The signal that terminated the process, or `null` if it exited normally. One without a name, such as a real-time signal, is given by its number: `"SIG34"`. |
 
 ```js
 const proc = neko.spawn([neko.exePath, '-e', 'neko.exit(3)']);

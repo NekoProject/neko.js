@@ -132,7 +132,17 @@ static void uv__exit_cb(uv_process_t *handle, int64_t exit_status, int term_sign
 
     JSValue arg = JS_NewObjectProto(ctx, JS_NULL);
     JS_DefinePropertyValueStr(ctx, arg, "exit_status", JS_NewInt32(ctx, exit_status), JS_PROP_C_W_E);
-    JSValue sig = term_signal == 0 ? JS_NULL : JS_NewString(ctx, tjs_getsig(term_signal));
+    JSValue sig = JS_NULL;
+    if (term_signal != 0) {
+        const char *name = tjs_getsig(term_signal);
+        char number[16];
+        if (!name) {
+            /* Real-time signals have no name. */
+            snprintf(number, sizeof(number), "SIG%d", term_signal);
+            name = number;
+        }
+        sig = JS_NewString(ctx, name);
+    }
     JS_DefinePropertyValueStr(ctx, arg, "term_signal", sig, JS_PROP_C_W_E);
 
     tjs_call_handler(ctx, p->onexit, 1, &arg);

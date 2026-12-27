@@ -826,7 +826,11 @@ declare global {
         */
         interface ProcessStatus {
             exit_status: number;
-            term_signal: Signal|null;
+            /**
+            * The signal that terminated the process, or `null` if it exited. A signal
+            * without a name, such as a real-time signal, is `SIG` and its number.
+            */
+            term_signal: Signal|`SIG${number}`|null;
         }
 
         /**
