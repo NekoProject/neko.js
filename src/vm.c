@@ -879,13 +879,14 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
 
     /* Tear down the paths that would run JS in response to teardown activity,
      * up front, so nothing below needs a global "are we shutting down" flag:
-     *  - stop tracking promise rejections (the engine now frees rejected
-     *    promises itself, and we must not touch pending_rejections);
+     *  - stop tracking promise rejections and drop the pending ones, so
+     *    tjs__check_rejections finds nothing to report;
      *  - drop the event-dispatch / worker-error builtins, so the C error and
      *    rejection paths (tjs__dispatch_event, tjs__worker_*) find their
      *    machinery gone and no-op instead of dispatching into a half-torn-down
      *    runtime. */
     JS_SetHostPromiseRejectionTracker(qrt->rt, NULL, NULL);
+    tjs__pending_rejections_clear(qrt, qrt->ctx);
     JS_FreeValue(qrt->ctx, qrt->builtins.dispatch_event_func);
     qrt->builtins.dispatch_event_func = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.promise_event_ctor);
@@ -977,7 +978,6 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     tjs__strv_free(qrt->ctx, qrt->preloads);
 
     /* Destroy the JS engine. */
-    tjs__pending_rejections_clear(qrt, qrt->ctx);
     /* Set again if JS threw during the drain above. */
     JS_FreeValue(qrt->ctx, qrt->uncaught_error);
     JS_FreeContext(qrt->ctx);
@@ -1133,6 +1133,7 @@ void tjs__drain_microtasks(JSContext *ctx) {
         return;
     }
 
+    qrt->callback_depth++;
     for (;;) {
         err = JS_ExecutePendingJob(JS_GetRuntime(ctx), &ctx1);
         if (err <= 0) {
@@ -1143,15 +1144,14 @@ void tjs__drain_microtasks(JSContext *ctx) {
             break;
         }
     }
+    qrt->callback_depth--;
 }
 
 static bool tjs__worker_terminating(TJSRuntime *qrt) {
     return qrt->is_worker && atomic_load(&qrt->terminating);
 }
 
-void tjs__execute_jobs(JSContext *ctx) {
-    tjs__drain_microtasks(ctx);
-
+void tjs__check_rejections(JSContext *ctx) {
     /* Process deferred unhandled promise rejections.
      * The rejection tracker defers event dispatch to after all microtasks
      * have been processed, so that synchronously-caught rejections
@@ -1159,19 +1159,14 @@ void tjs__execute_jobs(JSContext *ctx) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
 
-    /* Listeners can add rejections. Leave those for the next loop iteration, so
-     * that a listener which always rejects another promise can't starve the loop. */
-    size_t remaining = 0;
-    struct list_head *el;
-    list_for_each(el, &qrt->pending_rejections) {
-        remaining++;
+    if (qrt->callback_depth > 0) {
+        return;
     }
 
-    for (; remaining > 0 && !list_empty(&qrt->pending_rejections); remaining--) {
-        if (tjs__has_uncaught_error(qrt)) {
-            return;
-        }
-
+    /* Includes the rejections that listeners add meanwhile. As in Node.js, a
+     * listener that always rejects another promise keeps this going forever. */
+    qrt->callback_depth++;
+    while (!tjs__has_uncaught_error(qrt) && !list_empty(&qrt->pending_rejections)) {
         /* A listener can handle any pending promise, which frees its entry. So own
          * this one before running JS, and look up the next one only afterwards. */
         TJSPendingRejection *pr = list_entry(qrt->pending_rejections.next, TJSPendingRejection, link);
@@ -1236,11 +1231,26 @@ void tjs__execute_jobs(JSContext *ctx) {
                 tjs__worker_post_error(ctx, reason);
             }
             tjs__stop_with_error(qrt, reason);
-            return;
+            break;
         }
 
         JS_FreeValue(ctx, reason);
     }
+    qrt->callback_depth--;
+}
+
+void tjs__execute_jobs(JSContext *ctx) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    CHECK_NOT_NULL(qrt);
+
+    /* Teardown waits for the requests in flight, but the code awaiting them must
+     * not run any more: it could call tjs.exit(0) after an uncaught error. */
+    if (uv_is_closing((uv_handle_t *) &qrt->jobs.check)) {
+        return;
+    }
+
+    tjs__drain_microtasks(ctx);
+    tjs__check_rejections(ctx);
 }
 
 static void uv__check_cb(uv_check_t *handle) {
@@ -1259,7 +1269,9 @@ static bool tjs__fire_beforeunload(TJSRuntime *qrt) {
                          "})();";
 
     JSContext *ctx = qrt->ctx;
+    qrt->callback_depth++;
     JSValue ret = JS_Eval(ctx, code, strlen(code), "<beforeunload>", JS_EVAL_TYPE_GLOBAL);
+    qrt->callback_depth--;
     bool prevented = false;
 
     /* dispatchEvent reports listener errors itself, so an exception here means
@@ -1271,6 +1283,7 @@ static bool tjs__fire_beforeunload(TJSRuntime *qrt) {
     }
 
     JS_FreeValue(ctx, ret);
+    tjs__execute_jobs(ctx);
     return prevented;
 }
 

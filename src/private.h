@@ -155,6 +155,11 @@ struct TJSRuntime {
     atomic_bool terminating;
     bool draining_microtasks;
     bool microtasks_stopped;
+    /* How many callbacks and microtask runs are on the stack. A native that JS calls
+     * can call a handler before it returns (e.g. when aborting a fetch closes its
+     * connection), and the JS around it may still handle a promise that is rejected
+     * by then. So rejections are only checked once this is back to 0. */
+    unsigned int callback_depth;
     /* The uncaught error that is stopping the runtime; TJS_Run dumps it before it
      * returns. JS_UNINITIALIZED when there is none, since JS can throw undefined.
      * It can't stay QuickJS's pending exception: the next `catch` would take it.
@@ -318,6 +323,12 @@ JSValue tjs_new_pipe(JSContext *ctx);
 uv_stream_t *tjs_pipe_get_stream(JSContext *ctx, JSValue obj);
 
 void tjs__drain_microtasks(JSContext *ctx);
+/* Report the promises that are still rejected without a handler. Must follow every
+ * callback, as in Node.js: the next one may already be due, and it could hide the
+ * error by calling tjs.exit(0). tjs_call_handler does it. */
+void tjs__check_rejections(JSContext *ctx);
+/* Both of the above. A libuv callback that settles a promise but calls no handler
+ * must end with this. */
 void tjs__execute_jobs(JSContext *ctx);
 
 /* Forward an uncaught error from a worker to its parent so the parent's Worker

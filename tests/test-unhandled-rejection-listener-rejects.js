@@ -1,23 +1,38 @@
-// An 'unhandledrejection' listener that always rejects another promise doesn't
-// keep timers from running. Two rejections have to be pending at the start.
+// A rejection made in an 'unhandledrejection' listener gets its own event before
+// the next timer runs, as in Node.js.
 import assert from 'tjs:assert';
 
-let events = 0;
-let stop = false;
+const log = [];
 
-addEventListener('unhandledrejection', e => {
-    events++;
+const onRejection = e => {
+    log.push(e.reason);
     e.preventDefault();
 
-    if (!stop) {
-        Promise.reject(new Error('rejected in listener'));
+    if (e.reason < 4) {
+        Promise.reject(e.reason + 1);
     }
-});
+};
 
-Promise.reject(new Error('first'));
-Promise.reject(new Error('second'));
+addEventListener('unhandledrejection', onRejection);
 
-await new Promise(resolve => setTimeout(resolve, 20));
-stop = true;
+const { promise, resolve } = Promise.withResolvers();
 
-assert.ok(events > 2, 'rejections made in the listener get an event too');
+// All timers are due in the same loop iteration.
+setTimeout(() => {
+    Promise.reject(1);
+}, 1);
+setTimeout(() => log.push('timer'), 1);
+setTimeout(resolve, 1);
+
+const t = performance.now();
+
+while (performance.now() - t < 5) {
+    // Busy wait.
+}
+
+await promise;
+
+// Or it would also prevent the failure of an assertion below.
+removeEventListener('unhandledrejection', onRejection);
+
+assert.eq(log.join(), '1,2,3,4,timer');

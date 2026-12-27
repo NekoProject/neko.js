@@ -68,6 +68,8 @@ static void uv__getaddrinfo_cb(uv_getaddrinfo_t *req, int status, struct addrinf
 
     uv_freeaddrinfo(res);
     js_free(ctx, gr);
+
+    tjs__execute_jobs(ctx);
 }
 
 static JSValue tjs_dns_getaddrinfo(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {

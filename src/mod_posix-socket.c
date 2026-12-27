@@ -573,17 +573,23 @@ static JSValue tjs_sock_sendmsg(JSContext *ctx, JSValue this_val, int argc, JSVa
 
 static void tjs_sock_uv_poll_cb(uv_poll_t *handle, int status, int events) {
     tjs_sock_t *s = uv_handle_get_data((uv_handle_t *) handle);
-    if (tjs__has_uncaught_error(TJS_GetRuntime(s->jsctx))) {
+    JSContext *ctx = s->jsctx;
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    if (tjs__has_uncaught_error(qrt)) {
         return;
     }
-    JSValue args[] = { JS_NewInt32(s->jsctx, status), JS_NewInt32(s->jsctx, events) };
+    JSValue args[] = { JS_NewInt32(ctx, status), JS_NewInt32(ctx, events) };
+    qrt->callback_depth++;
     s->in_cb = true;
-    JSValue ret = JS_Call(s->jsctx, s->callback, s->this, countof(args), args);
+    JSValue ret = JS_Call(ctx, s->callback, s->this, countof(args), args);
     s->in_cb = false;
     if (JS_IsException(ret)) {
-        tjs__handle_uncaught(s->jsctx);
+        tjs__handle_uncaught(ctx);
     }
-    JS_FreeValue(s->jsctx, ret);
+    JS_FreeValue(ctx, ret);
+    qrt->callback_depth--;
+    /* Runs JS that may close the socket: s must not be used after it. */
+    tjs__execute_jobs(ctx);
 }
 
 static JSValue tjs_sock_poll(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {

@@ -405,6 +405,8 @@ skip:
 
     uv_fs_req_cleanup(&fr->req);
     js_free(ctx, fr);
+
+    tjs__execute_jobs(ctx);
 }
 
 /* File functions */
@@ -1341,6 +1343,8 @@ static void tjs__readfile_after_work_cb(uv_work_t *req, int status) {
     tbuf_free(&fr->dbuf);
     js_free(ctx, fr->filename);
     js_free(ctx, fr);
+
+    tjs__execute_jobs(ctx);
 }
 
 static JSValue tjs_fs_readfile(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {

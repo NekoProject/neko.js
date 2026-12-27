@@ -184,9 +184,11 @@ void tjs_dump_error1(JSContext *ctx, JSValue exception_val) {
 
 void tjs_call_handler(JSContext *ctx, JSValue func, int argc, JSValue *argv) {
     JSValue ret, func1;
-    if (tjs__has_uncaught_error(TJS_GetRuntime(ctx))) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    if (tjs__has_uncaught_error(qrt)) {
         return;
     }
+    qrt->callback_depth++;
     /* 'func' might be destroyed when calling itself (if it frees the
        handler), so must take extra care */
     func1 = JS_DupValue(ctx, func);
@@ -196,7 +198,9 @@ void tjs_call_handler(JSContext *ctx, JSValue func, int argc, JSValue *argv) {
         tjs__handle_uncaught(ctx);
     }
     JS_FreeValue(ctx, ret);
+    qrt->callback_depth--;
     tjs__drain_microtasks(ctx);
+    tjs__check_rejections(ctx);
 }
 
 JSValue TJS_InitPromise(JSContext *ctx, TJSPromise *p) {
