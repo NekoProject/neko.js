@@ -311,8 +311,10 @@ class Server {
             // Extract response data.
             const status = response.status;
             const isMux = httpVersion === '2' || httpVersion === '3';
-            // A HEAD or 304 response stands for one that may have a body, and tells the length of that.
-            const isForAnother = method === 'HEAD' || (status === 304 && !response.body);
+            // Clients take what comes behind the headers of these for the next response (RFC 9112 §6.3).
+            const isBodiless = method === 'HEAD' || status === 204 || status === 304;
+            // They stand for a response that may have a body, and tell the length of that.
+            const isForAnother = isBodiless && status !== 204;
             const responseHeaders = [];
 
             response.headers.forEach((value, name) => {
@@ -326,7 +328,7 @@ class Server {
 
             if (response.body && response.bodySize < 0) {
                 // Streaming: send headers first, then stream body chunks.
-                if (method === 'HEAD') {
+                if (isBodiless) {
                     // Nobody gets the body, which may be endless.
                     this.#handle.sendResponse(requestId, status, responseHeaders, null, false);
                     await response.body.cancel();
@@ -355,7 +357,8 @@ class Server {
                 // Buffered: read entire body and send at once.
                 let body = null;
 
-                if (response.body) {
+                // The one of a HEAD response isn't sent, but its length is.
+                if (response.body && status !== 204 && status !== 304) {
                     const buf = await response.arrayBuffer();
 
                     body = new Uint8Array(buf);
@@ -363,7 +366,7 @@ class Server {
 
                 // Without a body, 0 would be a wrong claim about the other one, and a 204 must not have a
                 // length (RFC 9110 §8.6).
-                const addLength = !!body?.byteLength || !(isForAnother || status === 204);
+                const addLength = !!body?.byteLength || !isBodiless;
 
                 this.#handle.sendResponse(requestId, status, responseHeaders, body, addLength);
             }
