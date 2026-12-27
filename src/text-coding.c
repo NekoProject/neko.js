@@ -142,6 +142,7 @@ static inline uint8_t tjs_utf8_decoder_handler(TJS_utf8_decoder *d, uint8_t **da
         }
         return TJS_TEXT_CODING_RESULT_CONTINUE;
     } else if (byte < d->lower_bound || byte > d->upper_bound) {
+        d->bytes_seen = 0;
         d->bytes_needed = 0;
         d->lower_bound = 0x80;
         d->upper_bound = 0xbf;
