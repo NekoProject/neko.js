@@ -383,10 +383,21 @@ static JSValue tjs__sqlite3_bind_param(JSContext *ctx, sqlite3_stmt *stmt, int i
     }
 
     switch (JS_VALUE_GET_NORM_TAG(v)) {
+        case JS_TAG_SHORT_BIG_INT:
         case JS_TAG_BIG_INT: {
             int64_t x;
             r = JS_ToBigInt64(ctx, &x, v);
             CHECK_VALUE(r, idx);
+            /* The conversion wraps around when the value doesn't fit. */
+            JSValue converted = JS_NewBigInt64(ctx, x);
+            if (JS_IsException(converted)) {
+                return JS_EXCEPTION;
+            }
+            bool fits = JS_IsStrictEqual(ctx, converted, v);
+            JS_FreeValue(ctx, converted);
+            if (!fits) {
+                return JS_ThrowTypeError(ctx, "BigInt value is too large to bind at position %d", idx);
+            }
             r = sqlite3_bind_int64(stmt, idx, x);
             CHECK_RET(r);
             break;
