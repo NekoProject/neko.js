@@ -10,7 +10,7 @@ class Storage {
     getItem(key) {
         const stringKey = String(key);
 
-        if (this.#map.has(key)) {
+        if (this.#map.has(stringKey)) {
             return this.#map.get(stringKey);
         }
 
