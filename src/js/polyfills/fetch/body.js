@@ -156,6 +156,83 @@ export function initBody(target, body) {
     target[kBodyState] = { stream, size, moved: false };
 }
 
+function isByteStream(stream) {
+    try {
+        stream.getReader({ mode: 'byob' }).releaseLock();
+
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+// Like stream.tee(), but whoever reads one branch may change or transfer the bytes
+// without the other branch noticing. A byte stream's own tee() is like that already, any
+// other gives the same chunk to both. The algorithm of the standard can make copies
+// (cloneForBranch2), but tee() has no option for it.
+// https://streams.spec.whatwg.org/#abstract-opdef-readablestreamdefaulttee
+function teeBody(stream) {
+    if (isByteStream(stream)) {
+        return stream.tee();
+    }
+
+    const reader = stream.getReader();
+    const finished = Promise.withResolvers();
+    const open = new Set();
+    const reasons = [];
+    let reading = null;
+
+    function pull() {
+        reading ??= reader.read().then(({ done, value }) => {
+            // First, because a branch that wants more asks for it during enqueue().
+            reading = null;
+
+            const chunks = [ value, open.size > 1 && value instanceof Uint8Array ? bufferClone(value) : value ];
+
+            for (const branch of open) {
+                if (done) {
+                    branch.controller.close();
+                } else {
+                    branch.controller.enqueue(chunks.pop());
+                }
+            }
+        });
+
+        return reading;
+    }
+
+    const branches = [ 0, 1 ].map(i => {
+        const branch = {};
+
+        return new ReadableStream({
+            start(controller) {
+                branch.controller = controller;
+                open.add(branch);
+            },
+            pull,
+            // The stream is cancelled once nobody reads it any more.
+            cancel(reason) {
+                open.delete(branch);
+                reasons[i] = reason;
+
+                if (open.size === 0) {
+                    finished.resolve(reader.cancel(reasons));
+                }
+
+                return finished.promise;
+            },
+        });
+    });
+
+    reader.closed.catch(error => {
+        for (const { controller } of open) {
+            controller.error(error);
+        }
+    }).then(finished.resolve);
+
+    return branches;
+}
+
 // Tee a body for clone(): rewire the source to one branch of the tee and return
 // the other for the clone (null when there is no body). Throws, per the WHATWG
 // clone() steps, if the body was already consumed. The clone's body is a fresh
@@ -170,7 +247,7 @@ export function cloneBody(source) {
         return null;
     }
 
-    const [ mine, theirs ] = state.stream.tee();
+    const [ mine, theirs ] = teeBody(state.stream);
 
     state.stream = mine;
 
