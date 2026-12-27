@@ -187,11 +187,15 @@ static void maybe_invoke_callback(TJSHttpClient *h, int callback, int argc, JSVa
  * TJS_HTTPCLIENT_REPLY_TICK_US and clear it. The tick must stay below
  * timeout_secs: lws re-arms the reply timer at several points (after a 1xx
  * interim response, when a queued h1 request reuses a pooled connection) and
- * each tick has to undo that before it fires. */
+ * each tick has to undo that before it fires.
+ *
+ * The same goes for a server that answers before it has the whole request body:
+ * until the body is out, the stream can't be opted out of lws's rx timeout for
+ * good (see httpclient_keep_idle_stream). */
 #define TJS_HTTPCLIENT_REPLY_TICK_US (5 * LWS_USEC_PER_SEC)
 
-static bool httpclient_awaiting_reply(TJSHttpClient *h) {
-    return h->req_sent && !h->got_response;
+static bool httpclient_needs_tick(TJSHttpClient *h) {
+    return h->req_sent != h->got_response;
 }
 
 static lws_usec_t httpclient_deadline(TJSHttpClient *h) {
@@ -199,9 +203,9 @@ static lws_usec_t httpclient_deadline(TJSHttpClient *h) {
 }
 
 /* Arm (or cancel) the request timer: the user timeout, measured from
- * h->start_us, and the reply keep-off tick while awaiting the response. */
+ * h->start_us, and the keep-off tick while lws's own timers need it. */
 static void httpclient_arm_timer(TJSHttpClient *h, struct lws *wsi) {
-    bool tick = httpclient_awaiting_reply(h);
+    bool tick = httpclient_needs_tick(h);
 
     if (h->timeout == 0 && !tick) {
         lws_set_timer_usecs(wsi, LWS_SET_TIMER_USEC_CANCEL);
@@ -226,11 +230,39 @@ static void httpclient_arm_timer(TJSHttpClient *h, struct lws *wsi) {
     lws_set_timer_usecs(wsi, delay);
 }
 
+/* True for an h2/h3 stream, which runs on a network wsi of its own; false for
+ * h1, where the request's wsi is the connection. */
+static bool httpclient_wsi_is_mux(struct lws *wsi) {
+    return lws_get_network_wsi(wsi) != wsi;
+}
+
+/* lws times out an h2 client connection after timeout_secs of rx silence even
+ * mid-body; a browser does not cut an idle response body (SSE, long poll). Opt
+ * the mux stream out via the long-poll API, which marks it immortal on the next
+ * writable pass: lws's own h2 parser reads the response headers after
+ * ESTABLISHED returns, so nothing may detach them there. The user's timeout and
+ * abort still apply (abort goes through LWS_TO_KILL_ASYNC, which overrides
+ * immortality).
+ *
+ * The API makes the stream read-only: lws gives it no writable callback from
+ * then on. So it must wait for the end of the request body, which a server may
+ * answer ahead of; otherwise the rest of the body is never sent. */
+static void httpclient_keep_idle_stream(TJSHttpClient *h, struct lws *wsi) {
+    if (h->req_sent && h->got_response && httpclient_wsi_is_mux(wsi)) {
+        lws_h2_client_stream_long_poll_rxonly(wsi);
+    }
+}
+
 /* The request was fully handed to lws: from here until the response headers
  * arrive, lws's reply timer must be kept off (see above). */
 static void httpclient_request_sent(TJSHttpClient *h, struct lws *wsi) {
+    if (h->req_sent) {
+        return;
+    }
+
     h->req_sent = true;
     httpclient_arm_timer(h, wsi);
+    httpclient_keep_idle_stream(h, wsi);
 }
 
 /* Cancel the request timer and detach h from the wsi it ran on. */
@@ -297,12 +329,6 @@ static void httpclient_teardown(TJSHttpClient *h, struct lws *cbwsi) {
      * teardown registry, so an abnormal-exit drain won't touch it. */
     CHECK(!JS_IsUndefined(h->pin.obj));
     tjs__handle_unpin(h->ctx, &h->pin);
-}
-
-/* True for an h2/h3 stream, which runs on a network wsi of its own; false for
- * h1, where the request's wsi is the connection. */
-static bool httpclient_wsi_is_mux(struct lws *wsi) {
-    return lws_get_network_wsi(wsi) != wsi;
 }
 
 /* Ask lws to close wsi at a safe point of its service loop. Abort can be driven
@@ -823,17 +849,7 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
 
             fire_response_headers(h, wsi);
 
-            /* lws times out an h2 client connection after timeout_secs of rx
-             * silence even mid-body; a browser does not cut an idle response
-             * body (SSE, long poll). Opt the mux stream out via the long-poll
-             * API, which marks it immortal on the next writable pass: lws's
-             * own h2 parser reads the response headers after this callback
-             * returns, so nothing may detach them here. The user's timeout
-             * and abort still apply (abort goes through LWS_TO_KILL_ASYNC,
-             * which overrides immortality). */
-            if (httpclient_wsi_is_mux(wsi)) {
-                lws_h2_client_stream_long_poll_rxonly(wsi);
-            }
+            httpclient_keep_idle_stream(h, wsi);
 
             maybe_invoke_callback(h, HC_CALLBACK_HEADERSCOMPLETE, 0, NULL);
             break;
@@ -1069,9 +1085,9 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
         }
 
         case LWS_CALLBACK_TIMER: {
-            /* Not yet due: the reply keep-off tick (see httpclient_arm_timer). */
+            /* Not yet due: the keep-off tick (see httpclient_arm_timer). */
             if (!h->completed && (h->timeout == 0 || lws_now_usecs() < httpclient_deadline(h))) {
-                if (httpclient_awaiting_reply(h)) {
+                if (httpclient_needs_tick(h)) {
                     lws_set_timeout(wsi, NO_PENDING_TIMEOUT, 0);
                     /* Over h2 lws also times out the whole connection for rx
                      * silence (PENDING_TIMEOUT_HTTP_CONTENT, timeout_secs,

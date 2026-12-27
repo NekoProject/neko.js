@@ -5,14 +5,18 @@
 // responseDelayMs: how long to hold a response after its request arrives.
 // pingAfterResponse: send a PING in the same write as each response, so it is
 // the last frame the client parses before its next request.
+// earlyResponse: answer a request that has a body with its 200 at once, take the
+// body in, and send the number of its bytes as the response body.
 
 import cert from '../fixtures/server-cert.pem' with { type: 'text' };
 import key from '../fixtures/server-key.pem' with { type: 'text' };
 
 const CLIENT_PREFACE_LEN = 24;
+const TYPE_DATA = 0x0;
 const TYPE_HEADERS = 0x1;
 const TYPE_SETTINGS = 0x4;
 const TYPE_PING = 0x6;
+const TYPE_WINDOW_UPDATE = 0x8;
 const FLAG_ACK = 0x1;
 const FLAG_END_STREAM = 0x1;
 const FLAG_END_HEADERS = 0x4;
@@ -43,6 +47,14 @@ function settingsPayload(settings) {
     return buf;
 }
 
+function windowUpdate(sid, increment) {
+    const payload = new Uint8Array(4);
+
+    new DataView(payload.buffer).setUint32(0, increment);
+
+    return frame(TYPE_WINDOW_UPDATE, 0, sid, payload);
+}
+
 function concat(...parts) {
     const buf = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
     let off = 0;
@@ -55,11 +67,17 @@ function concat(...parts) {
     return buf;
 }
 
-export async function createRawH2Server({ settings = [], responseDelayMs = 0, pingAfterResponse = false } = {}) {
+export async function createRawH2Server({
+    settings = [],
+    responseDelayMs = 0,
+    pingAfterResponse = false,
+    earlyResponse = false,
+} = {}) {
     const server = await tjs.listen('tls', '127.0.0.1', 0, { cert, key, alpn: [ 'h2' ] });
     const { readable: acceptStream, localPort: port } = await server.opened;
     const requestSid = Promise.withResolvers();
     const requestSids = [];
+    let bodyLen = 0;
 
     (async () => {
         const { value: conn } = await acceptStream.getReader().read();
@@ -112,16 +130,27 @@ export async function createRawH2Server({ settings = [], responseDelayMs = 0, pi
                     } else if (type === TYPE_HEADERS) {
                         requestSid.resolve(sid);
                         requestSids.push(sid);
+                        bodyLen = 0;
 
                         if (responseDelayMs) {
                             await new Promise(resolve => setTimeout(resolve, responseDelayMs));
                         }
 
-                        const response = frame(TYPE_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, sid,
+                        const early = earlyResponse && !(flags & FLAG_END_STREAM);
+                        const response = frame(TYPE_HEADERS, FLAG_END_HEADERS | (early ? 0 : FLAG_END_STREAM), sid,
                             new Uint8Array([ STATUS_200 ]));
 
                         await writer.write(pingAfterResponse ?
                             concat(response, frame(TYPE_PING, 0, 0, new Uint8Array(8))) : response);
+                    } else if (type === TYPE_DATA && earlyResponse) {
+                        bodyLen += len;
+
+                        if (flags & FLAG_END_STREAM) {
+                            await writer.write(frame(TYPE_DATA, FLAG_END_STREAM, sid,
+                                new TextEncoder().encode(String(bodyLen))));
+                        } else if (len) {
+                            await writer.write(concat(windowUpdate(0, len), windowUpdate(sid, len)));
+                        }
                     }
                 }
             }
