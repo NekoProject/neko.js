@@ -1375,8 +1375,7 @@ static JSValue tjs_httpserver_accept_upgrade(JSContext *ctx, JSValue this_val, i
     ws->this_val = JS_DupValue(ctx, ws_obj);
 
     /* Copy remote_addr from upgrade context. */
-    strncpy(ws->remote_addr, uctx->remote_addr, sizeof(ws->remote_addr) - 1);
-    ws->remote_addr[sizeof(ws->remote_addr) - 1] = '\0';
+    lws_strncpy(ws->remote_addr, uctx->remote_addr, sizeof(ws->remote_addr));
 
     /* Consume the upgrade context. */
     HASH_DEL(s->upgrade_contexts, uctx);
