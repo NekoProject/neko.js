@@ -259,8 +259,6 @@ class Server {
     }
 
     async #handleRequest(requestId, method, url, headersArr, bodyBuffer, remoteAddr, isStreaming, httpVersion) {
-        let headersSent = false;
-
         try {
             let body = null;
 
@@ -314,38 +312,30 @@ class Server {
                     ([ name ]) => !kHopByHopHeaders.has(name),
                 );
 
-                // sendHeaders, getReader and the map insert run in one turn, so a
-                // close either makes sendHeaders fail or finds the reader in the map.
-                if (!this.#handle.sendHeaders(requestId, status, streamHeaders)) {
-                    await Server.#cancelReader(response.body.getReader());
+                if (method === 'HEAD') {
+                    // Nobody gets the body, which may be endless.
+                    this.#handle.sendResponse(requestId, status, streamHeaders, null);
+                    await response.body.cancel();
 
                     return;
                 }
 
-                headersSent = true;
-
+                // Before the headers go: it throws for a body in use, which is a 500 then.
                 const reader = response.body.getReader();
+                let headersSent = false;
 
-                this.#responseReaders.set(requestId, reader);
-
+                // sendHeaders and the map insert run in one turn, so a close either
+                // makes sendHeaders fail or finds the reader in the map.
                 try {
-                    while (true) {
-                        const { done, value } = await reader.read();
-
-                        // After a cancel (request or server closed) read() resolves
-                        // done too; sendBody then returns false and sends nothing.
-                        if (done) {
-                            this.#handle.sendBody(requestId, null, true);
-                            break;
-                        }
-
-                        if (!this.#handle.sendBody(requestId, value, false)) {
-                            await Server.#cancelReader(reader);
-                            break;
-                        }
-                    }
+                    headersSent = this.#handle.sendHeaders(requestId, status, streamHeaders);
                 } finally {
-                    this.#responseReaders.delete(requestId);
+                    if (!headersSent) {
+                        Server.#cancelReader(reader);
+                    }
+                }
+
+                if (headersSent) {
+                    await this.#streamBody(requestId, reader);
                 }
             } else {
                 // Buffered: read entire body and send at once.
@@ -359,21 +349,40 @@ class Server {
 
                 this.#handle.sendResponse(requestId, status, responseHeaders, body);
             }
-        } catch (_error) {
-            if (headersSent) {
-                // Headers already sent, close the stream.
-                try {
+        } catch {
+            try {
+                this.#sendError(requestId, 500, 'Internal Server Error');
+            } catch {
+                this.#handle.failResponse(requestId);
+            }
+        }
+    }
+
+    async #streamBody(requestId, reader) {
+        this.#responseReaders.set(requestId, reader);
+
+        try {
+            while (true) {
+                const { done, value } = await reader.read();
+
+                // After a cancel (request or server closed) read() resolves
+                // done too; sendBody then returns false and sends nothing.
+                if (done) {
                     this.#handle.sendBody(requestId, null, true);
-                } catch {
-                    // Nothing we can do.
+                    break;
                 }
-            } else {
-                try {
-                    this.#sendError(requestId, 500, 'Internal Server Error');
-                } catch {
-                    // Nothing we can do.
+
+                if (!this.#handle.sendBody(requestId, value, false)) {
+                    await Server.#cancelReader(reader);
+                    break;
                 }
             }
+        } catch {
+            // Either the body failed or it has a chunk that isn't bytes.
+            this.#handle.failResponse(requestId);
+            await Server.#cancelReader(reader);
+        } finally {
+            this.#responseReaders.delete(requestId);
         }
     }
 

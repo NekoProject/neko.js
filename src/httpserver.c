@@ -92,9 +92,10 @@ typedef struct TJSHttpRequest {
     bool chunked;          /* body is streamed to JS: it came without a Content-Length */
 
     /* Response state. */
-    bool responded;
+    bool responded; /* the head of the response was written */
+    bool failed;    /* tjs_http_response_failed() has run for this request */
     bool streaming;
-    bool chunked_response; /* h1 streaming response framed with Transfer-Encoding: chunked */
+    bool chunked_response; /* streaming response framed with Transfer-Encoding: chunked */
     struct list_head pending_writes;
     uint8_t *response_data; /* includes LWS_PRE padding */
     size_t response_len;    /* total length including LWS_PRE + headers + body */
@@ -181,6 +182,19 @@ typedef struct {
     char quic_iface[32];
 } TJSHttpServer;
 
+static void tjs_http_free_write(JSRuntime *rt, TJSHttpPendingWrite *pw) {
+    list_del(&pw->link);
+    js_free_rt(rt, pw->data);
+    js_free_rt(rt, pw);
+}
+
+static void tjs_http_free_pending_writes(JSRuntime *rt, TJSHttpRequest *req) {
+    struct list_head *el, *el1;
+    list_for_each_safe(el, el1, &req->pending_writes) {
+        tjs_http_free_write(rt, list_entry(el, TJSHttpPendingWrite, link));
+    }
+}
+
 static void tjs_http_req_free(JSRuntime *rt, TJSHttpRequest *req) {
     if (!req) {
         return;
@@ -190,15 +204,7 @@ static void tjs_http_req_free(JSRuntime *rt, TJSHttpRequest *req) {
     JS_FreeValueRT(rt, req->url);
     tbuf_free(&req->body_buf);
     js_free_rt(rt, req->response_data);
-
-    /* Free any pending streaming writes. */
-    struct list_head *el, *el1;
-    list_for_each_safe(el, el1, &req->pending_writes) {
-        TJSHttpPendingWrite *pw = list_entry(el, TJSHttpPendingWrite, link);
-        list_del(&pw->link);
-        js_free_rt(rt, pw->data);
-        js_free_rt(rt, pw);
-    }
+    tjs_http_free_pending_writes(rt, req);
 
     js_free_rt(rt, req);
 }
@@ -1780,6 +1786,69 @@ static int tjs_http_add_altsvc(TJSHttpServer *s, TJSHttpRequest *req, unsigned c
                                        end);
 }
 
+/* The response can't be completed. The client must learn that, or it would take
+ * what it has got for all of it: over HTTP/1.1 the connection closes without the
+ * last chunk, over HTTP/2 and HTTP/3 the stream is reset. */
+static void tjs_http_response_failed(JSContext *ctx, TJSHttpRequest *req) {
+    req->failed = true;
+    tjs_http_free_pending_writes(JS_GetRuntime(ctx), req);
+    lws_http_answer_failed(req->wsi);
+}
+
+/* Get the bytes of an ArrayBuffer or a typed array, valid while it is not
+ * changed. Returns -1 with an exception pending for anything else. */
+static int tjs_http_get_bytes(JSContext *ctx, JSValue val, const uint8_t **data, size_t *len) {
+    JSValue ab = val;
+    size_t offset = 0;
+    size_t ab_len;
+
+    if (JS_IsArrayBuffer(val)) {
+        JS_DupValue(ctx, ab);
+    } else {
+        ab = JS_GetTypedArrayBuffer(ctx, val, &offset, len, NULL);
+        if (JS_IsException(ab)) {
+            return -1;
+        }
+    }
+
+    const uint8_t *buf = JS_GetArrayBuffer(ctx, &ab_len, ab);
+    JS_FreeValue(ctx, ab);
+    if (!buf) {
+        /* An empty one may have no memory. */
+        *data = NULL;
+        *len = 0;
+        return JS_HasException(ctx) ? -1 : 0;
+    }
+
+    if (JS_IsArrayBuffer(val)) {
+        *len = ab_len;
+    }
+    *data = buf + offset;
+    return 0;
+}
+
+/* The caller fills in the len bytes behind LWS_PRE. */
+static TJSHttpPendingWrite *tjs_http_new_write(JSContext *ctx, size_t len) {
+    TJSHttpPendingWrite *pw = js_mallocz(ctx, sizeof(*pw));
+    if (!pw) {
+        return NULL;
+    }
+
+    pw->data = js_malloc(ctx, LWS_PRE + len);
+    if (!pw->data) {
+        js_free(ctx, pw);
+        return NULL;
+    }
+
+    pw->len = len;
+    return pw;
+}
+
+static void tjs_http_queue_write(TJSHttpRequest *req, TJSHttpPendingWrite *pw) {
+    list_add_tail(&pw->link, &req->pending_writes);
+    lws_callback_on_writable(req->wsi);
+}
+
 /*
  * HttpServer.prototype.sendResponse(requestId, status, headersArray, bodyBuffer)
  *
@@ -1800,7 +1869,7 @@ static JSValue tjs_httpserver_send_response(JSContext *ctx, JSValue this_val, in
 
     TJSHttpRequest *req = tjs_http_find_request(s, req_id);
 
-    if (!req || req->responded) {
+    if (!req || req->responded || req->failed) {
         return JS_UNDEFINED; /* Request already handled or gone. */
     }
 
@@ -1986,7 +2055,7 @@ static JSValue tjs_httpserver_send_headers(JSContext *ctx, JSValue this_val, int
 
     /* False tells the caller the request is gone, so it can drop the body. */
     TJSHttpRequest *req = tjs_http_find_request(s, req_id);
-    if (!req || req->responded || s->closed) {
+    if (!req || req->responded || req->failed || s->closed) {
         return JS_FALSE;
     }
 
@@ -2114,32 +2183,16 @@ static JSValue tjs_httpserver_send_body(JSContext *ctx, JSValue this_val, int ar
     /* false tells the caller the request is gone (its connection or the server
      * closed), so it can stop producing the body. */
     TJSHttpRequest *req = tjs_http_find_request(s, req_id);
-    if (!req || s->closed) {
+    if (!req || req->failed || s->closed) {
         return JS_FALSE;
     }
 
     bool is_final = JS_ToBool(ctx, argv[2]);
 
-    /* Get body data (can be null for final empty chunk). */
-    uint8_t *data = NULL;
+    const uint8_t *data = NULL;
     size_t data_len = 0;
-    size_t data_offset = 0;
-    size_t data_bpe = 0;
-    JSValue data_ab = JS_UNDEFINED;
-
-    if (!JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1])) {
-        data = JS_GetArrayBuffer(ctx, &data_len, argv[1]);
-        if (!data) {
-            JS_FreeValue(ctx, JS_GetException(ctx));
-            data_ab = JS_GetTypedArrayBuffer(ctx, argv[1], &data_offset, &data_len, &data_bpe);
-            if (!JS_IsException(data_ab)) {
-                size_t ab_len;
-                data = JS_GetArrayBuffer(ctx, &ab_len, data_ab);
-                if (data) {
-                    data += data_offset;
-                }
-            }
-        }
+    if (!JS_IsNull(argv[1]) && tjs_http_get_bytes(ctx, argv[1], &data, &data_len)) {
+        return JS_EXCEPTION;
     }
 
     /* For an h1 chunked streaming response we frame the payload ourselves:
@@ -2147,64 +2200,59 @@ static JSValue tjs_httpserver_send_body(JSContext *ctx, JSValue this_val, int ar
      * terminating "0\r\n\r\n". (Over h2 the body is raw DATA frames terminated by
      * END_STREAM, so leave the bytes unframed there.) */
     char chunk_hdr[24];
-    int chunk_hdr_len = 0;
-    bool add_terminator = req->chunked_response && is_final;
-    size_t out_len = data_len;
+    size_t chunk_hdr_len = 0;
+    const char *chunk_end = "";
 
     if (req->chunked_response) {
-        if (data && data_len > 0) {
-            chunk_hdr_len = snprintf(chunk_hdr, sizeof(chunk_hdr), "%zx\r\n", data_len);
-            out_len = (size_t) chunk_hdr_len + data_len + 2; /* hdr + data + CRLF */
-        } else {
-            out_len = 0;
-        }
-        if (add_terminator) {
-            out_len += 5; /* "0\r\n\r\n" */
+        if (data_len > 0) {
+            chunk_hdr_len = (size_t) snprintf(chunk_hdr, sizeof(chunk_hdr), "%zx\r\n", data_len);
+            chunk_end = is_final ? "\r\n0\r\n\r\n" : "\r\n";
+        } else if (is_final) {
+            chunk_end = "0\r\n\r\n";
         }
     }
 
-    /* Allocate pending write with LWS_PRE padding. */
-    TJSHttpPendingWrite *pw = js_malloc(ctx, sizeof(*pw));
+    size_t chunk_end_len = strlen(chunk_end);
+    TJSHttpPendingWrite *pw = tjs_http_new_write(ctx, chunk_hdr_len + data_len + chunk_end_len);
     if (!pw) {
-        JS_FreeValue(ctx, data_ab);
-        return JS_ThrowOutOfMemory(ctx);
+        return JS_EXCEPTION;
     }
-
-    pw->data = js_malloc(ctx, LWS_PRE + out_len);
-    if (!pw->data) {
-        js_free(ctx, pw);
-        JS_FreeValue(ctx, data_ab);
-        return JS_ThrowOutOfMemory(ctx);
-    }
-
-    if (req->chunked_response) {
-        uint8_t *w = pw->data + LWS_PRE;
-        if (data && data_len > 0) {
-            memcpy(w, chunk_hdr, (size_t) chunk_hdr_len);
-            w += chunk_hdr_len;
-            memcpy(w, data, data_len);
-            w += data_len;
-            memcpy(w, "\r\n", 2);
-            w += 2;
-        }
-        if (add_terminator) {
-            memcpy(w, "0\r\n\r\n", 5);
-        }
-    } else if (data && data_len > 0) {
-        memcpy(pw->data + LWS_PRE, data, data_len);
-    }
-    pw->len = out_len;
-    pw->sent = 0;
     pw->is_final = is_final;
 
-    JS_FreeValue(ctx, data_ab);
+    uint8_t *w = pw->data + LWS_PRE;
+    memcpy(w, chunk_hdr, chunk_hdr_len);
+    if (data_len > 0) {
+        memcpy(w + chunk_hdr_len, data, data_len);
+    }
+    memcpy(w + chunk_hdr_len + data_len, chunk_end, chunk_end_len);
 
-    /* Enqueue and request writable callback. */
-    init_list_head(&pw->link);
-    list_add_tail(&pw->link, &req->pending_writes);
-    lws_callback_on_writable(req->wsi);
+    tjs_http_queue_write(req, pw);
 
     return JS_TRUE;
+}
+
+/*
+ * HttpServer.prototype.failResponse(requestId)
+ *
+ * Give up on a response, started or not. What is still queued of it is dropped.
+ */
+static JSValue tjs_httpserver_fail_response(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSHttpServer *s = tjs_httpserver_get(ctx, this_val);
+    if (!s) {
+        return JS_EXCEPTION;
+    }
+
+    int64_t req_id;
+    if (JS_ToInt64(ctx, &req_id, argv[0])) {
+        return JS_EXCEPTION;
+    }
+
+    TJSHttpRequest *req = tjs_http_find_request(s, req_id);
+    if (req && !req->failed && !s->closed) {
+        tjs_http_response_failed(ctx, req);
+    }
+
+    return JS_UNDEFINED;
 }
 
 /*
@@ -2369,6 +2417,7 @@ static const JSCFunctionListEntry tjs_httpserver_proto_funcs[] = {
     TJS_CFUNC_DEF("sendResponse", 4, tjs_httpserver_send_response),
     TJS_CFUNC_DEF("sendHeaders", 3, tjs_httpserver_send_headers),
     TJS_CFUNC_DEF("sendBody", 3, tjs_httpserver_send_body),
+    TJS_CFUNC_DEF("failResponse", 1, tjs_httpserver_fail_response),
     TJS_CFUNC_DEF("acceptUpgrade", 4, tjs_httpserver_accept_upgrade),
     TJS_CFUNC_DEF("refuseUpgrade", 2, tjs_httpserver_refuse_upgrade),
 };
