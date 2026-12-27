@@ -1156,15 +1156,22 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
 
             if (!h->completed) {
                 h->completed = true;
-                if (reason == LWS_CALLBACK_CLIENT_CONNECTION_ERROR) {
-                    JSValue args[2];
+                JSValue args[2];
+                if (httpclient_refused(h, wsi)) {
+                    args[0] = JS_NewString(h->ctx, "CONNECTION_CLOSED");
+                    args[1] = JS_NewString(h->ctx, "the server did not take the request");
+                } else if (reason == LWS_CALLBACK_CLIENT_CONNECTION_ERROR) {
                     args[0] = JS_NewString(h->ctx, "CONNECTION_ERROR");
                     args[1] = JS_NewString(h->ctx, in ? (const char *) in : "Connection error");
-                    maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 2, args);
                 } else {
-                    JSValue error = JS_NewString(h->ctx, "CONNECTION_CLOSED");
-                    maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 1, &error);
+                    char cause[128];
+                    char msg[sizeof(cause) + 32];
+                    lws_wsi_close_cause(wsi, cause, sizeof(cause));
+                    snprintf(msg, sizeof(msg), "connection closed (%s)", cause);
+                    args[0] = JS_NewString(h->ctx, "CONNECTION_CLOSED");
+                    args[1] = JS_NewString(h->ctx, msg);
                 }
+                maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 2, args);
             }
 
             httpclient_teardown(h, wsi);
@@ -1470,7 +1477,9 @@ static JSValue tjs_httpclient_open(JSContext *ctx, JSValue this_val, int argc, J
         tjs__lws_conn_unref(ctx);
         h->sent = false;
         tjs__handle_unpin(ctx, &h->pin);
-        return JS_ThrowPlainError(ctx, "Connection failed");
+        /* lws has no callback for this, so no reason either. A missing
+         * nameserver is what ends up here in practice. */
+        return JS_ThrowTypeError(ctx, "Network request failed: cannot connect (is a DNS server configured?)");
     }
 
     return JS_UNDEFINED;
