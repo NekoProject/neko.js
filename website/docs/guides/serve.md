@@ -99,6 +99,8 @@ export default {
 | `ws.close(code?, reason?)` | Close the connection |
 | `ws.data` | Arbitrary data associated at upgrade time via `server.upgrade(request, { data })` |
 
+WebSockets use HTTP/1.1. A server with `tls` offers it next to HTTP/2, and a client opens a connection of its own for a WebSocket, so there is nothing to configure, unless you set [`tls.alpn`](#http2) to a list without `http/1.1`: clients can't open a WebSocket then.
+
 ## HTTPS
 
 Generate a self-signed certificate for local testing:

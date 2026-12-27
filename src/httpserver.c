@@ -1610,6 +1610,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
      * grace period; keep uploads unlimited, as they always were. */
     vhost_info.http_body_min_rate = LWS_HTTP_BODY_MIN_RATE_NONE;
     vhost_info.server_any_http_method = 1;
+    vhost_info.no_extended_connect = 1;
 
     /* Configure TLS if cert/key were provided. */
     if (use_tls) {
@@ -1669,6 +1670,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
         qinfo.options = tls_options;
         qinfo.http_body_min_rate = LWS_HTTP_BODY_MIN_RATE_NONE;
         qinfo.server_any_http_method = 1;
+        qinfo.no_extended_connect = 1;
         qinfo.server_ssl_cert_mem = s->ssl_cert_mem;
         qinfo.server_ssl_cert_mem_len = (unsigned int) strlen(s->ssl_cert_mem);
         qinfo.server_ssl_private_key_mem = s->ssl_key_mem;

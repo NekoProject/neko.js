@@ -1185,7 +1185,12 @@ declare global {
             port?: number;
             /** IP address to bind to. Defaults to `'0.0.0.0'`. */
             listenIp?: string;
-            /** Optional WebSocket event handlers for upgraded connections. */
+            /**
+             * Optional WebSocket event handlers for upgraded connections.
+             *
+             * WebSockets use HTTP/1.1, so clients can't open one if
+             * {@link TlsOptions.alpn} leaves out `'http/1.1'`.
+             */
             websocket?: WebSocketHandlers;
             /** TLS options for enabling HTTPS. When provided, the server listens for HTTPS connections. */
             tls?: TlsOptions;
