@@ -1,28 +1,42 @@
 import assert from 'tjs:assert';
 import path from 'tjs:path';
 
+import { runProgram } from './helpers/run-program.js';
 
-if (tjs.env.NEKO_HOME) {
-    // This is the second test.
-    assert.eq(globalThis.localStorage.getItem('foo'), '123');
 
-    tjs.exit(0);
+// The processes get a data directory of their own: the default one has the localStorage of the
+// person who runs the tests.
+const tmpDir = await tjs.makeTempDir(path.join(tjs.tmpDir, 'tjs-storage-XXXXXX'));
+
+async function evaluate(code) {
+    const { status, stdout, stderr } = await runProgram([ tjs.exePath, 'eval', code ], { env: { NEKO_HOME: tmpDir } });
+
+    assert.eq(status.exit_status, 0, `the process succeeds: ${stderr}`);
+
+    return JSON.parse(stdout);
 }
 
-globalThis.localStorage.clear();
+try {
+    const first = await evaluate(`
+        const before = localStorage.getItem('foo');
 
-assert.eq(globalThis.localStorage.getItem('foo'), null);
+        localStorage.setItem('cleared', 1);
+        localStorage.clear();
+        localStorage.setItem('removed', 1);
+        localStorage.removeItem('removed');
+        localStorage.setItem('foo', 123);
+        console.log(JSON.stringify([ before, localStorage.getItem('foo'), localStorage.length ]));
+    `);
 
-globalThis.localStorage.setItem('foo', 123);
+    assert.eq(first, [ null, '123', 1 ], 'the values are there in the process that stored them');
 
-assert.eq(globalThis.localStorage.getItem('foo'), '123');
+    const second = await evaluate(`
+        const values = [ 'foo', 'cleared', 'removed' ].map(key => localStorage.getItem(key));
 
-const args = [
-    tjs.exePath,
-    'run',
-    import.meta.path
-];
-const proc = tjs.spawn(args, { env: { NEKO_HOME: path.join(import.meta.dirname, 'fixtures') } });
-const status = await proc.wait();
+        console.log(JSON.stringify([ ...values, localStorage.length ]));
+    `);
 
-assert.ok(status.exit_status === 0 && status.term_signal === null, 'succeeded')
+    assert.eq(second, [ '123', null, null, 1 ], 'the next process has the same values');
+} finally {
+    await tjs.remove(tmpDir, { recursive: true });
+}
