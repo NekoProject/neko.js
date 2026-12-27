@@ -5,7 +5,7 @@ title: Migrating from txiki.js
 
 # Migrating from txiki.js
 
-neko.js is a fork of [txiki.js](https://github.com/saghul/txiki.js). Programs written for txiki.js run unmodified, with exceptions in [SQLite](#sqlite), [timers](#timers) and [Workers](#workers): the `tjs` global and the `tjs:*` modules still work. What changes is the name of the executable, the data directory and the User-Agent.
+neko.js is a fork of [txiki.js](https://github.com/saghul/txiki.js). Programs written for txiki.js run unmodified, with exceptions in [SQLite](#sqlite), [timers](#timers), [Workers](#workers) and [assertions](#assertions): the `tjs` global and the `tjs:*` modules still work. What changes is the name of the executable, the data directory and the User-Agent.
 
 ## What was renamed
 
@@ -50,6 +50,10 @@ As in Node.js, `setTimeout()` and `setInterval()` wait for 1 ms if the delay is 
 ## Workers
 
 As in Node.js, `neko.exit()` in a Worker ends only that Worker; in txiki.js it ends the whole program. To end the program, post a message to the main script and call `neko.exit()` there.
+
+## Assertions
+
+`tjs:assert` is stricter than in txiki.js, so a test that passed there can fail. `equal()` and its other names, such as `deepEqual()`, compare by the rules of `deepStrictEqual()` in Node.js. They notice different contents in a `Map`, a `Set`, an `ArrayBuffer` or a `DataView`, different properties of errors and class instances, and `0` in place of `-0`.
 
 ## Bundling
 

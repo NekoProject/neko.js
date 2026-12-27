@@ -3,45 +3,248 @@
 // This file has been adapted from the zora.js assertion part.
 //
 
+const isObject = value => typeof value === 'object' && value !== null;
+const isEnumerable = Object.prototype.propertyIsEnumerable;
+const tagOf = Object.prototype.toString;
 
-var fastDeepEqual = function equal(a, b) {
-  if (a === b) return true;
-
-  if (a && b && typeof a == 'object' && typeof b == 'object') {
-    if (a.constructor !== b.constructor) return false;
-
-    var length, i, keys;
-    if (Array.isArray(a)) {
-      length = a.length;
-      if (length != b.length) return false;
-      for (i = length; i-- !== 0;)
-        if (!equal(a[i], b[i])) return false;
-      return true;
+// Compares like deepStrictEqual() of node:assert. `path` leads from the compared values to `a` and
+// `b`: a cycle ends the comparison, and must go back to the same place on both sides.
+function deepEqual(a, b, path = { a: [], b: [] }) {
+    if (!isObject(a) || !isObject(b)) {
+        return Object.is(a, b);
     }
 
-    if (a.constructor === RegExp) return a.source === b.source && a.flags === b.flags;
-    if (a.valueOf && a.valueOf !== Object.prototype.valueOf) return a.valueOf() === b.valueOf();
-    if (a.toString && a.toString !== Object.prototype.toString) return a.toString() === b.toString();
+    if (a === b) {
+        return true;
+    }
 
-    keys = Object.keys(a);
-    length = keys.length;
-    if (length !== Object.keys(b).length) return false;
+    const cycle = path.a.indexOf(a);
 
-    for (i = length; i-- !== 0;)
-      if (!Object.prototype.hasOwnProperty.call(b, keys[i])) return false;
+    if (cycle !== path.b.indexOf(b)) {
+        return false;
+    }
 
-    for (i = length; i-- !== 0;) {
-      var key = keys[i];
+    if (cycle !== -1) {
+        return true;
+    }
 
-      if (!equal(a[key], b[key])) return false;
+    path.a.push(a);
+    path.b.push(b);
+
+    const equal = sameType(a, b) && equalContents(a, b, path) && equalProperties(a, b, path);
+
+    path.a.pop();
+    path.b.pop();
+
+    return equal;
+}
+
+function sameType(a, b) {
+    // Like Node, accept another prototype with the same constructor: `Object.create({})` and `{}`.
+    const samePrototype = a.constructor === undefined || Object.hasOwn(a, 'constructor')
+        ? Object.getPrototypeOf(a) === Object.getPrototypeOf(b)
+        : a.constructor === b.constructor;
+
+    return samePrototype && tagOf.call(a) === tagOf.call(b);
+}
+
+// Compares what the objects hold besides their properties.
+function equalContents(a, b, path) {
+    if (a.constructor === Object) {
+        return true;
+    }
+
+    if (Array.isArray(a)) {
+        return a.length === b.length;
+    }
+
+    if (a instanceof Map) {
+        return equalMaps(a, b, path);
+    }
+
+    if (a instanceof Set) {
+        return equalSets(a, b, path);
+    }
+
+    if (ArrayBuffer.isView(a) || a instanceof ArrayBuffer || a instanceof SharedArrayBuffer) {
+        return equalBytes(a, b);
+    }
+
+    if (a instanceof RegExp) {
+        return a.source === b.source && a.flags === b.flags && a.lastIndex === b.lastIndex;
+    }
+
+    if (a instanceof Error) {
+        return Object.hasOwn(a, 'cause') === Object.hasOwn(b, 'cause')
+            && [ 'name', 'message', 'cause', 'errors' ].every(key => deepEqual(a[key], b[key], path));
+    }
+
+    // Nothing tells whether two of these hold the same.
+    if ([ Promise, WeakMap, WeakSet, CryptoKey ].some(type => a instanceof type)) {
+        return false;
+    }
+
+    // Covers Date and boxed primitives. Node ignores these methods in other classes, and so accepts
+    // two different URLSearchParams: nothing else shows what is in private fields.
+    return [ 'valueOf', 'toString' ].every(name => {
+        const method = a[name];
+
+        return typeof method !== 'function'
+            || method === Object.prototype[name]
+            || deepEqual(a[name](), b[name](), path);
+    });
+}
+
+function equalMaps(a, b, path) {
+    if (a.size !== b.size) {
+        return false;
+    }
+
+    const unmatched = [];
+
+    for (const [ key, value ] of b) {
+        if (isObject(key)) {
+            unmatched.push([ key, value ]);
+        } else if (!a.has(key) || !deepEqual(a.get(key), value, path)) {
+            return false;
+        }
+    }
+
+    unmatched.reverse();
+
+    for (const [ key, value ] of a) {
+        if (isObject(key) && !takeMatch(unmatched, other =>
+            deepEqual(key, other[0], path) && deepEqual(value, other[1], path))) {
+            return false;
+        }
+    }
+
+    return unmatched.length === 0;
+}
+
+function equalSets(a, b, path) {
+    if (a.size !== b.size) {
+        return false;
+    }
+
+    const unmatched = [];
+
+    for (const item of b) {
+        if (!a.has(item)) {
+            if (!isObject(item)) {
+                return false;
+            }
+
+            unmatched.push(item);
+        }
+    }
+
+    unmatched.reverse();
+
+    for (const item of a) {
+        if (!b.has(item) && !takeMatch(unmatched, other => deepEqual(item, other, path))) {
+            return false;
+        }
     }
 
     return true;
-  }
+}
 
-  // true if both NaN, false otherwise
-  return a!==a && b!==b;
-};
+// Searches from the end, where removing is fast. The callers reverse the list, so that is where the
+// match is when both sides have the same order.
+function takeMatch(list, matches) {
+    const index = list.findLastIndex(matches);
+
+    if (index === -1) {
+        return false;
+    }
+
+    list.splice(index, 1);
+
+    return true;
+}
+
+function equalBytes(a, b) {
+    if (a.byteLength !== b.byteLength) {
+        return false;
+    }
+
+    const [ bytesA, bytesB ] = [ a, b ].map(value => ArrayBuffer.isView(value)
+        ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+        : new Uint8Array(value));
+    const length = bytesA.length;
+
+    for (let i = 0; i < length; i++) {
+        if (bytesA[i] !== bytesB[i]) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Recursion is only in this loop and not in callbacks, so that deep structures fit on the stack.
+function equalProperties(a, b, path) {
+    const keys = enumerableKeys(a);
+    const keysOfB = enumerableKeys(b);
+
+    if (keys.length !== keysOfB.length) {
+        return false;
+    }
+
+    let i = 0;
+
+    // Reading an element by number is much faster than by the string in `keys`.
+    if (hasAllElements(a, keys) && hasAllElements(b, keysOfB)) {
+        if (ArrayBuffer.isView(a)) {
+            // equalBytes() has compared them.
+            i = a.length;
+        }
+
+        for (; i < a.length; i++) {
+            if (!deepEqual(a[i], b[i], path)) {
+                return false;
+            }
+        }
+    }
+
+    for (; i < keys.length; i++) {
+        const key = keys[i];
+
+        if (!isEnumerable.call(b, key) || !deepEqual(a[key], b[key], path)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+function enumerableKeys(object) {
+    const keys = Object.keys(object);
+
+    for (const symbol of Object.getOwnPropertySymbols(object)) {
+        if (isEnumerable.call(object, symbol)) {
+            keys.push(symbol);
+        }
+    }
+
+    return keys;
+}
+
+// Whether `object` is an array without holes or a typed array. The indices come first in its keys.
+function hasAllElements(object, keys) {
+    return (Array.isArray(object) || ArrayBuffer.isView(object))
+        && keys[object.length - 1] === String(object.length - 1);
+}
+
+// A template literal throws for symbols and for objects without a prototype.
+function describe(value) {
+    try {
+        return String(value);
+    } catch {
+        return Object.prototype.toString.call(value);
+    }
+}
 
 class AssertionError extends Error {
     constructor(result) {
@@ -54,8 +257,8 @@ class AssertionError extends Error {
         const stackLine = stack[0].replace(/^at/, '').trim();
         this.stack = [
             `at: ${stackLine}`,
-            `wanted: ${result.expected}`,
-            `found: ${result.actual}`,
+            `wanted: ${describe(result.expected)}`,
+            `found: ${describe(result.actual)}`,
             `operator: ${result.operator}`
         ].join('\n');
     }
@@ -72,7 +275,7 @@ const aliasMethodHook = (methodName) => function (...args) {
 };
 const AssertPrototype = {
     equal: assertMethodHook((actual, expected, description = 'should be equivalent') => ({
-        pass: fastDeepEqual(actual, expected),
+        pass: deepEqual(actual, expected),
         actual,
         expected,
         description,
@@ -82,7 +285,7 @@ const AssertPrototype = {
     eq: aliasMethodHook('equal'),
     deepEqual: aliasMethodHook('equal'),
     notEqual: assertMethodHook((actual, expected, description = 'should not be equivalent') => ({
-        pass: !fastDeepEqual(actual, expected),
+        pass: !deepEqual(actual, expected),
         actual,
         expected,
         description,

@@ -46,6 +46,11 @@ declare module 'neko:assert'{
     }
 
     export interface IAssert {
+        /**
+         * Compares deeply and strictly, by the rules of `deepStrictEqual()` in Node.js. Besides the own
+         * enumerable properties, that includes the prototype and what a `Map`, a `Set`, a buffer, a
+         * `Date`, an `Error` or a similar object holds. `0` and `-0` are different, `NaN` equals `NaN`.
+         */
         equal: ComparatorAssertionFunction;
         
         equals: ComparatorAssertionFunction;
