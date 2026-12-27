@@ -7,8 +7,8 @@ const dirIter = await tjs.readDir(import.meta.dirname);
 
 for await (const item of dirIter) {
     const { name } = item;
-    if (name in dirs) {
-        assert.ok(item.isDir);
+    if (dirs.includes(name)) {
+        assert.ok(item.isDirectory);
         assert.notOk(item.isFIFO);
     } else if (name.startsWith('test-') && name.endsWith('.js')) {
         assert.ok(item.isFile);
