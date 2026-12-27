@@ -1,19 +1,30 @@
 import core from 'tjs:internal/core';
 
-import { defineEventAttribute, EventTarget, Event } from './event-target.js';
+import { defineEventAttribute, EventTarget, Event, observeListeners } from './event-target.js';
+import { WeakObjects } from './weak-objects.js';
 
 function defaultAbortReason() {
     return new DOMException('This operation was aborted', 'AbortError');
 }
 
-// Module-private invoker, captured from inside the class so it can reach the
-// `#signalAbort` private method without exposing it.
+// Module-private accessors, captured from inside the class so they can reach the
+// private members without exposing them.
 let signalAbort;
 let isAbortSignal;
+let abortListenersChanged;
 
 class AbortSignal extends EventTarget {
     #aborted = false;
     #reason;
+
+    // A signal made by any() depends on its sources, which are never such signals
+    // themselves. Neither side keeps the other alive, so combining a long-lived signal
+    // with short-lived ones leaves nothing behind. As the only exception, sources keep
+    // the dependent signals that have a listener for their abort event: nothing else
+    // may refer to those.
+    #sources = null;
+    #dependents = null;
+    #listenedDependents = null;
 
     get aborted() {
         return this.#aborted;
@@ -29,32 +40,72 @@ class AbortSignal extends EventTarget {
         }
     }
 
-    // Flip to aborted state. Returns true if the signal transitioned, false
-    // if it was already aborted. Reachable only via `signalAbort()` below.
-    #signalAbort(reason, dispatch = true) {
+    // https://dom.spec.whatwg.org/#abortsignal-signal-abort
+    #signalAbort(reason) {
         if (this.#aborted) {
-            return false;
+            return;
         }
 
+        const signals = [ this, ...this.#dependents?.alive() ?? [] ];
+
+        if (reason === undefined) {
+            reason = defaultAbortReason();
+        }
+
+        // Every signal is aborted before the first listener runs, which may look at the
+        // others or abort another source.
+        for (const signal of signals) {
+            signal.#setAborted(reason);
+        }
+
+        for (const signal of signals) {
+            signal.dispatchEvent(new Event('abort'));
+        }
+    }
+
+    #setAborted(reason) {
         this.#aborted = true;
-        this.#reason = reason !== undefined ? reason : defaultAbortReason();
+        this.#reason = reason;
 
-        if (dispatch) {
-            this.dispatchEvent(new Event('abort'));
+        for (const source of this.#sources?.alive() ?? []) {
+            source.#dependents?.delete(this);
+            source.#listenedDependents?.delete(this);
         }
 
-        return true;
+        this.#sources = null;
+        this.#dependents = null;
+        this.#listenedDependents = null;
+    }
+
+    #dependOn(source) {
+        this.#sources.add(source);
+        source.#dependents ??= new WeakObjects();
+        source.#dependents.add(this);
     }
 
     static {
-        signalAbort = (signal, reason, dispatch) => signal.#signalAbort(reason, dispatch);
+        signalAbort = (signal, reason) => signal.#signalAbort(reason);
         isAbortSignal = value => value !== null && typeof value === 'object' && #aborted in value;
+        abortListenersChanged = (signal, eventName, hasListeners) => {
+            if (eventName !== 'abort') {
+                return;
+            }
+
+            for (const source of signal.#sources?.alive() ?? []) {
+                if (hasListeners) {
+                    source.#listenedDependents ??= new Set();
+                    source.#listenedDependents.add(signal);
+                } else {
+                    source.#listenedDependents?.delete(signal);
+                }
+            }
+        };
     }
 
     static abort(reason) {
         const signal = new AbortSignal();
 
-        signal.#signalAbort(reason, false);
+        signal.#setAborted(reason !== undefined ? reason : defaultAbortReason());
 
         return signal;
     }
@@ -82,33 +133,23 @@ class AbortSignal extends EventTarget {
         }
 
         const signal = new AbortSignal();
+        const aborted = signals.find(s => s.#aborted);
+
+        if (aborted) {
+            signal.#setAborted(aborted.#reason);
+
+            return signal;
+        }
+
+        signal.#sources = new WeakObjects();
 
         for (const s of signals) {
-            if (s.aborted) {
-                signal.#signalAbort(s.reason, false);
-
-                return signal;
+            for (const source of s.#sources?.alive() ?? [ s ]) {
+                signal.#dependOn(source);
             }
         }
 
-        const onAbort = () => {
-            for (const s of signals) {
-                if (s.aborted) {
-                    if (signal.#signalAbort(s.reason)) {
-                        // Clean up all listeners.
-                        for (const s2 of signals) {
-                            s2.removeEventListener('abort', onAbort);
-                        }
-                    }
-
-                    break;
-                }
-            }
-        };
-
-        for (const s of signals) {
-            s.addEventListener('abort', onAbort);
-        }
+        observeListeners(signal, abortListenersChanged);
 
         return signal;
     }

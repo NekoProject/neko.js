@@ -273,7 +273,17 @@ class CustomEvent extends Event {
  */
 
 /**
- * @type {WeakMap<object, Map<string, ListenerNode>>}
+ * The first listener of each event a target has listeners for.
+ * @extends {Map<string, ListenerNode>}
+ * @private
+ */
+class Listeners extends Map {
+    /** @type {ListenersObserver|null} */
+    observer = null;
+}
+
+/**
+ * @type {WeakMap<object, Listeners>}
  * @private
  */
 const listenersMap = new WeakMap();
@@ -295,7 +305,7 @@ function isObject(x) {
 /**
  * Get listeners.
  * @param {EventTarget} eventTarget The event target to get.
- * @returns {Map<string, ListenerNode>} The listeners.
+ * @returns {Listeners} The listeners.
  * @private
  */
 function getListeners(eventTarget) {
@@ -308,6 +318,25 @@ function getListeners(eventTarget) {
     }
 
     return listeners;
+}
+
+/**
+ * @callback ListenersObserver
+ * @param {EventTarget} eventTarget The event target.
+ * @param {string} eventName The event name.
+ * @param {boolean} hasListeners Whether there are listeners for it now.
+ * @returns {void}
+ */
+
+/**
+ * Get told when a target gets its first listener for an event, and when it has lost
+ * the last one.
+ * @param {EventTarget} eventTarget The event target, which has no listeners yet.
+ * @param {ListenersObserver} observer The function to call.
+ * @returns {void}
+ */
+function observeListeners(eventTarget, observer) {
+    getListeners(eventTarget).observer = observer;
 }
 
 let lastNodeId = 0;
@@ -326,16 +355,36 @@ function createNode(listener, listenerType, passive, once) {
 }
 
 /**
+ * Add a node at the end of its list.
+ * @param {EventTarget} eventTarget The event target.
+ * @param {Listeners} listeners The listeners of the target.
+ * @param {string} eventName The event name.
+ * @param {ListenerNode} node The node.
+ * @param {ListenerNode|null} last The last node of the list, or null if it is empty.
+ * @returns {void}
+ * @private
+ */
+function appendNode(eventTarget, listeners, eventName, node, last) {
+    if (last !== null) {
+        last.next = node;
+    } else {
+        listeners.set(eventName, node);
+        listeners.observer?.(eventTarget, eventName, true);
+    }
+}
+
+/**
  * Take a node out of its list. It keeps its own `next`, so that a dispatch which
  * is at this node finds the way on.
- * @param {Map<string, ListenerNode>} listeners The listeners of the target.
+ * @param {EventTarget} eventTarget The event target.
+ * @param {Listeners} listeners The listeners of the target.
  * @param {string} eventName The event name.
  * @param {ListenerNode} node The node, which must be in the list.
  * @param {ListenerNode|null} before A node before it to search from, if there is one at hand.
  * @returns {void}
  * @private
  */
-function removeNode(listeners, eventName, node, before) {
+function removeNode(eventTarget, listeners, eventName, node, before) {
     // It may have been removed itself in the meantime.
     let prev = before !== null && before.listener !== null ? before : null;
     let current = prev !== null ? prev.next : listeners.get(eventName);
@@ -351,6 +400,7 @@ function removeNode(listeners, eventName, node, before) {
         listeners.set(eventName, node.next);
     } else {
         listeners.delete(eventName);
+        listeners.observer?.(eventTarget, eventName, false);
     }
 
     node.listener = null;
@@ -400,16 +450,10 @@ function defineEventAttributeDescriptor(eventName) {
                     // dispatch which has not come to it yet.
                     node.listener = listener;
                 } else {
-                    removeNode(listeners, eventName, node, prev);
+                    removeNode(this, listeners, eventName, node, prev);
                 }
             } else if (listener !== null) {
-                const newNode = createNode(listener, ATTRIBUTE, false, false);
-
-                if (prev === null) {
-                    listeners.set(eventName, newNode);
-                } else {
-                    prev.next = newNode;
-                }
+                appendNode(this, listeners, eventName, createNode(listener, ATTRIBUTE, false, false), prev);
             }
         },
         configurable: true,
@@ -489,7 +533,7 @@ class EventTarget {
     }
 
     __init() {
-        listenersMap.set(this, new Map());
+        listenersMap.set(this, new Listeners());
     }
 
     /**
@@ -522,16 +566,8 @@ class EventTarget {
             optionsIsObj && Boolean(options.once)
         );
 
-        // Set it as the first node if the first node is null.
-        let node = listeners.get(eventName);
-
-        if (node === undefined) {
-            listeners.set(eventName, newNode);
-
-            return;
-        }
-
         // Traverse to the tail while checking duplication..
+        let node = listeners.get(eventName);
         let prev = null;
 
         while (node) {
@@ -548,7 +584,7 @@ class EventTarget {
         }
 
         // Add it.
-        prev.next = newNode;
+        appendNode(self, listeners, eventName, newNode, prev);
     }
 
     /**
@@ -578,7 +614,7 @@ class EventTarget {
                 node.listener === listener &&
                 node.listenerType === listenerType
             ) {
-                removeNode(listeners, eventName, node, prev);
+                removeNode(self, listeners, eventName, node, prev);
 
                 return;
             }
@@ -631,7 +667,7 @@ class EventTarget {
 
             // Remove this listener if it's once
             if (node.once) {
-                removeNode(listeners, eventName, node, prev);
+                removeNode(self, listeners, eventName, node, prev);
             } else {
                 prev = node;
             }
@@ -672,4 +708,4 @@ class EventTarget {
 }
 
 
-export { defineEventAttribute, EventTarget, Event, CustomEvent };
+export { defineEventAttribute, observeListeners, EventTarget, Event, CustomEvent };
