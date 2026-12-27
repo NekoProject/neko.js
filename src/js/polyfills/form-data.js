@@ -4,6 +4,8 @@
 
 /* global FormData self Blob File */
 
+import core from 'tjs:internal/core';
+
 // Internal helper for trusted polyfills (e.g. fetch) that need the
 // multipart/form-data serialization of a FormData. Module-private — installed
 // by the class static block so it can reach the #blob private method. User
@@ -268,7 +270,8 @@ if (typeof Blob !== 'undefined' && (typeof FormData === 'undefined' || !FormData
      * @return {Blob} multipart/form-data body (boundary in the Blob's type)
      */
     #blob () {
-        const boundary = '----formdata-polyfill-' + Math.random(),
+        // Whoever can guess it can write a file that adds fields to the form.
+        const boundary = '----formdata-neko-' + core.randomUUID(),
           chunks = [],
           p = `--${boundary}\r\nContent-Disposition: form-data; name="`
         this.forEach((value, name) => typeof value == 'string'
