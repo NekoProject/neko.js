@@ -4,6 +4,10 @@
 // connection with INTERNAL_ERROR, in a packet of the given level:
 //   'handshake'  its own side is not done, so it processed nothing
 //   '1-rtt'      as a server does whose handshake is done
+//   'never'      it says nothing more at all, and so acknowledges nothing
+//
+// The client gets credit to send 16 MiB, so that with 'never' it is QUIC's
+// congestion window that holds an upload back.
 //
 // send(data) sends a datagram to the client; write({ data }) takes one from it.
 
@@ -131,7 +135,7 @@ export function closingQuicServer(level, send) {
         const serverSecret = await secretNow(handshake, 's hs traffic');
 
         const parameter = (id, value) => bytes(id, vec(1, value));
-        const credit = varint(1 << 20);
+        const credit = varint(1 << 24);
         const flight = [
             message(8, vec(2, extension(16, vec(2, vec(1, 'h3'))), extension(57,
                 parameter(0x00, dcid), parameter(0x0f, scid),
@@ -167,7 +171,7 @@ export function closingQuicServer(level, send) {
 
     async function receive(data) {
         if (close) {
-            if (has1Rtt(data)) {
+            if (level !== 'never' && has1Rtt(data)) {
                 await close();
             }
         } else if ((data[0] & 0xb0) === 0x80 /* Initial */) {

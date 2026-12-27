@@ -4,21 +4,14 @@
 
 import assert from 'neko:assert';
 
+import { canMeasureCpu, cpuMs } from './helpers/cpu.js';
 import { deadline } from './helpers/deadline.js';
 import { serveH3ThroughRelay } from './helpers/h3-through-relay.js';
 
 const SIZE = 1024 * 1024;
 const BLOCKED_MS = 2000;
 
-// User and system time of this process, in ms. Linux counts it in 1/100 s.
-async function cpuMs() {
-    const stat = new TextDecoder().decode(await neko.readFile('/proc/self/stat'));
-    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-
-    return (Number(fields[11]) + Number(fields[12])) * 10;
-}
-
-if (navigator.userAgentData.platform === 'Linux' && !neko.env.TJS_GC_STRESS) {
+if (canMeasureCpu) {
     const { signal, done } = deadline(20000);
     const h3 = await serveH3ThroughRelay(async (req, { httpVersion }) =>
         new Response(`${(await req.arrayBuffer()).byteLength} over ${httpVersion}`));
