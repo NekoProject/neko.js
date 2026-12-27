@@ -1,6 +1,6 @@
 import core from 'tjs:internal/core';
 
-import { defineEventAttribute, EventTarget, Event, CustomEvent } from './event-target.js';
+import { defineEventAttribute, observeListeners, EventTarget, Event, CustomEvent } from './event-target.js';
 
 class CloseEvent extends Event {
     #code;
@@ -214,3 +214,4 @@ defineEventAttribute(globalProto, 'unhandledrejection');
 // other way to reach this module) can pick it up without exposing it to
 // user code via the global EventTarget.
 core.defineEventAttribute = defineEventAttribute;
+core.observeListeners = observeListeners;

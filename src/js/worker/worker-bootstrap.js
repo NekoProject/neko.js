@@ -22,19 +22,27 @@ core.workerRunPreloads = async (preloads, evalEntry) => {
     evalEntry();
 };
 
-// Enabling inbound delivery is deferred until the worker's entry module has run
-// (worker.c calls this after evaluating it), so a message the parent posts during
-// startup is buffered and then delivered rather than dispatched to the still
-// listener-less global and dropped. Mirrors the HTML spec enabling a worker's port
-// message queue only after the worker script has run.
-core.workerStartMessagePipe = () => {
-    messagePipe.start((data, ports, kind) => {
-        if (kind === DELIVER_MESSAGE_ERROR) {
-            self.dispatchEvent(new MessageEvent('messageerror', {}));
+function deliver(data, ports, kind) {
+    if (kind === DELIVER_MESSAGE_ERROR) {
+        self.dispatchEvent(new MessageEvent('messageerror', {}));
 
-            return;
-        }
+        return;
+    }
 
-        self.dispatchEvent(new MessageEvent('message', { data, ports: ports?.map(core.createPort) }));
-    });
-};
+    self.dispatchEvent(new MessageEvent('message', { data, ports: ports?.map(core.createPort) }));
+}
+
+// As in Node.js, messages wait in the port while there is no listener for them. The
+// entry module may only add it after a top-level await, or that await may itself be
+// for the first message.
+core.observeListeners(self, (_, eventName, hasListeners) => {
+    if (eventName !== 'message') {
+        return;
+    }
+
+    if (hasListeners) {
+        messagePipe.start(deliver);
+    } else {
+        messagePipe.stop();
+    }
+});

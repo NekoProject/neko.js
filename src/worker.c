@@ -116,20 +116,6 @@ typedef struct {
     uv_async_t exit_async;
 } TJSWorker;
 
-/* Enable inbound message delivery on the worker's port, once its entry module has
- * run and installed any message handlers (the bootstrap only registers this; it
- * does not start the port itself). See worker-bootstrap.js for why this is
- * deferred rather than done at bootstrap time. */
-static void worker_enable_message_delivery(JSContext *ctx) {
-    TJSRuntime *qrt = TJS_GetRuntime(ctx);
-    CHECK_NOT_NULL(qrt);
-    JSValue start = JS_GetPropertyStr(ctx, qrt->builtins.internal_core, "workerStartMessagePipe");
-    if (JS_IsFunction(ctx, start)) {
-        tjs_call_handler(ctx, start, 0, NULL);
-    }
-    JS_FreeValue(ctx, start);
-}
-
 static JSValue worker_eval(JSContext *ctx, int argc, JSValue *argv) {
     const char *specifier;
     JSValue ret;
@@ -155,10 +141,6 @@ static JSValue worker_eval(JSContext *ctx, int argc, JSValue *argv) {
     }
 
     JS_FreeValue(ctx, ret);
-
-    /* The entry module has run and installed its handlers; start delivering. Any
-     * message the parent posted during startup was buffered and is flushed now. */
-    worker_enable_message_delivery(ctx);
 
     return JS_UNDEFINED;
 

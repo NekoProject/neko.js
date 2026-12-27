@@ -278,7 +278,7 @@ static void port_ref_destroy(TJSPortRef *ref) {
 /* Port lifecycle. OPEN/STARTED are the live states (can send/receive/transfer);
  * CLOSED and DETACHED (transferred away) are terminal. */
 typedef enum {
-    PORT_OPEN, /* created, not yet start()ed */
+    PORT_OPEN, /* not receiving: not start()ed yet, or stop()ped */
     PORT_STARTED,
     PORT_CLOSED,
     PORT_DETACHED,
@@ -390,8 +390,8 @@ static void port_dispatch_one(JSContext *ctx, TJSPort *p, TJSChannelMsg *m) {
         kind = m->is_error ? CHANNEL_DELIVER_ERROR : CHANNEL_DELIVER_MESSAGE;
     }
 
-    /* A started port always has a deliver function, and only started ports ever
-     * reach here (an unstarted port's async is never signalled). */
+    /* A started port always has a deliver function, and port_drain only delivers to
+     * those. */
     CHECK(JS_IsFunction(ctx, p->deliver_fn));
     JSValue args[3] = { data, ports, JS_NewInt32(ctx, kind) };
     tjs_call_handler(ctx, p->deliver_fn, 3, args);
@@ -402,33 +402,43 @@ static void port_dispatch_one(JSContext *ctx, TJSPort *p, TJSChannelMsg *m) {
 
 static void port_drain(TJSPort *p) {
     JSContext *ctx = p->ctx;
+    /* Only looked at while the port stays started, and so while the message is ours. */
+    const struct list_head *last = NULL;
 
     /* This runs on the owner's loop thread, the only thread that mutates p->state
-     * or p->rx (start/close/transfer all happen here), and p holds a ref on p->rx
-     * until it is closed or transferred (both owner-thread operations) — so neither
-     * can change or be freed under us without a lock. Only the mailbox's message
-     * list is shared across threads, and that is taken under p->rx->lock below. A
-     * wake may still arrive after the port was closed/transferred, so bail here. */
-    if (!port_is_live(p)) {
-        return;
-    }
+     * or p->rx (start/stop/close/transfer all happen here), and p holds a ref on
+     * p->rx until it is closed or transferred (both owner-thread operations) — so
+     * neither can change or be freed under us without a lock. Only the mailbox's
+     * message list is shared across threads, and that is taken under p->rx->lock.
+     *
+     * A wake may still arrive after the port was stopped, closed or transferred, and
+     * a handler may do any of these. What is left then stays in the mailbox. */
+    while (p->state == PORT_STARTED) {
+        TJSChannelMsg *m = NULL;
 
-    struct list_head inbox, *el, *el1;
-    uv_mutex_lock(&p->rx->lock);
-    list_splice_init(&inbox, &p->rx->messages);
-    uv_mutex_unlock(&p->rx->lock);
+        uv_mutex_lock(&p->rx->lock);
+        if (!list_empty(&p->rx->messages)) {
+            if (!last) {
+                last = p->rx->messages.prev;
+            }
+            m = list_entry(p->rx->messages.next, TJSChannelMsg, link);
+            list_del(&m->link);
+        }
+        uv_mutex_unlock(&p->rx->lock);
 
-    list_for_each_safe(el, el1, &inbox) {
-        TJSChannelMsg *m = list_entry(el, TJSChannelMsg, link);
-
-        /* A handler may have closed this port; drop the rest undelivered. */
-        if (!port_is_live(p)) {
-            channel_msg_free(m);
-            continue;
+        if (!m) {
+            break;
         }
 
+        bool is_last = &m->link == last;
         port_dispatch_one(ctx, p, m);
         channel_msg_free(m);
+
+        /* Later messages come with a wake of their own, so a busy sender can't keep
+         * the loop from doing anything else. */
+        if (is_last) {
+            break;
+        }
     }
 }
 
@@ -673,7 +683,7 @@ static JSValue tjs_port_start(JSContext *ctx, JSValue this_val, int argc, JSValu
      * unref'd, in the constructor). */
     uv_ref((uv_handle_t *) &p->async);
 
-    /* Become the owner of our receive side; a freshly opened port has none yet. */
+    /* Become the owner of our receive side; a port that is not receiving has none. */
     uv_mutex_lock(&p->rx->lock);
     CHECK_NULL(p->rx->owner);
     p->rx->owner = p;
@@ -683,6 +693,26 @@ static JSValue tjs_port_start(JSContext *ctx, JSValue this_val, int argc, JSValu
     /* Wake once to flush anything buffered before start(); a spurious wake with
      * an empty inbox is harmless. */
     uv_async_send(&p->async);
+
+    return JS_UNDEFINED;
+}
+
+/* port.stop(): messages wait in the mailbox again, until the next start(). */
+static JSValue tjs_port_stop(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSPort *p = tjs_port_get(ctx, this_val);
+    if (!p) {
+        return JS_EXCEPTION;
+    }
+    if (p->state != PORT_STARTED) {
+        return JS_UNDEFINED;
+    }
+
+    uv_unref((uv_handle_t *) &p->async);
+
+    uv_mutex_lock(&p->rx->lock);
+    p->rx->owner = NULL;
+    p->state = PORT_OPEN;
+    uv_mutex_unlock(&p->rx->lock);
 
     return JS_UNDEFINED;
 }
@@ -700,6 +730,7 @@ static JSValue tjs_port_close(JSContext *ctx, JSValue this_val, int argc, JSValu
 static const JSCFunctionListEntry tjs_port_proto_funcs[] = {
     TJS_CFUNC_DEF("postMessage", 3, tjs_port_postmessage),
     TJS_CFUNC_DEF("start", 1, tjs_port_start),
+    TJS_CFUNC_DEF("stop", 0, tjs_port_stop),
     TJS_CFUNC_DEF("close", 0, tjs_port_close),
 };
 
