@@ -4,7 +4,7 @@ import core from 'tjs:internal/core';
 import { getTjsHome } from 'tjs:internal/home';
 import path from 'tjs:path';
 
-import { checkOutput, executableName } from './output.js';
+import { checkOutput, executableName, writeExecutable } from './output.js';
 import { TpkTrailer } from './trailer.js';
 
 const APP_DIR = 'app';
@@ -311,7 +311,7 @@ export async function appCompile(outfile) {
     // Magic
     newExe.set(enc.encode(TpkTrailer.Magic), offset);
 
-    await tjs.writeFile(newFileName, newExe, { mode: 0o755 });
+    await writeExecutable(newFileName, newExe);
 
     console.log(`Compiled ${newFileName} (build ${manifest.build.id})`);
 }

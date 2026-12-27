@@ -7,7 +7,7 @@ import path from 'tjs:path';
 
 import { bundle } from './bundle.js';
 import { evalStdin } from './eval-stdin.js';
-import { checkOutput, executableName } from './output.js';
+import { checkOutput, executableName, writeExecutable } from './output.js';
 import { runTests } from './run-tests.js';
 import { runTpk, appInit, appPack, appCompile } from './tpk.js';
 import { Trailer, TpkTrailer, findTrailer } from './trailer.js';
@@ -401,7 +401,7 @@ if (!isBundled) {
 
             dw.setUint32(0, exeSize, true);
 
-            await tjs.writeFile(newFileName, newExe, { mode: 0o755 });
+            await writeExecutable(newFileName, newExe);
         } else if (command === 'app') {
             const [ appCommand, ...appSubargv ] = subargv;
 
