@@ -213,8 +213,10 @@ set_target_properties(tjs-cli
 )
 # On Windows with MSVC the stack size if by default 1MB, same as our engine.
 # Bump it up to 8MB.
-if(WIN32)
+if(MSVC)
     target_link_options(tjs-cli PRIVATE "/STACK:8388608")
+elseif(WIN32)
+    target_link_options(tjs-cli PRIVATE "-Wl,--stack,8388608")
 endif()
 
 if(BUILD_WITH_STRIP AND CMAKE_STRIP)
@@ -276,7 +278,7 @@ endif()
 if(BUILD_WITH_FFI)
     target_sources(tjs PRIVATE src/mod_ffi.c)
     target_compile_definitions(tjs PRIVATE TJS_HAVE_FFI)
-    if (WIN32)
+    if (MSVC)
         find_package(unofficial-libffi CONFIG REQUIRED)
         target_link_libraries(tjs PUBLIC unofficial::libffi::libffi)
     else()
@@ -368,6 +370,11 @@ set(WAMR_BUILD_LIB_PTHREAD 0)
 set(WAMR_BUILD_MINI_LOADER 0)
 set(WAMR_DISABLE_HW_BOUND_CHECK 1)
 set(WAMR_DISABLE_STACK_HW_BOUND_CHECK 1)
+
+if(MINGW)
+    # WAMR enables only MASM on Windows, but uses GNU assembly with MinGW.
+    enable_language(ASM)
+endif()
 
 # Include WAMR build scripts
 include(${WAMR_ROOT_DIR}/build-scripts/runtime_lib.cmake)
