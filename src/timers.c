@@ -84,6 +84,13 @@ static void uv__timer_cb(uv_timer_t *handle) {
         return;
     }
 
+    if (th->interval) {
+        /* libuv has set the next expiry from the time at which this loop iteration
+         * began. Callbacks that ran since can have used up the whole interval. */
+        uv_update_time(handle->loop);
+        CHECK_EQ(uv_timer_again(handle), 0);
+    }
+
     tjs_call_handler(th->ctx, th->func, th->argc, th->argv);
 
     if (uv_is_closing((uv_handle_t *) handle)) {
@@ -158,6 +165,8 @@ static JSValue tjs_setTimeout(JSContext *ctx, JSValue this_val, int argc, JSValu
         th->argv[i] = JS_DupValue(ctx, argv[i + 2]);
     }
 
+    /* The delay starts now, and not when the callback that is running did. */
+    uv_update_time(th->handle.loop);
     CHECK_EQ(uv_timer_start(&th->handle, uv__timer_cb, delay, repeat ? delay : 0), 0);
 
     HASH_ADD_INT64(qrt->timers.timers, id, th);

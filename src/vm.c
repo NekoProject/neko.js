@@ -1103,6 +1103,10 @@ static void uv__prepare_cb(uv_prepare_t *handle) {
     CHECK_NOT_NULL(qrt);
 
     uv__maybe_idle(qrt);
+
+    /* libuv is about to work out how long to sleep until the next timer. Its clock is
+     * still from before the timer callbacks that ran last, and they take time too. */
+    uv_update_time(handle->loop);
 }
 
 void tjs__drain_microtasks(JSContext *ctx) {
