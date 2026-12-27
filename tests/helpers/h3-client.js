@@ -17,14 +17,21 @@ const { subtle } = crypto;
 
 const sized = data => bytes(varint(data.length), data);
 
+// A field that is not in the static table of QPACK.
+const literal = (name, value) => bytes(
+    name.length < 7 ? 0x20 | name.length : bytes(0x27, name.length - 7), name, vec(1, value));
+
 // The request, after the control stream every client has to open. Its fields are literals named by
-// the static table of QPACK, but for :protocol, which is not in it.
-function requestFrames(port, { method = 'GET', path = '/', authority = `127.0.0.1:${port}`, protocol, body = [] } = {}) {
+// the static table of QPACK, but for :protocol and the headers, which are not in it.
+function requestFrames(port, {
+    method = 'GET', path = '/', authority = `127.0.0.1:${port}`, protocol, headers = [], body = [],
+} = {}) {
     const fields = bytes(0, 0,
         0x5f, 0 /* :method */, vec(1, method),
         path === null ? none : bytes(0xd7 /* :scheme https */, 0x51 /* :path */, vec(1, path)),
         0x50 /* :authority */, vec(1, authority),
-        protocol ? bytes(0x27, 2, ':protocol', vec(1, protocol)) : none);
+        protocol ? literal(':protocol', protocol) : none,
+        ...headers.map(([ name, value ]) => literal(name, value)));
     const stream = bytes(1 /* HEADERS */, sized(fields),
         ...body.map(chunk => bytes(0 /* DATA */, sized(new TextEncoder().encode(chunk)))));
 
@@ -57,9 +64,9 @@ function parseSettings(data) {
 }
 
 /**
- * Makes a request to an HTTP/3 server on 127.0.0.1, GET / by default. Its body is a list of strings,
- * each a DATA frame, and goes out in one with the headers. A path of null leaves out :scheme too, as
- * a CONNECT does.
+ * Makes a request to an HTTP/3 server on 127.0.0.1, GET / by default. Its headers are a list of
+ * [ name, value ]. Its body is a list of strings, each a DATA frame, and goes out in one with the
+ * headers. A path of null leaves out :scheme too, as a CONNECT does.
  *
  * Returns { body } of the answer and the { settings } of the server by their ID, with { reset } the
  * error code instead of a body if the server resets the stream, or 'refused' if it closes the

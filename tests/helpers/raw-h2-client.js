@@ -6,8 +6,9 @@
 // END_STREAM, 'reset' is RST_STREAM (CANCEL), a function is awaited. Without
 // steps the HEADERS carry END_STREAM (an empty body).
 // A path of null leaves out :scheme too, as a CONNECT does. protocol is the
-// :protocol of an extended one. The authority is that of the server by default. onFrame gets the type, flags and payload of each
-// frame from the server.
+// :protocol of an extended one. The authority is that of the server by default.
+// headers is a list of [ name, value ]. onFrame gets the type, flags and payload
+// of each frame from the server.
 // Resolves with the response body text once the response ends, or null if the
 // stream or the connection is closed without one (always, after a 'reset').
 
@@ -33,7 +34,14 @@ function literal(nameIndex, value) {
     return [ nameIndex, v.length, ...v ];
 }
 
-export async function rawH2Request(port, method, path, steps = [], { authority = `127.0.0.1:${port}`, protocol, onFrame } = {}) {
+// The same, with a name that is not in the static table.
+function named(name, value) {
+    return [ 0, name.length, ...new TextEncoder().encode(name), ...literal(0, value).slice(1) ];
+}
+
+export async function rawH2Request(port, method, path, steps = [], {
+    authority = `127.0.0.1:${port}`, protocol, headers = [], onFrame,
+} = {}) {
     const conn = await tjs.connect('tls', '127.0.0.1', port, { alpn: [ 'h2' ], verifyPeer: false });
     const { readable, writable } = await conn.opened;
     const writer = writable.getWriter();
@@ -41,7 +49,8 @@ export async function rawH2Request(port, method, path, steps = [], { authority =
         ...literal(2, method), // :method
         ...path === null ? [] : [ 0x87 /* :scheme https */, ...literal(4, path) /* :path */ ],
         ...literal(1, authority), // :authority
-        ...protocol ? [ 0, 9, ...new TextEncoder().encode(':protocol'), ...literal(0, protocol).slice(1) ] : [],
+        ...protocol ? named(':protocol', protocol) : [],
+        ...headers.flatMap(([ name, value ]) => named(name, value)),
     ]);
     const headersFlags = FLAG_END_HEADERS | (steps.length ? 0 : FLAG_END_STREAM);
 
