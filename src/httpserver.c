@@ -887,29 +887,11 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
 
             uint64_t upgrade_id = uctx->id;
 
-            /* Reconstruct full URL including query string (lws strips it from uri_ptr). */
-            int query_len = lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_URI_ARGS);
-            int needs_sep = query_len > 0 ? 1 : 0;
-            char *full_url = tjs__malloc((size_t) uri_len + needs_sep + query_len + 1);
-            if (!full_url) {
-                return -1;
-            }
-            memcpy(full_url, uri_ptr, (size_t) uri_len);
-
-            if (query_len > 0 &&
-                lws_hdr_copy(wsi, full_url + uri_len + 1, query_len + 1, WSI_TOKEN_HTTP_URI_ARGS) > 0) {
-                full_url[uri_len] = '?';
-            } else {
-                full_url[uri_len] = '\0';
-            }
-
             /* Call JS onRequest synchronously with upgrade ID and WS marker. */
             JSValue args[9];
             args[0] = JS_NewInt64(ctx, (int64_t) upgrade_id);
             args[1] = method;
-            args[2] = JS_NewStringLen(ctx, full_url, strlen(full_url));
-            tjs__free(full_url);
-
+            args[2] = JS_NewStringLen(ctx, uri_ptr, uri_len);
             args[3] = headers_arr;
             args[4] = JS_NULL;
             args[5] = JS_NewString(ctx, uctx->remote_addr);
@@ -980,20 +962,9 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             req->method = method;
             tbuf_init(s->ctx, &req->body_buf);
 
-            if (uri_ptr && uri_len > 0) {
-                size_t copy_len = MIN((size_t) uri_len, sizeof(req->url) - 1);
-                size_t copy_query_len = sizeof(req->url) - copy_len - 1;
-                memcpy(req->url, uri_ptr, copy_len);
-
-                if (lws_hdr_copy(wsi, req->url + copy_len + 1, copy_query_len, WSI_TOKEN_HTTP_URI_ARGS) > 0) {
-                    /* \0 ending is handled by lws_hdr_copy. */
-                    req->url[copy_len] = '?';
-                } else {
-                    req->url[copy_len] = '\0';
-                }
-            } else if (in) {
-                strncpy(req->url, (const char *) in, sizeof(req->url) - 1);
-            }
+            size_t url_len = MIN((size_t) uri_len, sizeof(req->url) - 1);
+            memcpy(req->url, uri_ptr, url_len);
+            req->url[url_len] = '\0';
 
             /* Collect headers. */
             req->headers_arr = tjs_http_collect_headers(s->ctx, wsi);
@@ -1604,6 +1575,9 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
      * grace period; keep uploads unlimited, as they always were. */
     vhost_info.http_body_min_rate = LWS_HTTP_BODY_MIN_RATE_NONE;
     vhost_info.server_any_http_method = 1;
+    /* Decoded, a "%26" or "%23" could not be told from the '&' or '#' that takes
+     * a URL apart. */
+    vhost_info.server_raw_uri = 1;
     vhost_info.no_extended_connect = 1;
 
     /* Configure TLS if cert/key were provided. */
@@ -1664,6 +1638,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
         qinfo.options = tls_options;
         qinfo.http_body_min_rate = LWS_HTTP_BODY_MIN_RATE_NONE;
         qinfo.server_any_http_method = 1;
+        qinfo.server_raw_uri = 1;
         qinfo.no_extended_connect = 1;
         qinfo.server_ssl_cert_mem = s->ssl_cert_mem;
         qinfo.server_ssl_cert_mem_len = (unsigned int) strlen(s->ssl_cert_mem);
