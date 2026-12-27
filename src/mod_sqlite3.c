@@ -230,10 +230,17 @@ static JSValue tjs_sqlite3_load_extension(JSContext *ctx, JSValue this_val, int 
     }
 
     const char *zFile = JS_ToCString(ctx, argv[1]);
-    const char *zProc = JS_IsUndefined(argv[2]) ? NULL : JS_ToCString(ctx, argv[2]);
-
     if (!zFile) {
         return JS_EXCEPTION;
+    }
+
+    const char *zProc = NULL;
+    if (!JS_IsUndefined(argv[2])) {
+        zProc = JS_ToCString(ctx, argv[2]);
+        if (!zProc) {
+            JS_FreeCString(ctx, zFile);
+            return JS_EXCEPTION;
+        }
     }
 
     /* Converting the arguments can run code that closes the database. */
@@ -351,7 +358,10 @@ static JSValue tjs_sqlite3_stmt_expand(JSContext *ctx, JSValue this_val, int arg
         return JS_ThrowOutOfMemory(ctx);
     }
 
-    return JS_NewString(ctx, sql);
+    JSValue ret = JS_NewString(ctx, sql);
+    sqlite3_free(sql);
+
+    return ret;
 }
 
 static JSValue tjs_sqlite3_stmt_set_read_big_ints(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
