@@ -239,12 +239,20 @@ class Event {
  * CustomEvent.
  */
 class CustomEvent extends Event {
+    #detail;
+
+    constructor(eventType, eventInit) {
+        super(eventType, eventInit);
+
+        this.#detail = eventInit?.detail ?? null;
+    }
+
     /**
      * Any data passed when initializing the event.
      * @type {any}
      */
     get detail() {
-        return Boolean(pd(this).eventInit.detail);
+        return this.#detail;
     }
 }
 
