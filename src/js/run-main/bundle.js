@@ -34,6 +34,17 @@ async function getPackageInfo() {
 }
 
 
+async function isFile(filePath) {
+    try {
+        const st = await tjs.stat(filePath);
+
+        return st.isFile;
+    } catch (_) {
+        return false;
+    }
+}
+
+
 async function downloadEsbuild(destDir) {
     const info = await getPackageInfo();
     const binaryName = info.isWindows ? 'esbuild.exe' : 'esbuild';
@@ -60,12 +71,27 @@ async function downloadEsbuild(destDir) {
 
     for await (const entry of entries) {
         if (entry.path.endsWith(tarPath) && entry.readable) {
-            const fh = await tjs.open(destPath, 'w');
+            // Other processes use destPath as soon as it exists, so it can only
+            // appear there once it is complete, executable and no longer open.
+            const fh = await tjs.makeTempFile(`${destPath}.XXXXXX`);
+            const tmpPath = fh.path;
 
-            await entry.readable.pipeTo(fh.writable);
+            try {
+                await entry.readable.pipeTo(fh.writable);
 
-            if (!info.isWindows) {
-                await tjs.chmod(destPath, 0o755);
+                if (!info.isWindows) {
+                    await tjs.chmod(tmpPath, 0o755);
+                }
+
+                await tjs.rename(tmpPath, destPath);
+            } catch (e) {
+                await tjs.remove(tmpPath);
+
+                // Windows can't replace an executable that is running. Then
+                // another process has installed this same version already.
+                if (!await isFile(destPath)) {
+                    throw e;
+                }
             }
 
             found = true;
@@ -89,14 +115,8 @@ async function ensureEsbuild(tjsHome) {
     const esbuildDir = path.join(tjsHome, 'esbuild', ESBUILD_VERSION);
     const esbuildPath = path.join(esbuildDir, binaryName);
 
-    try {
-        const st = await tjs.stat(esbuildPath);
-
-        if (st.isFile) {
-            return esbuildPath;
-        }
-    } catch (_) {
-        // Does not exist, download it.
+    if (await isFile(esbuildPath)) {
+        return esbuildPath;
     }
 
     await tjs.makeDir(esbuildDir, { recursive: true });
