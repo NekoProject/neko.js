@@ -24,7 +24,7 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 | [Encoding API](https://developer.mozilla.org/en-US/docs/Web/API/Encoding_API) | `TextEncoder` / `TextDecoder`, plus the streaming [`TextEncoderStream`](https://developer.mozilla.org/en-US/docs/Web/API/TextEncoderStream) / [`TextDecoderStream`](https://developer.mozilla.org/en-US/docs/Web/API/TextDecoderStream) |
 | [EventSource](https://developer.mozilla.org/en-US/docs/Web/API/EventSource) | Server-Sent Events over `fetch`; no CORS (`withCredentials` is a no-op) |
 | [EventTarget](https://developer.mozilla.org/en-US/docs/Web/API/EventTarget) | |
-| [fetch](https://fetch.spec.whatwg.org/) | See [HTTP connections](#http-connections) |
+| [fetch](https://fetch.spec.whatwg.org/) | See [HTTP connections](#http-connections) and [Request headers](#request-headers) |
 | [File](https://developer.mozilla.org/en-US/docs/Web/API/File) | |
 | [FileReader](https://developer.mozilla.org/en-US/docs/Web/API/FileReader) | |
 | [FormData](https://developer.mozilla.org/en-US/docs/Web/API/FormData) | |
@@ -54,6 +54,14 @@ Over HTTP/1.1 a connection carries one response at a time, so each request made 
 Each connection takes a file descriptor. When it starts, neko raises the soft limit on them (`ulimit -Sn`) to the hard limit, as Node.js does. Programs started with `neko.spawn()` inherit the raised limit.
 
 Each [Worker](https://developer.mozilla.org/en-US/docs/Web/API/Worker) has its own connections.
+
+## Request headers
+
+`fetch` takes the `Host` header from the URL and `Content-Length` from the body, as Node.js does:
+
+- A `Host` header you set is ignored.
+- A `Content-Length` header you set must be the length of the body. If it is not, `fetch` rejects with a `TypeError`.
+- A `ReadableStream` body has no known length, so over HTTP/1.1 it is sent chunked. If you know the length, set `Content-Length`, and the body is sent with that instead.
 
 ## Web Crypto (SubtleCrypto)
 

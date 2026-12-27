@@ -76,7 +76,8 @@ typedef struct {
     char *url_str;
     TBuf req_headers;
     TBuf send_buf;
-    size_t send_offset; /* bytes of send_buf written (non-streaming and h2/h3 streaming bodies) */
+    size_t send_offset;     /* bytes of send_buf written (all but chunked bodies) */
+    int64_t content_length; /* of a streaming body, -1 if unknown */
     bool sent;
     bool streaming;
     bool body_done;
@@ -89,7 +90,7 @@ typedef struct {
     bool connecting;     /* this request opened a socket of its own */
     bool headers_sent;   /* lws asked us for the request headers: it was sent */
     bool sent_on_mux;    /* headers went out on an h2/h3 stream */
-    bool mux_body;       /* streaming body sent as raw DATA (h2/h3), not chunked */
+    bool raw_body;       /* streaming body sent as it is, not chunked */
     bool retried;        /* the one retry of the request was used */
     int resends;         /* times it was sent again because the server refused it */
     bool retry_pending;  /* retry_sul is scheduled */
@@ -382,6 +383,19 @@ static bool httpclient_method_is_idempotent(const char *method) {
     return false;
 }
 
+/* RFC 9110 §8.6: a request without a body says so if its method usually has
+ * one, or a server may ask for the length (411). These are the methods Node
+ * does that for. */
+static bool httpclient_method_expects_body(const char *method) {
+    static const char *const methods[] = { "POST", "PUT", "PATCH", "QUERY", "PROPFIND", "PROPPATCH" };
+    for (size_t i = 0; i < countof(methods); i++) {
+        if (!strcmp(method, methods[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* A request gets one more attempt on a fresh connection, as a browser would,
  * in two cases. Both only apply to a request that did not open the connection
  * it failed on (a request on its own new connection is never retried).
@@ -474,7 +488,7 @@ static void httpclient_schedule_retry(TJSHttpClient *h, struct lws *cbwsi) {
      * already: the retry sends it again from the start. */
     h->headers_sent = false;
     h->sent_on_mux = false;
-    h->mux_body = false;
+    h->raw_body = false;
     h->req_sent = false;
     h->send_offset = 0;
     h->keepalive = true;
@@ -728,7 +742,7 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
 
             h->headers_sent = true;
             h->sent_on_mux = httpclient_wsi_is_mux(wsi);
-            h->mux_body = h->streaming && h->sent_on_mux;
+            h->raw_body = h->streaming && (h->sent_on_mux || h->content_length >= 0);
             /* lws sends an h3 GET again by itself, from the start, when the
              * connection ended without an answer to it. */
             h->req_sent = false;
@@ -805,34 +819,36 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
                 }
             }
 
-            /* Signal body pending for methods that have a body. */
-            if (h->send_buf.size > 0 || h->streaming) {
-                if (h->send_buf.size > 0) {
-                    /* Known body size: add Content-Length. */
-                    char cl_str[32];
-                    int cl_len = snprintf(cl_str, sizeof(cl_str), "%zu", h->send_buf.size);
-                    if (lws_add_http_header_by_name(wsi,
-                                                    (const unsigned char *) "content-length:",
-                                                    (const unsigned char *) cl_str,
-                                                    cl_len,
-                                                    p,
-                                                    end)) {
-                        return -1;
-                    }
-                } else if (!h->mux_body) {
-                    /* Streaming body over h1: use chunked transfer encoding.
-                     * h2/h3 forbid Transfer-Encoding (RFC 9113 §8.2.2, RFC
-                     * 9114 §4.2): there the DATA frames carry the body and
-                     * END_STREAM ends it. */
-                    if (lws_add_http_header_by_name(wsi,
-                                                    (const unsigned char *) "transfer-encoding:",
-                                                    (const unsigned char *) "chunked",
-                                                    7,
-                                                    p,
-                                                    end)) {
-                        return -1;
-                    }
+            bool has_body = h->send_buf.size > 0 || h->streaming;
+            int64_t content_length = h->streaming ? h->content_length : (int64_t) h->send_buf.size;
+
+            if (has_body ? content_length >= 0 : httpclient_method_expects_body(h->method)) {
+                char cl_str[32];
+                int cl_len = snprintf(cl_str, sizeof(cl_str), "%" PRId64, content_length);
+                if (lws_add_http_header_by_name(wsi,
+                                                (const unsigned char *) "content-length:",
+                                                (const unsigned char *) cl_str,
+                                                cl_len,
+                                                p,
+                                                end)) {
+                    return -1;
                 }
+            } else if (has_body && !h->raw_body) {
+                /* Streaming body over h1: use chunked transfer encoding.
+                 * h2/h3 forbid Transfer-Encoding (RFC 9113 §8.2.2, RFC
+                 * 9114 §4.2): there the DATA frames carry the body and
+                 * END_STREAM ends it. */
+                if (lws_add_http_header_by_name(wsi,
+                                                (const unsigned char *) "transfer-encoding:",
+                                                (const unsigned char *) "chunked",
+                                                7,
+                                                p,
+                                                end)) {
+                    return -1;
+                }
+            }
+
+            if (has_body) {
                 lws_client_http_body_pending(wsi, 1);
                 lws_callback_on_writable(wsi);
             } else {
@@ -988,11 +1004,12 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
                 break;
             }
 
-            if (h->mux_body) {
-                /* Streaming body over h2/h3: raw bytes in DATA frames, bounded
-                 * by the peer's send window like the non-streaming body above.
-                 * The stream's end is a body-less FINAL write, which lws sends
-                 * as END_STREAM (h2) or a FIN (h3). */
+            if (h->raw_body) {
+                /* Streaming body over h2/h3, or of a known length: raw bytes,
+                 * bounded by the peer's send window like the non-streaming body
+                 * above. On h2/h3 the stream's end is a body-less FINAL write,
+                 * which lws sends as END_STREAM (h2) or a FIN (h3); on h1 the
+                 * Content-Length says where the body ends. */
                 if (h->req_sent) {
                     /* The stream's end went already: nothing may follow it. */
                     break;
@@ -1002,7 +1019,7 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
                     if (h->body_done) {
                         lws_client_http_body_pending(wsi, 0);
                         uint8_t fin[LWS_PRE + 1];
-                        if (lws_write(wsi, fin + LWS_PRE, 0, LWS_WRITE_HTTP_FINAL) < 0) {
+                        if (h->sent_on_mux && lws_write(wsi, fin + LWS_PRE, 0, LWS_WRITE_HTTP_FINAL) < 0) {
                             return -1;
                         }
                         httpclient_request_sent(h, wsi);
@@ -1226,6 +1243,7 @@ static JSValue tjs_httpclient_constructor(JSContext *ctx, JSValue new_target, in
     h->torn_down = false;
     h->keepalive = true;
     h->conn_close = false;
+    h->content_length = -1;
     h->ssl_flags = 0;
 
     for (int i = 0; i < HC_CALLBACK_MAX; i++) {
@@ -1297,6 +1315,29 @@ static JSValue tjs_httpclient_streaming_set(JSContext *ctx, JSValue this_val, JS
         return JS_ThrowTypeError(ctx, "Cannot change streaming mode after request started");
     }
     h->streaming = JS_ToBool(ctx, value);
+    return JS_UNDEFINED;
+}
+
+static JSValue tjs_httpclient_content_length_get(JSContext *ctx, JSValue this_val) {
+    TJSHttpClient *h = tjs_httpclient_get(ctx, this_val);
+    if (!h) {
+        return JS_EXCEPTION;
+    }
+    return JS_NewInt64(ctx, h->content_length);
+}
+
+/* The length of the streaming body that follows, which must be exactly that. */
+static JSValue tjs_httpclient_content_length_set(JSContext *ctx, JSValue this_val, JSValue value) {
+    TJSHttpClient *h = tjs_httpclient_get(ctx, this_val);
+    if (!h) {
+        return JS_EXCEPTION;
+    }
+    if (h->sent) {
+        return JS_ThrowTypeError(ctx, "Cannot change the content length after request started");
+    }
+    if (JS_ToInt64(ctx, &h->content_length, value)) {
+        return JS_EXCEPTION;
+    }
     return JS_UNDEFINED;
 }
 
@@ -1535,6 +1576,9 @@ static JSValue tjs_httpclient_open(JSContext *ctx, JSValue this_val, int argc, J
  * value is sent in lowercase because h2 peers (lws among them) compare it
  * case-sensitively and answer anything else with GOAWAY.
  *
+ * Host and Content-Length would come twice: lws takes the former from the URL,
+ * and we add the latter.
+ *
  * Returns the value to send, or NULL to drop the header. */
 static const char *httpclient_filter_request_header(TJSHttpClient *h, const char *name, const char *value) {
     if (!strcasecmp(name, "Connection")) {
@@ -1545,7 +1589,7 @@ static const char *httpclient_filter_request_header(TJSHttpClient *h, const char
     }
 
     if (!strcasecmp(name, "Keep-Alive") || !strcasecmp(name, "Proxy-Connection") || !strcasecmp(name, "Upgrade") ||
-        !strcasecmp(name, "Transfer-Encoding")) {
+        !strcasecmp(name, "Transfer-Encoding") || !strcasecmp(name, "Host") || !strcasecmp(name, "Content-Length")) {
         return NULL;
     }
 
@@ -1708,6 +1752,7 @@ static const JSCFunctionListEntry tjs_httpclient_proto_funcs[] = {
     JS_CGETSET_MAGIC_DEF("ondrain", tjs_httpclient_callback_get, tjs_httpclient_callback_set, HC_CALLBACK_DRAIN),
     JS_CGETSET_DEF("timeout", tjs_httpclient_timeout_get, tjs_httpclient_timeout_set),
     JS_CGETSET_DEF("streaming", tjs_httpclient_streaming_get, tjs_httpclient_streaming_set),
+    JS_CGETSET_DEF("contentLength", tjs_httpclient_content_length_get, tjs_httpclient_content_length_set),
     TJS_CFUNC_DEF("open", 3, tjs_httpclient_open),
     TJS_CFUNC_DEF("setRequestHeader", 2, tjs_httpclient_setrequestheader),
     TJS_CFUNC_DEF("setEnableCookies", 1, tjs_httpclient_set_enable_cookies),

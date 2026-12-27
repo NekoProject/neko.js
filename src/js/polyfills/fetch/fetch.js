@@ -121,13 +121,40 @@ function requestBodyError(error) {
     return new TypeError('Network request failed: the request body stream failed', { cause: error });
 }
 
+// The client sends the length of the body it was given. The caller's own
+// Content-Length header has to agree with that, and tells the length of a stream.
+// Without a body it says nothing. Returns undefined if there is no header.
+function declaredLength(request) {
+    const value = request.headers.get('content-length');
+
+    if (value === null) {
+        return undefined;
+    }
+
+    const length = /^\d+$/.test(value) ? Number(value) : NaN;
+
+    if (!Number.isSafeInteger(length)) {
+        throw new TypeError(`Network request failed: invalid Content-Length header: "${value}"`);
+    }
+
+    if (request.bodySize > 0 && request.bodySize !== length) {
+        throw lengthMismatchError();
+    }
+
+    return length;
+}
+
+function lengthMismatchError() {
+    return new TypeError('Network request failed: the request body is not as long as its Content-Length header says');
+}
+
 // Keep strong references to active clients to prevent premature GC
 const activeClients = new Set();
 
 // Perform the HTTP request. Resolves with a Response once the response headers
 // arrive.
 function sendRequest(request, init, opts) {
-    const { bodyBytes, streaming } = opts;
+    const { bodyBytes, streaming, contentLength } = opts;
 
     return new Promise(function(resolve, reject) {
         const client = new HttpClient();
@@ -289,8 +316,10 @@ function sendRequest(request, init, opts) {
         if (streaming) {
             // Streaming body (ReadableStream)
             client.streaming = true;
+            client.contentLength = contentLength ?? -1;
 
             const reader = request.body.getReader();
+            let sent = 0;
 
             // After a redirect dropped the body, the client is the next
             // request's, which must not fail with it.
@@ -303,10 +332,27 @@ function sendRequest(request, init, opts) {
             client.ondrain = function() {
                 reader.read().then(function({ value, done }) {
                     if (done) {
+                        if (sent < contentLength) {
+                            failBody(lengthMismatchError());
+
+                            return;
+                        }
+
                         client.sendData(null);
                     } else {
                         if (!(value instanceof Uint8Array)) {
                             failBody(new TypeError('ReadableStream body chunks must be Uint8Array'));
+
+                            return;
+                        }
+
+                        sent += value.byteLength;
+
+                        if (sent > contentLength) {
+                            const error = lengthMismatchError();
+
+                            reader.cancel(error).catch(() => {});
+                            failBody(error);
 
                             return;
                         }
@@ -378,6 +424,8 @@ export function fetch(input, init) {
             return reject(signal.reason);
         }
 
+        const contentLength = fetchLocal ? undefined : declaredLength(request);
+
         // The body is read asynchronously before the request is handed to
         // sendRequest(), so an abort fired in the meantime (even in the same
         // tick as fetch()) must be caught here; sendRequest() only starts
@@ -416,7 +464,7 @@ export function fetch(input, init) {
                 return;
             }
 
-            sendRequest(request, init, { bodyBytes, streaming }).then(resolve, reject);
+            sendRequest(request, init, { bodyBytes, streaming, contentLength }).then(resolve, reject);
         }).catch(function(e) {
             signal?.removeEventListener('abort', onEarlyAbort);
             reject(e);

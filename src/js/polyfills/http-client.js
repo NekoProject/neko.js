@@ -10,15 +10,13 @@ const kRedirectStatuses = new Set([ 301, 302, 303, 307, 308 ]);
 // other two. Callers can here, and they are credentials just the same.
 const kCredentialHeaders = new Set([ 'authorization', 'cookie', 'proxy-authorization' ]);
 
-// Describe the body, so they go when a redirect drops it. Content-Length is not
-// in the standard's list for the same reason: only callers here can set it.
-const kBodyHeaders = new Set([
-    'content-encoding', 'content-language', 'content-length', 'content-location', 'content-type',
-]);
+// Describe the body, so they go when a redirect drops it.
+const kBodyHeaders = new Set([ 'content-encoding', 'content-language', 'content-location', 'content-type' ]);
 
 class HttpClient {
     #redirectMode = 'follow';
     #redirectCount = 0;
+    #contentLength = -1;
     #method = '';
     #url = '';
     #body = null;
@@ -105,6 +103,15 @@ class HttpClient {
         if (this.#client) {
             this.#client.streaming = v;
         }
+    }
+
+    // The length of a streaming body, if it is known.
+    get contentLength() {
+        return this.#contentLength;
+    }
+
+    set contentLength(v) {
+        this.#contentLength = v;
     }
 
     get redirectMode() {
@@ -264,6 +271,7 @@ class HttpClient {
 
         if (this._streaming) {
             client.streaming = true;
+            client.contentLength = this.#contentLength;
         }
 
         // Re-apply stored headers for redirect hops.
