@@ -1321,7 +1321,8 @@ typedef struct {
 void js_ffi_closure_invoke(ffi_cif *cif, void *ret, void **args, void *userptr) {
     js_ffi_closure *jscl = (js_ffi_closure *) userptr;
     JSContext *ctx = jscl->ctx;
-    JSValue *jsargs = js_malloc(ctx, sizeof(JSValue) * cif->nargs);
+    // js_malloc() takes a size of 0 for a failure and throws.
+    JSValue *jsargs = cif->nargs > 0 ? js_malloc(ctx, sizeof(JSValue) * cif->nargs) : NULL;
 
     for (unsigned i = 0; i < cif->nargs; i++) {
         jsargs[i] = TJS_NewUint8ArrayExternal(ctx, args[i], ffi_type_get_sz(cif->arg_types[i]));
@@ -1331,6 +1332,13 @@ void js_ffi_closure_invoke(ffi_cif *cif, void *ret, void **args, void *userptr) 
         JS_FreeValue(ctx, jsargs[i]);
     }
     js_free(ctx, jsargs);
+
+    // There is no return area to write to, libffi leaves `ret` undefined. An exception
+    // stays pending, as below.
+    if (cif->rtype->type == FFI_TYPE_VOID) {
+        JS_FreeValue(ctx, jsret);
+        return;
+    }
 
     // If the JS callback threw, or its return value could not be marshalled
     // back to the native return type, leave the exception pending on the

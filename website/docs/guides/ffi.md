@@ -726,6 +726,9 @@ console.log(symbols.call_it(cb, 21)); // 42
 close();
 ```
 
+For a callback that returns nothing, pass `types.void` as the first argument.
+Whatever the function returns is then ignored.
+
 Keep the `JSCallback` alive for as long as C might call it; if it is garbage
 collected, the function pointer becomes dangling.
 

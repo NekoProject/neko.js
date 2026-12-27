@@ -539,6 +539,8 @@ export class JSCallback {
     #addr;
 
     constructor(rtype, argtypes, func) {
+        const ffiReturnType = rtype.ffiType ?? rtype;
+
         this.#func = (...args) => {
             const arr = [];
             const ctx = {};
@@ -550,10 +552,13 @@ export class JSCallback {
 
             const ret = func(...arr);
 
-            return rtype.toBuffer(ret);
+            // As in C, there is no result to convert, whatever the function returned.
+            if (ffiReturnType !== types.void) {
+                return rtype.toBuffer(ret);
+            }
         };
 
-        this.#cif = new ffiInt.FfiCif(rtype.ffiType ?? rtype, ...argtypes.map(t => t.ffiType ?? t));
+        this.#cif = new ffiInt.FfiCif(ffiReturnType, ...argtypes.map(t => t.ffiType ?? t));
         this.#closure = new ffiInt.FfiClosure(this.#cif, this.#func);
 
         // The closure's code pointer is fixed at creation and lives as long as the

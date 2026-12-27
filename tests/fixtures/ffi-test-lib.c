@@ -20,6 +20,22 @@ FFI_TEST_EXPORT int call_callback(int (*fun)(int), int a){
 	return fun(a);
 }
 
+FFI_TEST_EXPORT int call_void_callback(void (*fun)(int), int count){
+	for(int i = 0; i < count; i++){
+		fun(i);
+	}
+	return count;
+}
+
+FFI_TEST_EXPORT int call_callback_noargs(int (*fun)(void)){
+	return fun();
+}
+
+FFI_TEST_EXPORT int call_void_callback_noargs(void (*fun)(void)){
+	fun();
+	return 1;
+}
+
 FFI_TEST_EXPORT int simple_func1(int a){
 	return a+1;
 }
