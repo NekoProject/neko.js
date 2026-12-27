@@ -1,5 +1,7 @@
 /* global tjs */
 
+import core from 'tjs:internal/core';
+
 import { HttpClient } from '../http-client.js';
 
 import { Headers, normalizeName, normalizeValue } from './headers.js';
@@ -54,7 +56,12 @@ function abortableStream(stream, signal) {
 async function fetchFileURI(url, signal) {
     // Strip file:// prefix and decode. Handles both POSIX (file:///tmp/foo)
     // and Windows (file://C:\foo) paths.
-    const filePath = decodeURIComponent(url.slice(7));
+    let filePath = decodeURIComponent(url.slice(7));
+
+    // The URL class writes a Windows path as file:///C:/foo.
+    if (core.platform === 'windows' && /^\/[a-z]:/i.test(filePath)) {
+        filePath = filePath.slice(1);
+    }
 
     let fh;
 
@@ -329,13 +336,24 @@ function sendRequest(request, init, opts) {
 }
 
 export function fetch(input, init) {
-    const rawUrl = typeof input === 'string' ? input : input?.url;
+    let rawUrl;
+
+    if (input instanceof Request) {
+        rawUrl = input.url;
+    } else {
+        try {
+            // Replaces the input, so that Request doesn't convert it again.
+            rawUrl = input = String(input);
+        } catch (e) {
+            return Promise.reject(e);
+        }
+    }
 
     let fetchLocal = null;
 
-    if (rawUrl?.startsWith('data:')) {
+    if (rawUrl.startsWith('data:')) {
         fetchLocal = fetchDataURI;
-    } else if (rawUrl?.startsWith('file:')) {
+    } else if (rawUrl.startsWith('file:')) {
         fetchLocal = fetchFileURI;
     } else {
         let tmpUrl;
