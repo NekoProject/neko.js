@@ -98,7 +98,7 @@ neko app compile              # in ~/hello: writes ./hello (hello.exe on Windows
 neko app compile myapp        # writes ./myapp
 ```
 
-Without a name, the executable is called like the current directory. If that is `app`, pass a name: on Linux and macOS the `app/` directory is in the way.
+Without a name, the executable is called like the current directory. If that is `app`, pass a name: on Linux and macOS the `app/` directory is in the way. You also need one if a file with that name exists that is not an executable made by neko.js.
 
 The resulting binary is fully self-contained — it includes the neko.js runtime and the packaged app. No installation is needed to run it.
 

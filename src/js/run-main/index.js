@@ -7,8 +7,10 @@ import path from 'tjs:path';
 
 import { bundle } from './bundle.js';
 import { evalStdin } from './eval-stdin.js';
+import { checkOutput, executableName } from './output.js';
 import { runTests } from './run-tests.js';
-import { TpkTrailer, runTpk, appInit, appPack, appCompile } from './tpk.js';
+import { runTpk, appInit, appPack, appCompile } from './tpk.js';
+import { Trailer, TpkTrailer, findTrailer } from './trailer.js';
 
 
 const TJS_HOME = getTjsHome();
@@ -60,22 +62,6 @@ function setupCACerts(caBundlePath) {
         core.setExtraCACerts(extra.flatMap(name => [ name, path.resolve(tjs.env[name]) ]));
     }
 }
-
-/**
- * Trailer for standalone binaries. When some code gets bundled with the tjs
- * executable we add a 12 byte trailer. The first 8 bytes are the magic
- * string that helps us understand this is a standalone binary, and the
- * remaining 4 are the offset (from the beginning of the binary) where the
- * bundled data is located.
- *
- * The offset is stored as a 32bit little-endian number.
- */
-const Trailer = {
-    Magic: 'tx1k1.js',
-    MagicSize: 8,
-    DataSize: 4,
-    Size: 12
-};
 
 const exeName = path.basename(tjs.args[0]);
 const help = `Usage: ${exeName} [options] [subcommand]
@@ -191,12 +177,9 @@ const isBundled = await (async () => {
     const exef = await tjs.open(tjs.exePath, 'rb');
     const exeSize = (await exef.stat()).size;
 
-    // Check for TPK bundle first (4-byte magic at EOF).
-    const tpkMagicBuf = new Uint8Array(TpkTrailer.MagicSize);
+    const trailer = await findTrailer(exef, exeSize);
 
-    await exef.read(tpkMagicBuf, exeSize - TpkTrailer.MagicSize);
-
-    if (decoder.decode(tpkMagicBuf) === TpkTrailer.Magic) {
+    if (trailer === TpkTrailer) {
         setupCookieJar();
         setupCACerts(TJS_CA_BUNDLE);
         await runTpk(exef, exeSize);
@@ -204,16 +187,12 @@ const isBundled = await (async () => {
         return true;
     }
 
-    // Check for bytecode bundle (12-byte trailer).
-    const trailerBuf = new Uint8Array(Trailer.Size);
+    if (trailer === Trailer) {
+        const offsetBuf = new Uint8Array(Trailer.DataSize);
 
-    await exef.read(trailerBuf, exeSize - Trailer.Size);
+        await exef.read(offsetBuf, exeSize - Trailer.DataSize);
 
-    const magic = new Uint8Array(trailerBuf.buffer, 0, Trailer.MagicSize);
-    const maybeMagic = decoder.decode(magic);
-
-    if (maybeMagic === Trailer.Magic) {
-        const dw = new DataView(trailerBuf.buffer, Trailer.MagicSize, Trailer.DataSize);
+        const dw = new DataView(offsetBuf.buffer);
         const offset = dw.getUint32(0, true);
         const buf = new Uint8Array(exeSize - offset - Trailer.Size);
 
@@ -410,6 +389,14 @@ if (!isBundled) {
 
             const infilePath = path.parse(infile);
             const data = await tjs.readFile(infile);
+            const newFileName = executableName(outfile ?? infilePath.name);
+
+            await checkOutput(newFileName, {
+                inputs: [ infile, tjs.exePath ],
+                isDefaultName: outfile === undefined,
+                usage: 'neko compile <infile> <outfile>',
+            });
+
             const bytecode = tjs.engine.serialize(tjs.engine.compile(data, infilePath.base));
             const exe = await tjs.readFile(tjs.exePath);
             const exeSize = exe.length;
@@ -422,12 +409,6 @@ if (!isBundled) {
             const dw = new DataView(newBuffer, exeSize + bytecode.length + Trailer.MagicSize, Trailer.DataSize);
 
             dw.setUint32(0, exeSize, true);
-
-            let newFileName = outfile ?? `${infilePath.name}`;
-
-            if (navigator.userAgentData.platform === 'Windows' && !newFileName.endsWith('.exe')) {
-                newFileName += '.exe';
-            }
 
             await tjs.writeFile(newFileName, newExe, { mode: 0o755 });
         } else if (command === 'app') {

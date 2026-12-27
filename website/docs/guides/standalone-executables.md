@@ -25,6 +25,8 @@ The output name can be customized by passing a second option:
 neko compile bundle.js myexe
 ```
 
+A file that already has the name you pass is replaced, unless the executable is made from it. Without a name, `neko compile` only replaces an executable that it made before: if any other file is called `bundle`, it fails and asks for a name.
+
 ## Bundling your code
 
 The `neko compile` command doesn't do any code bundling — it expects a single JavaScript file as input. If your application spans multiple files or uses TypeScript, bundle it first with `neko bundle`:

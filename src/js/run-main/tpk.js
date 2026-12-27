@@ -4,29 +4,12 @@ import core from 'tjs:internal/core';
 import { getTjsHome } from 'tjs:internal/home';
 import path from 'tjs:path';
 
+import { checkOutput, executableName } from './output.js';
+import { TpkTrailer } from './trailer.js';
+
 const APP_DIR = 'app';
 const APP_MANIFEST = 'app.json';
 const TPK_CACHE_DIR = 'tpk_cache';
-
-/**
- * TPK trailer for bundled app packages.
- *
- * Binary layout (appended to the tjs executable):
- *   [Build UUID - 32 bytes, ASCII string without dashes]
- *   [SHA-256 of ZIP data - 32 bytes]
- *   [ZIP data - N bytes]
- *   [ZIP data size - 8 bytes, little-endian uint64]
- *   [Magic - 4 bytes: "TPK\0"]
- */
-export const TpkTrailer = {
-    Magic: 'TPK\0',
-    MagicSize: 4,
-    ZipSizeFieldSize: 8,
-    HashSize: 32,
-    UuidSize: 32,
-    // Size of the fixed trailer (magic + zip size field)
-    FixedSize: 12,
-};
 
 export async function runTpk(exef, exeSize) {
     // Read zip size (8 bytes before magic).
@@ -263,13 +246,14 @@ async function buildTpk() {
 
     const zipData = core.zipCreate(zipEntries);
 
-    return { manifest, zipData };
+    return { manifest, zipData, inputs: files.map(f => path.join(APP_DIR, f.name)) };
 }
 
 export async function appPack(outfile) {
-    const { manifest, zipData } = await buildTpk();
+    const { manifest, zipData, inputs } = await buildTpk();
     const outputPath = outfile ?? `${manifest.build.id}.tpk`;
 
+    await checkOutput(outputPath, { inputs, usage: 'neko app pack <outfile>' });
     await tjs.writeFile(outputPath, zipData);
 
     console.log(`Packed ${outputPath} (build ${manifest.build.id})`);
@@ -277,24 +261,20 @@ export async function appPack(outfile) {
 
 export async function appCompile(outfile) {
     // The directory is always called app/, so the executable can't be.
-    let newFileName = outfile ?? path.basename(tjs.cwd);
+    const name = outfile ?? path.basename(tjs.cwd);
 
-    if (!newFileName) {
+    if (!name) {
         throw new Error('The root directory has no name. Name the executable: neko app compile <outfile>');
     }
 
-    if (navigator.userAgentData.platform === 'Windows' && !newFileName.endsWith('.exe')) {
-        newFileName += '.exe';
-    }
+    const newFileName = executableName(name);
+    const { manifest, zipData, inputs } = await buildTpk();
 
-    const existing = await tjs.stat(newFileName).catch(() => undefined);
-
-    if (existing?.isDirectory) {
-        throw new Error(`'${newFileName}' is a directory. `
-            + 'Name the executable something else: neko app compile <outfile>');
-    }
-
-    const { manifest, zipData } = await buildTpk();
+    await checkOutput(newFileName, {
+        inputs: [ ...inputs, tjs.exePath ],
+        isDefaultName: outfile === undefined,
+        usage: 'neko app compile <outfile>',
+    });
 
     const enc = new TextEncoder();
     const uuidBytes = enc.encode(manifest.build.id);
