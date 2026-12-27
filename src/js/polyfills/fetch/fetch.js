@@ -10,7 +10,48 @@ import { Response } from './response.js';
 // racing on cold connects, fallback to TCP, and per-origin cooldown), so fetch
 // itself is transport-agnostic — no h3 discovery, upgrade, or retry lives here.
 
-async function fetchFileURI(url) {
+// Make a file's stream fail with signal.reason when the signal aborts.
+function abortableStream(stream, signal) {
+    const reader = stream.getReader();
+    let reading, onAbort;
+
+    // Cancelling during a read would make the file's stream close it twice.
+    async function cancel(reason) {
+        await reading?.catch(() => {});
+        await reader.cancel(reason);
+    }
+
+    const removeListener = () => signal.removeEventListener('abort', onAbort);
+
+    reader.closed.then(removeListener, removeListener);
+
+    return new ReadableStream({
+        type: 'bytes',
+        start(controller) {
+            onAbort = () => {
+                controller.error(signal.reason);
+                cancel(signal.reason).catch(() => {});
+            };
+
+            signal.addEventListener('abort', onAbort);
+        },
+        async pull(controller) {
+            reading = reader.read();
+
+            const { value, done } = await reading;
+
+            if (done) {
+                controller.close();
+                controller.byobRequest?.respond(0);
+            } else {
+                controller.enqueue(value);
+            }
+        },
+        cancel,
+    });
+}
+
+async function fetchFileURI(url, signal) {
     // Strip file:// prefix and decode. Handles both POSIX (file:///tmp/foo)
     // and Windows (file://C:\foo) paths.
     const filePath = decodeURIComponent(url.slice(7));
@@ -23,20 +64,26 @@ async function fetchFileURI(url) {
         throw new TypeError(`File not found: ${filePath}`);
     }
 
-    return new Response(fh.readable, {
+    if (signal?.aborted) {
+        await fh.close();
+
+        throw signal.reason;
+    }
+
+    return new Response(signal ? abortableStream(fh.readable, signal) : fh.readable, {
         status: 200,
         statusText: 'OK',
         url,
     });
 }
 
-function fetchDataURI(url) {
+async function fetchDataURI(url) {
     // Format: data:[<mediatype>][;base64],<data>
     const afterScheme = url.slice(5); // strip "data:"
     const commaIdx = afterScheme.indexOf(',');
 
     if (commaIdx === -1) {
-        return Promise.reject(new TypeError('Invalid data URI'));
+        throw new TypeError('Invalid data URI');
     }
 
     const meta = afterScheme.slice(0, commaIdx);
@@ -58,11 +105,11 @@ function fetchDataURI(url) {
         bytes = new TextEncoder().encode(decodeURIComponent(encoded));
     }
 
-    return Promise.resolve(new Response(bytes, {
+    return new Response(bytes, {
         status: 200,
         statusText: 'OK',
         headers: { 'content-type': mimeType },
-    }));
+    });
 }
 
 // What a request fails with when its body stream failed. An AbortError stays
@@ -284,26 +331,26 @@ function sendRequest(request, init, opts) {
 export function fetch(input, init) {
     const rawUrl = typeof input === 'string' ? input : input?.url;
 
+    let fetchLocal = null;
+
     if (rawUrl?.startsWith('data:')) {
-        return fetchDataURI(rawUrl);
-    }
+        fetchLocal = fetchDataURI;
+    } else if (rawUrl?.startsWith('file:')) {
+        fetchLocal = fetchFileURI;
+    } else {
+        let tmpUrl;
 
-    if (rawUrl?.startsWith('file:')) {
-        return fetchFileURI(rawUrl);
-    }
+        try {
+            tmpUrl = new URL(rawUrl);
+        } catch (e) {
+            return Promise.reject(e);
+        }
 
-    let tmpUrl;
+        const { protocol } = tmpUrl;
 
-    try {
-        tmpUrl = new URL(rawUrl);
-    } catch (e) {
-        return Promise.reject(e);
-    }
-
-    const { protocol } = tmpUrl;
-
-    if (protocol !== 'http:' && protocol !== 'https:') {
-        return Promise.reject(new TypeError(`Unsupported protocol: ${protocol}`));
+        if (protocol !== 'http:' && protocol !== 'https:') {
+            return Promise.reject(new TypeError(`Unsupported protocol: ${protocol}`));
+        }
     }
 
     return new Promise(function(resolve, reject) {
@@ -324,12 +371,21 @@ export function fetch(input, init) {
         // The body is read asynchronously before the request is handed to
         // sendRequest(), so an abort fired in the meantime (even in the same
         // tick as fetch()) must be caught here; sendRequest() only starts
-        // listening right before opening the connection.
+        // listening right before opening the connection. A file may take long
+        // to open too.
         function onEarlyAbort() {
             reject(signal.reason);
         }
 
         signal?.addEventListener('abort', onEarlyAbort);
+
+        if (fetchLocal) {
+            fetchLocal(rawUrl, signal).then(resolve, reject).finally(function() {
+                signal?.removeEventListener('abort', onEarlyAbort);
+            });
+
+            return;
+        }
 
         const streaming = request.bodySize === -1;
 
