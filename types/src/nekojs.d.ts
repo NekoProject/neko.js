@@ -960,7 +960,10 @@ declare global {
             cert: string;
             /** PEM-encoded server private key. Required. */
             key: string;
-            /** PEM-encoded CA certificate(s) for client certificate verification (mutual TLS). */
+            /**
+             * PEM-encoded CA certificate(s) to verify client certificates against (mutual TLS). Defaults to the
+             * ones `fetch()` trusts. Only used with `verifyPeer`.
+             */
             ca?: string;
             /** Whether to require and verify a client certificate (mutual TLS). Defaults to false. */
             verifyPeer?: boolean;
@@ -1524,7 +1527,10 @@ declare global {
         cert: string;
         /** PEM-encoded server private key. Required. */
         key: string;
-        /** PEM-encoded CA certificate(s) for client certificate verification (mutual TLS). */
+        /**
+         * PEM-encoded CA certificate(s) to verify client certificates against (mutual TLS). Defaults to the
+         * ones `fetch()` trusts. Only used with `verifyPeer`.
+         */
         ca?: string;
         /** Whether to require and verify a client certificate (mutual TLS). Defaults to false. */
         verifyPeer?: boolean;

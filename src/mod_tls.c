@@ -167,6 +167,8 @@ typedef struct TJSTlsStream {
     /* Cached PEM for server — re-parsed into each accepted client's SSL config */
     char *cert_pem;
     char *key_pem;
+    char *ca_pem; /* only if the user provides 'ca' */
+    bool verify_peer;
 
     JSValue server; /* accepted clients only: server ref during handshake */
 
@@ -1165,6 +1167,7 @@ static void tjs_tls_finalizer(JSRuntime *rt, JSValue val) {
 
     tjs__free(s->cert_pem);
     tjs__free(s->key_pem);
+    tjs__free(s->ca_pem);
 
     s->finalized = 1;
     if (s->closed) {
@@ -1224,6 +1227,10 @@ static int tjs_tls_configure(JSContext *ctx, TJSTlsStream *s, JSValue options) {
         const char *ca_pem = JS_ToCStringLen(ctx, &ca_len, ca_val);
         if (ca_pem) {
             mbedtls_x509_crt_parse(&s->cacert, (const unsigned char *) ca_pem, ca_len + 1);
+            if (s->is_server) {
+                s->ca_pem = tjs__strdup(ca_pem);
+                CHECK_NOT_NULL(s->ca_pem);
+            }
             JS_FreeCString(ctx, ca_pem);
             s->has_own_ca = true;
             mbedtls_ssl_conf_ca_chain(&s->conf, &s->cacert, NULL);
@@ -1271,9 +1278,9 @@ static int tjs_tls_configure(JSContext *ctx, TJSTlsStream *s, JSValue options) {
      * Default: true for clients (verify server), false for servers (no mTLS). */
     bool verify_default = !s->is_server;
     JSValue verify_val = JS_GetPropertyStr(ctx, options, "verifyPeer");
-    bool verify = JS_IsBool(verify_val) ? JS_ToBool(ctx, verify_val) : verify_default;
+    s->verify_peer = JS_IsBool(verify_val) ? JS_ToBool(ctx, verify_val) : verify_default;
     JS_FreeValue(ctx, verify_val);
-    mbedtls_ssl_conf_authmode(&s->conf, verify ? MBEDTLS_SSL_VERIFY_REQUIRED : MBEDTLS_SSL_VERIFY_NONE);
+    mbedtls_ssl_conf_authmode(&s->conf, s->verify_peer ? MBEDTLS_SSL_VERIFY_REQUIRED : MBEDTLS_SSL_VERIFY_NONE);
 
     /* ALPN */
     JSValue alpn_val = JS_GetPropertyStr(ctx, options, "alpn");
@@ -1385,6 +1392,7 @@ static JSValue tjs_new_tls_from_server(JSContext *ctx, TJSTlsStream *server) {
 
     mbedtls_ssl_init(&client->ssl);
     mbedtls_ssl_config_init(&client->conf);
+    mbedtls_x509_crt_init(&client->cacert);
     mbedtls_x509_crt_init(&client->own_cert);
     mbedtls_pk_init(&client->own_key);
 
@@ -1426,7 +1434,22 @@ static JSValue tjs_new_tls_from_server(JSContext *ctx, TJSTlsStream *server) {
 
         mbedtls_ssl_conf_own_cert(&client->conf, &client->own_cert, &client->own_key);
     }
-    mbedtls_ssl_conf_authmode(&client->conf, MBEDTLS_SSL_VERIFY_NONE);
+
+    /* Client certificate verification, set up like the server's. */
+    mbedtls_ssl_conf_authmode(&client->conf,
+                              server->verify_peer ? MBEDTLS_SSL_VERIFY_REQUIRED : MBEDTLS_SSL_VERIFY_NONE);
+    if (server->ca_pem) {
+        /* The result is ignored as in tjs_tls_configure(): a `ca` without a
+         * usable certificate trusts nobody, as in Node. */
+        mbedtls_x509_crt_parse(&client->cacert, (const unsigned char *) server->ca_pem, strlen(server->ca_pem) + 1);
+        client->has_own_ca = true;
+        mbedtls_ssl_conf_ca_chain(&client->conf, &client->cacert, NULL);
+    } else {
+        mbedtls_ssl_conf_ca_chain(&client->conf, &TJS_GetRuntime(ctx)->tls.cacert, NULL);
+        /* As in Node, clients aren't told the names of the default CAs: that
+         * would add 11 KB to every TLS 1.2 handshake. */
+        mbedtls_ssl_conf_cert_req_ca_list(&client->conf, MBEDTLS_SSL_CERT_REQ_CA_LIST_DISABLED);
+    }
 
     /* ALPN — copy from server if set */
     if (server->alpn_protocols) {

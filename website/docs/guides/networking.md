@@ -184,6 +184,10 @@ const client = new TLSSocket('localhost', 8443, {
 });
 ```
 
+A client without a certificate, or with one that doesn't verify against `ca`, never shows up in the server's `readable`: its connection is closed and the server keeps accepting others. With TLS 1.3 the client's `opened` can still resolve, because the client finishes its part of the handshake before the server has checked the certificate. It then sees the connection end.
+
+Without `ca`, client certificates are verified against the CAs that `fetch()` trusts.
+
 ### TLS options
 
 `TLSSocket` accepts every `TCPSocket` option (`noDelay`, `keepAliveDelay`, `dnsQueryType`) plus:
