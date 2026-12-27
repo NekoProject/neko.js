@@ -7,6 +7,12 @@ const HttpServer = core.HttpServer;
 // Hop-by-hop headers managed by lws; must not be passed through for streaming responses.
 const kHopByHopHeaders = new Set([ 'transfer-encoding', 'connection', 'content-length', 'keep-alive' ]);
 
+// Headers about an HTTP/1.1 connection. Over HTTP/2 and HTTP/3 clients refuse a response that has one
+// (RFC 9113 §8.2.2, RFC 9114 §4.2). The list is the one of Node's http2.
+const kConnectionHeaders = new Set([
+    'connection', 'http2-settings', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade',
+]);
+
 // Pending WebSocket upgrade IDs are attached to the Request handed to the user.
 // Request is a foreign class we don't own, so a WeakMap is used rather than a
 // `#private` field on a wrapper.
@@ -299,10 +305,13 @@ class Server {
 
             // Extract response data.
             const status = response.status;
+            const isMux = httpVersion === '2' || httpVersion === '3';
             const responseHeaders = [];
 
             response.headers.forEach((value, name) => {
-                responseHeaders.push([ name, value ]);
+                if (!isMux || !(kConnectionHeaders.has(name) || (name === 'te' && value !== 'trailers'))) {
+                    responseHeaders.push([ name, value ]);
+                }
             });
 
             if (response.body && response.bodySize < 0) {

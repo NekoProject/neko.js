@@ -44,7 +44,7 @@ Listening on http://localhost:8000/
 
 ### The request context
 
-The `fetch` handler receives a second argument — a context object — with the server instance, the remote client address and the HTTP version of the request (`'1.1'`, `'2'` or `'3'`):
+The `fetch` handler receives a second argument — a context object — with the server instance, the remote client address and the HTTP version of the request (`'1.0'`, `'1.1'`, `'2'` or `'3'`):
 
 ```js
 export default {
@@ -59,6 +59,12 @@ export default {
 `server` is used to upgrade requests to WebSockets (see below).
 
 `request.method` is the method as the client sent it. Over HTTP/2 and HTTP/3 that can be any method. Over HTTP/1.1 it is one of those Node.js takes as well, its `http.METHODS` (`PROPFIND`, `REPORT`, `QUERY` and so on, in uppercase): any other gets a `400` response. So does a header name with characters that are not allowed, and a `Host` that makes no valid URL. `CONNECT` always gets a `405` response. The handler is not called for these.
+
+### The response
+
+The body of the `Response` can be a `ReadableStream`. If it fails after the headers went out, it's too late for another status. The server breaks off the response instead, so the client gets an error rather than a body that looks complete: over HTTP/1.1 the connection closes, over HTTP/2 and HTTP/3 the stream is reset. Only an HTTP/1.0 client can't tell that from the end of the body.
+
+Headers about an HTTP/1.1 connection, such as `Connection` and `Keep-Alive`, are left out over HTTP/2 and HTTP/3, which don't allow them.
 
 ## WebSockets
 
