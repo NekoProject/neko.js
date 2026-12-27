@@ -40,15 +40,19 @@ int tjs__ws_queue_send(JSContext *ctx, struct list_head *queue, struct lws *wsi)
 uint64_t tjs__ws_queue_bytes(struct list_head *queue);
 void tjs__ws_queue_free(JSRuntime *rt, struct list_head *queue);
 
-/* What a Close frame without a code stands for. Not a code to send. */
-#define TJS_WS_CLOSE_NO_CODE 1005
+/* RFC 6455, 7.1.5: what to report for a Close frame without a code, and for a
+ * connection that ended without one. Not codes to send. */
+#define TJS_WS_CLOSE_NO_CODE  1005
+#define TJS_WS_CLOSE_NO_FRAME 1006
 
 #define TJS_WS_CLOSE_REASON_MAX 123
 
-/* The Close frame we send. It goes after all messages in the queue. */
+/* The closing handshake. Our Close frame goes after all messages in the queue. */
 typedef struct {
-    bool started;
-    bool sent;
+    bool started;  /* close() was called */
+    bool sent;     /* lws has our Close frame */
+    bool received; /* the peer's Close frame came, whoever was first */
+    /* Of the peer's frame once that came, of ours until then. */
     uint16_t code;
     uint8_t reason_len;
     char reason[TJS_WS_CLOSE_REASON_MAX];
@@ -59,5 +63,10 @@ void tjs__ws_close_start(TJSWsClose *close, int code, const char *reason, size_t
 /* Has lws send the frame and wait for the peer's answer. To be called when the
  * connection is writable, the callback then has to return the result to lws. */
 int tjs__ws_close_send(TJSWsClose *close, struct lws *wsi);
+/* Keeps what the peer's Close frame says. */
+void tjs__ws_close_receive(TJSWsClose *close, const uint8_t *payload, size_t len);
+/* What to report once the connection is gone: the code, the reason, and whether the
+ * closing handshake was completed. */
+void tjs__ws_close_result(JSContext *ctx, const TJSWsClose *close, JSValue result[3]);
 
 #endif

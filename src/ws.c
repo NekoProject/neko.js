@@ -47,9 +47,6 @@ typedef struct {
     /* Custom request headers (parallel arrays). */
     JSValue header_names;
     JSValue header_values;
-    /* Close info (lws two-phase: stored in PEER_INITIATED_CLOSE, used in CLIENT_CLOSED) */
-    uint16_t close_code;
-    char close_reason[124]; /* RFC 6455: max 123 bytes + NUL */
 } TJSWs;
 
 static void tjs_ws_finalizer(JSRuntime *rt, JSValue val) {
@@ -116,6 +113,18 @@ static void maybe_call_callback(TJSWs *w, int event, int argc, JSValue *argv) {
     for (int i = 0; i < argc; i++) {
         JS_FreeValue(ctx, argv[i]);
     }
+}
+
+/* The connection is gone. Without the peer's Close frame that is an error. */
+static void report_close(TJSWs *w, const char *error) {
+    if (!w->closing.received) {
+        JSValue message = JS_NewString(w->ctx, error);
+        maybe_call_callback(w, WS_CALLBACK_ERROR, 1, &message);
+    }
+
+    JSValue args[3];
+    tjs__ws_close_result(w->ctx, &w->closing, args);
+    maybe_call_callback(w, WS_CALLBACK_CLOSE, 3, args);
 }
 
 static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, void *in, size_t len) {
@@ -235,18 +244,19 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
         }
 
         case LWS_CALLBACK_WS_PEER_INITIATED_CLOSE: {
-            /* Store the close code and reason from the peer. */
-            if (len >= 2) {
-                const uint8_t *data = (const uint8_t *) in;
-                w->close_code = (uint16_t) ((data[0] << 8) | data[1]);
-                if (len > 2) {
-                    size_t rlen = len - 2;
-                    memcpy(w->close_reason, data + 2, rlen);
-                    w->close_reason[rlen] = '\0';
-                }
-            }
-            /* Return 0 to let lws echo the close and then close the connection. */
+            tjs__ws_close_receive(&w->closing, in, len);
+            /* Return 0 to let lws answer it and then close the connection. */
             return 0;
+        }
+
+        case LWS_CALLBACK_WS_PEER_CLOSE_ACK: {
+            /* lws also starts a close by itself, when the peer breaks the protocol
+             * or when close() came before the connection was established. That it
+             * is answered does not make those clean. */
+            if (w->closing.sent) {
+                tjs__ws_close_receive(&w->closing, in, len);
+            }
+            break;
         }
 
         case LWS_CALLBACK_CLIENT_CLOSED: {
@@ -255,13 +265,9 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
 
             JSContext *ctx = w->ctx;
 
-            uint16_t code = w->close_code ? w->close_code : 1005;
-
-            JSValue args[2] = {
-                JS_NewInt32(ctx, code),
-                JS_NewString(ctx, w->close_reason),
-            };
-            maybe_call_callback(w, WS_CALLBACK_CLOSE, 2, args);
+            char cause[128];
+            lws_wsi_close_cause(wsi, cause, sizeof(cause));
+            report_close(w, cause);
 
             tjs__lws_conn_unref(ctx);
 
@@ -277,16 +283,7 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
 
             JSContext *ctx = w->ctx;
 
-            /* Emit error callback with the error reason from lws. */
-            JSValue err_reason = JS_NewString(ctx, in ? (const char *) in : "");
-            maybe_call_callback(w, WS_CALLBACK_ERROR, 1, &err_reason);
-
-            /* Emit close callback with abnormal closure code. */
-            JSValue args[2] = {
-                JS_NewInt32(ctx, 1006),
-                JS_NewString(ctx, ""),
-            };
-            maybe_call_callback(w, WS_CALLBACK_CLOSE, 2, args);
+            report_close(w, in ? (const char *) in : "");
 
             tjs__lws_conn_unref(ctx);
 
@@ -316,16 +313,7 @@ static JSValue emit_abnormal_close(JSContext *ctx, int argc, JSValue *argv) {
 
     TJSWs *w = JS_GetOpaque(argv[0], tjs__class_id(ctx, TJS_CLASS_WS));
     if (w) {
-        JSContext *ctx = w->ctx;
-
-        JSValue err_reason = JS_NewString(ctx, "");
-        maybe_call_callback(w, WS_CALLBACK_ERROR, 1, &err_reason);
-
-        JSValue args[2] = {
-            JS_NewInt32(ctx, 1006),
-            JS_NewString(ctx, ""),
-        };
-        maybe_call_callback(w, WS_CALLBACK_CLOSE, 2, args);
+        report_close(w, "");
     }
     return JS_UNDEFINED;
 }
@@ -522,11 +510,6 @@ static JSValue tjs_ws_close(JSContext *ctx, JSValue this_val, int argc, JSValue 
 
     if (w->wsi) {
         if (w->established) {
-            /* Store the close info for use in CLIENT_CLOSED callback. */
-            w->close_code = w->closing.code;
-            memcpy(w->close_reason, w->closing.reason, w->closing.reason_len);
-            w->close_reason[w->closing.reason_len] = '\0';
-
             /* Like in Node, no time limit on the messages that go first. Once the
              * Close frame is out, lws waits 15 seconds for the answer. */
             lws_callback_on_writable(w->wsi);

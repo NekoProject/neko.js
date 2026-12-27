@@ -80,6 +80,12 @@ uint64_t tjs__ws_queue_bytes(struct list_head *queue) {
 }
 
 void tjs__ws_close_start(TJSWsClose *close, int code, const char *reason, size_t len) {
+    close->started = true;
+    if (close->received) {
+        /* Too late: lws is answering the peer, and what that said is to be reported. */
+        return;
+    }
+
     if (len > sizeof(close->reason)) {
         len = sizeof(close->reason);
         /* not in the middle of a character */
@@ -88,7 +94,6 @@ void tjs__ws_close_start(TJSWsClose *close, int code, const char *reason, size_t
         }
     }
 
-    close->started = true;
     close->code = (uint16_t) code;
     close->reason_len = (uint8_t) len;
     memcpy(close->reason, reason, len);
@@ -105,6 +110,26 @@ int tjs__ws_close_send(TJSWsClose *close, struct lws *wsi) {
     close->sent = true;
     lws_close_reason(wsi, (enum lws_close_status) close->code, (unsigned char *) close->reason, close->reason_len);
     return -1;
+}
+
+void tjs__ws_close_receive(TJSWsClose *close, const uint8_t *payload, size_t len) {
+    close->received = true;
+    close->code = TJS_WS_CLOSE_NO_CODE;
+    close->reason_len = 0;
+
+    if (len >= 2) {
+        /* A control frame has at most 125 bytes. */
+        CHECK(len - 2 <= sizeof(close->reason));
+        close->code = (uint16_t) (payload[0] << 8 | payload[1]);
+        close->reason_len = (uint8_t) (len - 2);
+        memcpy(close->reason, payload + 2, len - 2);
+    }
+}
+
+void tjs__ws_close_result(JSContext *ctx, const TJSWsClose *close, JSValue result[3]) {
+    result[0] = JS_NewInt32(ctx, close->received ? close->code : TJS_WS_CLOSE_NO_FRAME);
+    result[1] = JS_NewStringLen(ctx, close->reason, close->received ? close->reason_len : 0);
+    result[2] = JS_NewBool(ctx, close->received);
 }
 
 void tjs__ws_queue_free(JSRuntime *rt, struct list_head *queue) {

@@ -118,8 +118,6 @@ typedef struct TJSWsConnection {
     TBuf recv_buf;
     bool recv_is_binary;
     struct list_head pending_writes;
-    uint16_t close_code;
-    char close_reason[124];
     TJSWsClose closing;
     char remote_addr[64];
     /* Custom response headers for the 101 upgrade (parallel arrays, consumed in ADD_HEADERS). */
@@ -812,22 +810,13 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             return 0;
         }
 
-        case LWS_CALLBACK_WS_PEER_INITIATED_CLOSE: {
+        case LWS_CALLBACK_WS_PEER_INITIATED_CLOSE:
+        case LWS_CALLBACK_WS_PEER_CLOSE_ACK: {
             TJSWsConnection *ws = (TJSWsConnection *) lws_wsi_user(wsi);
-            if (!ws) {
-                return 0;
-            }
-            if (len >= 2) {
-                const uint8_t *data = (const uint8_t *) in;
-                ws->close_code = (uint16_t) ((data[0] << 8) | data[1]);
-                if (len > 2) {
-                    size_t rlen = len - 2;
-                    if (rlen > sizeof(ws->close_reason) - 1) {
-                        rlen = sizeof(ws->close_reason) - 1;
-                    }
-                    memcpy(ws->close_reason, data + 2, rlen);
-                    ws->close_reason[rlen] = '\0';
-                }
+            /* An answer to a close that lws started, for the client broke the
+             * protocol, does not make it a clean one. */
+            if (ws && (reason == LWS_CALLBACK_WS_PEER_INITIATED_CLOSE || ws->closing.sent)) {
+                tjs__ws_close_receive(&ws->closing, in, len);
             }
             return 0;
         }
@@ -838,34 +827,14 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                 return 0;
             }
 
-            /* If PEER_INITIATED_CLOSE didn't fire, extract close info from lws. */
-            if (!ws->close_code && ws->wsi) {
-                int cl_len = lws_get_close_length(wsi);
-                if (cl_len >= 2) {
-                    const uint8_t *cl_data = lws_get_close_payload(wsi);
-                    ws->close_code = (uint16_t) ((cl_data[0] << 8) | cl_data[1]);
-                    if (cl_len > 2) {
-                        size_t rlen = cl_len - 2;
-                        if (rlen > sizeof(ws->close_reason) - 1) {
-                            rlen = sizeof(ws->close_reason) - 1;
-                        }
-                        memcpy(ws->close_reason, cl_data + 2, rlen);
-                        ws->close_reason[rlen] = '\0';
-                    }
-                }
-            }
-
             ws->wsi = NULL;
 
-            uint16_t code = ws->close_code ? ws->close_code : 1005;
-
             if (JS_IsFunction(ws->ctx, s->ws_callbacks[WS_EVENT_CLOSE])) {
-                JSValue args[3];
+                JSValue args[4];
                 args[0] = JS_DupValue(ws->ctx, ws->this_val);
-                args[1] = JS_NewInt32(ws->ctx, code);
-                args[2] = JS_NewString(ws->ctx, ws->close_reason);
+                tjs__ws_close_result(ws->ctx, &ws->closing, args + 1);
                 tjs_call_handler(ws->ctx, s->ws_callbacks[WS_EVENT_CLOSE], 3, args);
-                for (int i = 0; i < 3; i++) {
+                for (int i = 0; i < 4; i++) {
                     JS_FreeValue(ws->ctx, args[i]);
                 }
             }
@@ -2363,13 +2332,6 @@ static JSValue tjs_wsconn_close(JSContext *ctx, JSValue this_val, int argc, JSVa
         if (!reason) {
             return JS_EXCEPTION;
         }
-    }
-
-    ws->close_code = (uint16_t) code;
-    if (rlen > 0) {
-        size_t copy_len = rlen < sizeof(ws->close_reason) - 1 ? rlen : sizeof(ws->close_reason) - 1;
-        memcpy(ws->close_reason, reason, copy_len);
-        ws->close_reason[copy_len] = '\0';
     }
 
     if (ws->wsi && !ws->closing.started) {

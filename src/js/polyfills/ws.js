@@ -180,10 +180,8 @@ class WebSocket extends EventTarget {
             this.dispatchEvent(new ErrorEvent('error', { message: reason || '' }));
         };
 
-        ws.onclose = (code, reason) => {
+        ws.onclose = (code, reason, wasClean) => {
             this.#readyState = WebSocket.CLOSED;
-            const wasClean = code === 1000;
-
             this.dispatchEvent(new CloseEvent('close', { code, reason, wasClean }));
         };
 

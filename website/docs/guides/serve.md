@@ -101,6 +101,8 @@ The connection object passed to the handlers exposes:
 | `ws.close(code?, reason?)` | Close the connection, after the messages sent so far. The code is `1000` by default |
 | `ws.data` | Arbitrary data associated at upgrade time via `server.upgrade(request, { data })` |
 
+The `close` handler gets the code and the reason that the client's Close frame has, also when it is the answer to `ws.close()`. The code is `1005` if the frame has none, and `1006` if the connection ended without a Close frame.
+
 WebSockets use HTTP/1.1. A server with `tls` offers it next to HTTP/2, and a client opens a connection of its own for a WebSocket, so there is nothing to configure, unless you set [`tls.alpn`](#http2) to a list without `http/1.1`: clients can't open a WebSocket then.
 
 ## HTTPS

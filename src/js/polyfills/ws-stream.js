@@ -108,10 +108,13 @@ class WebSocketStream {
         const closed = Promise.withResolvers();
         let openedSettled = false;
         let closedSettled = false;
-        let hadError = false;
+        let errorMessage;
 
         this.#opened = opened.promise;
         this.#closed = closed.promise;
+        // As for the closed promise of a reader: who does not use it sees the error
+        // on the streams, so it is not an unhandled rejection.
+        this.#closed.catch(() => {});
 
         const wsOptions = {
             headers,
@@ -200,13 +203,11 @@ class WebSocketStream {
         });
 
         ws.addEventListener('error', event => {
-            hadError = true;
-
-            const msg = event.message ? `WebSocket error: ${event.message}` : 'WebSocket error';
+            errorMessage = event.message ? `WebSocket error: ${event.message}` : 'WebSocket error';
 
             if (!openedSettled) {
                 openedSettled = true;
-                opened.reject(new WebSocketError(msg));
+                opened.reject(new WebSocketError(errorMessage));
             }
 
             removeAbortListener();
@@ -218,7 +219,7 @@ class WebSocketStream {
             const code = event.code;
             const reason = event.reason || '';
             const validCode = code === 1000 || (code >= 3000 && code <= 4999);
-            const wsError = new WebSocketError('', validCode ? { closeCode: code, reason } : {});
+            const wsError = new WebSocketError(errorMessage, validCode ? { closeCode: code, reason } : {});
 
             if (!openedSettled) {
                 // Connection never established.
@@ -245,7 +246,7 @@ class WebSocketStream {
                 return;
             }
 
-            if (hadError) {
+            if (errorMessage !== undefined) {
                 // Unclean close: error both streams, reject closed.
                 try {
                     readableController.error(wsError);

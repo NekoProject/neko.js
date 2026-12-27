@@ -1230,7 +1230,11 @@ declare global {
             open?(ws: ServerWebSocket): void;
             /** Called when a message is received. */
             message?(ws: ServerWebSocket, data: string): void;
-            /** Called when the WebSocket connection is closed. */
+            /**
+             * Called when the WebSocket connection is closed. `code` and `reason` are what the
+             * client's Close frame says, whoever closed the connection. The code is `1005` if the
+             * frame has none, and `1006` if the connection ended without one.
+             */
             close?(ws: ServerWebSocket, code: number, reason: string): void;
             /** Called when an error occurs on the WebSocket connection. */
             error?(ws: ServerWebSocket, error: Error): void;
