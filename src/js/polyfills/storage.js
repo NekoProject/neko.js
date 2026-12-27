@@ -118,7 +118,6 @@ function runIgnoringErrors(db, sql, params = []) {
         try {
             sqlite3.stmt_run(stmt, params);
         } finally {
-            // Throws the error of the failed run again.
             sqlite3.stmt_finalize(stmt);
         }
     } catch (_) {

@@ -4,9 +4,7 @@
     "test-app-compile.js"
   ],
   "sqlite": [
-    "test-sqlite.js",
-    "test-sqlite-load-extension.js",
-    "test-sqlite-open-error-leak.js",
+    "test-sqlite*.js",
     "test-compile-local-storage.js",
     "test-dispose-database.js",
     "test-dispose-statement.js",

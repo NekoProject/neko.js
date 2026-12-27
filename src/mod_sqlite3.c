@@ -82,7 +82,6 @@ static void tjs_sqlite3_stmt_finalizer(JSRuntime *rt, JSValue val) {
         return;
     }
     if (h->stmt) {
-        sqlite3_reset(h->stmt);
         sqlite3_finalize(h->stmt);
     }
     js_free_rt(rt, h);
@@ -298,18 +297,8 @@ static JSValue tjs_sqlite3_stmt_finalize(JSContext *ctx, JSValue this_val, int a
         return JS_UNDEFINED;
     }
 
-    int reset_r = sqlite3_reset(h->stmt);
-    int finalize_r = sqlite3_finalize(h->stmt);
+    sqlite3_finalize(h->stmt);
     h->stmt = NULL;
-
-    if (reset_r != SQLITE_OK) {
-        return tjs_throw_sqlite3_errno(ctx, reset_r);
-    }
-
-    int r = finalize_r;
-    if (r != SQLITE_OK) {
-        return tjs_throw_sqlite3_errno(ctx, r);
-    }
 
     return JS_UNDEFINED;
 }
@@ -514,6 +503,13 @@ static JSValue tjs__sqlite3_bind_params(JSContext *ctx, sqlite3_stmt *stmt, JSVa
     return JS_UNDEFINED;
 }
 
+/* Until the statement is reset, SQLite reports the error of a failed step again: to the next reset, and so to the
+ * next run. */
+static JSValue tjs__stmt_throw(JSContext *ctx, sqlite3_stmt *stmt, int err) {
+    sqlite3_reset(stmt);
+    return tjs_throw_sqlite3_errno(ctx, err);
+}
+
 static JSValue tjs_sqlite3_stmt_all(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSSqlite3Stmt *h = tjs_sqlite3_stmt_get(ctx, argv[0]);
 
@@ -546,9 +542,9 @@ static JSValue tjs_sqlite3_stmt_all(JSContext *ctx, JSValue this_val, int argc, 
         i++;
     }
 
-    if (r != SQLITE_OK && r != SQLITE_DONE) {
+    if (r != SQLITE_DONE) {
         JS_FreeValue(ctx, result);
-        return tjs_throw_sqlite3_errno(ctx, r);
+        return tjs__stmt_throw(ctx, h->stmt, r);
     }
 
     return result;
@@ -579,8 +575,8 @@ static JSValue tjs_sqlite3_stmt_run(JSContext *ctx, JSValue this_val, int argc, 
     }
 
     r = sqlite3_step(h->stmt);
-    if (r != SQLITE_OK && r != SQLITE_DONE && r != SQLITE_ROW) {
-        return tjs_throw_sqlite3_errno(ctx, r);
+    if (r != SQLITE_DONE && r != SQLITE_ROW) {
+        return tjs__stmt_throw(ctx, h->stmt, r);
     }
 
     return JS_UNDEFINED;
