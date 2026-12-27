@@ -238,7 +238,7 @@ class Server {
         const host = headers.get('host') || 'localhost';
         const scheme = this.#isTLS ? 'https' : 'http';
         const fullUrl = `${scheme}://${host}${url}`;
-        const request = new Request(fullUrl, { method, headers });
+        const request = Server.#createRequest(fullUrl, method, headers);
 
         wsUpgrades.set(request, upgradeId);
         this.#handler(request, { server: this, remoteAddress: remoteAddr });
@@ -255,22 +255,21 @@ class Server {
             const host = headers.get('host') || 'localhost';
             const scheme = this.#isTLS ? 'https' : 'http';
             const fullUrl = `${scheme}://${host}${url}`;
-            const requestInit = { method, headers };
+            let body = null;
 
-            if (isStreaming && method !== 'GET' && method !== 'HEAD') {
-                const stream = new ReadableStream({
-                    start: controller => {
-                        this.#streamControllers.set(requestId, controller);
-                    },
-                });
-
-                requestInit.body = stream;
-                requestInit.duplex = 'half';
-            } else if (bodyBuffer && bodyBuffer.byteLength > 0 && method !== 'GET' && method !== 'HEAD') {
-                requestInit.body = bodyBuffer;
+            if (method !== 'GET' && method !== 'HEAD') {
+                if (isStreaming) {
+                    body = new ReadableStream({
+                        start: controller => {
+                            this.#streamControllers.set(requestId, controller);
+                        },
+                    });
+                } else if (bodyBuffer?.byteLength > 0) {
+                    body = bodyBuffer;
+                }
             }
 
-            const request = new Request(fullUrl, requestInit);
+            const request = Server.#createRequest(fullUrl, method, headers, body);
 
             // Call user handler.
             let response = this.#handler(request, { server: this, remoteAddress: remoteAddr, httpVersion });
@@ -363,6 +362,21 @@ class Server {
                 }
             }
         }
+    }
+
+    // The Request constructor changes some methods ('get' to 'GET') and refuses
+    // others ('TRACE'), but the handler gets the one the client sent.
+    static #createRequest(url, method, headers, body = null) {
+        const request = new Request(url, {
+            method: body ? 'POST' : 'GET',
+            headers,
+            body,
+            duplex: body ? 'half' : undefined,
+        });
+
+        request.method = method;
+
+        return request;
     }
 
     static async #cancelReader(reader) {

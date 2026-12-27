@@ -1172,7 +1172,14 @@ declare global {
         * @category HTTP Server
         */
         interface ServeOptions {
-            /** Handler function called for each incoming HTTP request. */
+            /**
+             * Handler function called for each incoming HTTP request.
+             *
+             * `request.method` is the method as the client sent it. Over
+             * HTTP/2 and HTTP/3 that is any method, over HTTP/1.1 only the ones
+             * in Node's `http.METHODS`: any other gets a 400 response.
+             * `CONNECT` gets a 405 response. The handler is not called for these.
+             */
             fetch: FetchHandler;
             /** Port to listen on. Defaults to `0` (random available port). */
             port?: number;

@@ -51,8 +51,8 @@ typedef struct {
 } TJSHttpPendingWrite;
 
 /* Wire protocol a request arrived over. HTTP/2 and HTTP/3 are both multiplexed
- * (they carry the :method pseudo-header and take the mux response write path);
- * HTTP/3 is additionally distinguished by arriving on the QUIC vhost. */
+ * (a request is a stream of its connection, and takes the mux response write
+ * path); HTTP/3 is additionally distinguished by arriving on the QUIC vhost. */
 typedef enum {
     TJS_HTTP_1_1,
     TJS_HTTP_2,
@@ -80,15 +80,15 @@ typedef struct TJSHttpRequest {
 
     /* Request data accumulated during callbacks. */
     JSValue headers_arr; /* flat JS array: [name, value, name, value, ...] */
+    JSValue method;      /* JS string */
     TBuf body_buf;
-    int method;
     char url[2048];
     char remote_addr[64];
     TJSHttpVersion http_version; /* wire protocol the request arrived over */
     bool body_complete;
     bool dispatched;       /* JS handler has been invoked for this request */
     bool request_received; /* tjs_http_request_received() has run for this request */
-    bool chunked;          /* body is streamed to JS (h1 chunked, or h2 without Content-Length) */
+    bool chunked;          /* body is streamed to JS: it came without a Content-Length */
 
     /* Response state. */
     bool responded;
@@ -190,6 +190,7 @@ static void tjs_http_req_free(JSRuntime *rt, TJSHttpRequest *req) {
         return;
     }
     JS_FreeValueRT(rt, req->headers_arr);
+    JS_FreeValueRT(rt, req->method);
     tbuf_free(&req->body_buf);
     js_free_rt(rt, req->response_data);
 
@@ -463,7 +464,22 @@ static JSValue tjs_http_collect_headers(JSContext *ctx, struct lws *wsi) {
     return arr;
 }
 
-static const char *tjs_http_method_name(int method_idx) {
+/* Is this request a stream of an HTTP/2 or HTTP/3 connection? */
+static bool tjs_http_is_mux(struct lws *wsi) {
+    return lws_get_network_wsi(wsi) != wsi;
+}
+
+/* The methods Node takes over HTTP/1.1 (http.METHODS) besides those lws has a
+ * token for. It answers any other 400, but takes every one over HTTP/2. */
+static const char *const tjs_http_h1_methods[] = {
+    "ACL",        "BIND",   "CHECKOUT", "COPY",      "LINK",     "LOCK",      "M-SEARCH", "MERGE",  "MKACTIVITY",
+    "MKCALENDAR", "MKCOL",  "MOVE",     "NOTIFY",    "PROPFIND", "PROPPATCH", "PURGE",    "QUERY",  "REBIND",
+    "REPORT",     "SEARCH", "SOURCE",   "SUBSCRIBE", "TRACE",    "UNBIND",    "UNLINK",   "UNLOCK", "UNSUBSCRIBE",
+};
+
+/* The method of a request as a JS string, or undefined for one that must not
+ * reach the handler. method_idx is what lws_http_get_uri_and_method() said. */
+static JSValue tjs_http_get_method(JSContext *ctx, struct lws *wsi, int method_idx) {
     /* clang-format off */
     static const char *method_names[] = {
         [LWSHUMETH_GET] = "GET",
@@ -477,11 +493,34 @@ static const char *tjs_http_method_name(int method_idx) {
     };
     /* clang-format on */
 
-    if (method_idx >= 0 && method_idx < (int) countof(method_names)) {
-        return method_names[method_idx];
+    /* A request gets here with one method and one URI. lws_http_action_request()
+     * refuses any other before LWS_CALLBACK_HTTP, and for an upgrade, which does
+     * not pass it, the HTTP/1.1 parser does. */
+    CHECK_GE(method_idx, 0);
+
+    if (method_idx < (int) countof(method_names)) {
+        return JS_NewString(ctx, method_names[method_idx]);
     }
 
-    return "GET";
+    /* One lws has no token for: it keeps the name, over HTTP/1.1 too. */
+    int len = lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_COLON_METHOD);
+    CHECK_GT(len, 0);
+
+    char *name = js_malloc(ctx, (size_t) len + 1);
+    if (!name) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_UNDEFINED;
+    }
+    CHECK_EQ(lws_hdr_copy(wsi, name, len + 1, WSI_TOKEN_HTTP_COLON_METHOD), len);
+
+    bool allowed = tjs_http_is_mux(wsi);
+    for (size_t i = 0; !allowed && i < countof(tjs_http_h1_methods); i++) {
+        allowed = strcmp(name, tjs_http_h1_methods[i]) == 0;
+    }
+
+    JSValue method = allowed ? JS_NewStringLen(ctx, name, len) : JS_UNDEFINED;
+    js_free(ctx, name);
+    return method;
 }
 
 /*
@@ -502,7 +541,7 @@ static void tjs_http_invoke_handler(TJSHttpServer *s, TJSHttpRequest *req) {
 
     JSValue args[9];
     args[0] = JS_NewInt64(ctx, req->id);
-    args[1] = JS_NewString(ctx, tjs_http_method_name(req->method));
+    args[1] = JS_DupValue(ctx, req->method);
     args[2] = JS_NewString(ctx, req->url);
     args[3] = JS_DupValue(ctx, req->headers_arr);
     if (req->body_buf.size > 0) {
@@ -576,7 +615,7 @@ static void tjs_http_request_received(struct lws *wsi, TJSHttpRequest *req) {
     }
     req->request_received = true;
 
-    if (lws_get_network_wsi(wsi) != wsi) {
+    if (tjs_http_is_mux(wsi)) {
         /*
          * h2/h3 stream: clearing only the stream timeout would make it
          * "not busy", and the connection's keep-alive idle timer (5 s by
@@ -861,17 +900,22 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
 
             JSContext *ctx = s->ctx;
 
-            /* Collect headers (ah still attached). */
-            JSValue headers_arr = tjs_http_collect_headers(ctx, wsi);
-
             char *uri_ptr = NULL;
             int uri_len = 0;
             int method_idx = lws_http_get_uri_and_method(wsi, &uri_ptr, &uri_len);
-            const char *method = tjs_http_method_name(method_idx);
+            JSValue method = tjs_http_get_method(ctx, wsi, method_idx);
+            if (JS_IsUndefined(method)) {
+                lws_return_http_status(wsi, HTTP_STATUS_BAD_REQUEST, NULL);
+                return -1;
+            }
+
+            /* Collect headers (ah still attached). */
+            JSValue headers_arr = tjs_http_collect_headers(ctx, wsi);
 
             /* Create upgrade context and add to hash table. */
             TJSUpgradeCtx *uctx = js_mallocz(ctx, sizeof(*uctx));
             if (!uctx) {
+                JS_FreeValue(ctx, method);
                 JS_FreeValue(ctx, headers_arr);
                 return -1;
             }
@@ -901,7 +945,7 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             /* Call JS onRequest synchronously with upgrade ID and WS marker. */
             JSValue args[7];
             args[0] = JS_NewInt64(ctx, (int64_t) upgrade_id);
-            args[1] = JS_NewString(ctx, method);
+            args[1] = method;
             args[2] = JS_NewStringLen(ctx, full_url, strlen(full_url));
             tjs__free(full_url);
 
@@ -944,9 +988,20 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                 return 0;
             }
 
+            /* Detect method and URI. */
+            char *uri_ptr = NULL;
+            int uri_len = 0;
+            int method_idx = lws_http_get_uri_and_method(wsi, &uri_ptr, &uri_len);
+            JSValue method = tjs_http_get_method(s->ctx, wsi, method_idx);
+            if (JS_IsUndefined(method)) {
+                lws_return_http_status(wsi, HTTP_STATUS_BAD_REQUEST, NULL);
+                return -1;
+            }
+
             /* Allocate per-request state. */
             TJSHttpRequest *req = js_mallocz(s->ctx, sizeof(*req));
             if (!req) {
+                JS_FreeValue(s->ctx, method);
                 return -1;
             }
 
@@ -954,12 +1009,8 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             init_list_head(&req->pending_writes);
             req->wsi = wsi;
             req->id = s->next_req_id++;
+            req->method = method;
             tbuf_init(s->ctx, &req->body_buf);
-
-            /* Detect method and URI. */
-            char *uri_ptr = NULL;
-            int uri_len = 0;
-            req->method = lws_http_get_uri_and_method(wsi, &uri_ptr, &uri_len);
 
             if (uri_ptr && uri_len > 0) {
                 size_t copy_len = MIN((size_t) uri_len, sizeof(req->url) - 1);
@@ -982,13 +1033,9 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             /* Get remote address. */
             lws_get_peer_simple(wsi, req->remote_addr, sizeof(req->remote_addr));
 
-            /* HTTP/2 and HTTP/3 requests carry the mandatory :method
-             * pseudo-header; an HTTP/1.x request never does. Record the version
-             * now, while the request headers are still live, so the handler can
-             * report the protocol and the response takes the mux write path.
-             * h3 additionally arrives on the QUIC vhost, which distinguishes it
-             * from h2 (both carry :method). */
-            if (lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_COLON_METHOD) <= 0) {
+            /* Record the version, so the handler can report the protocol and
+             * the response takes the mux write path. */
+            if (!tjs_http_is_mux(wsi)) {
                 req->http_version = TJS_HTTP_1_1;
             } else if (s->quic_vhost && lws_get_vhost(wsi) == s->quic_vhost) {
                 req->http_version = TJS_HTTP_3;
@@ -999,9 +1046,6 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             /* Add to active requests hash table. */
             HASH_ADD(hh, s->active_requests, id, sizeof(req->id), req);
 
-            /* Check if this request has a body. */
-            char cl[32];
-            int has_cl = lws_hdr_copy(wsi, cl, sizeof(cl), WSI_TOKEN_HTTP_CONTENT_LENGTH);
             int has_te = lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_TRANSFER_ENCODING);
 
             /* A message carrying both Content-Length and Transfer-Encoding is
@@ -1020,37 +1064,20 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                 }
             }
 
-            if ((has_cl > 0 && atoi(cl) > 0) || has_te > 0) {
-                /* Body expected, wait for LWS_CALLBACK_HTTP_BODY. */
-                req->chunked = has_te > 0;
-
-                /* For chunked requests, invoke the handler immediately so JS
-                 * can set up a ReadableStream for the request body. */
-                if (req->chunked) {
-                    tjs_http_invoke_handler(s, req);
-                }
-
+            if (!lws_http_request_has_body(wsi)) {
+                req->body_complete = true;
+                tjs_http_invoke_handler(s, req);
+                tjs_http_request_received(wsi, req);
                 return 0;
             }
 
-            /* h2 and h3 have no Transfer-Encoding: a body without Content-Length
-             * is framed by DATA frames up to the end of the stream, so stream it
-             * like an h1 chunked one. lws raises HTTP_BODY_COMPLETION at the end
-             * of the stream, also when that came with the HEADERS (an empty body).
-             * Only POST, PUT and PATCH: lws frames such a body for those alone
-             * (lws_http_request_body_framing()); for any other method it never
-             * delivers nor completes the DATA, so streaming would hang. */
-            if (req->http_version != TJS_HTTP_1_1 && lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_CONTENT_LENGTH) <= 0 &&
-                (req->method == LWSHUMETH_POST || req->method == LWSHUMETH_PUT || req->method == LWSHUMETH_PATCH)) {
+            /* A body with a Content-Length is collected before the handler is
+             * invoked. Any other ends with an h1 last-chunk or with the h2/h3
+             * stream, so invoke the handler now and stream the body to it. */
+            if (lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_CONTENT_LENGTH) <= 0) {
                 req->chunked = true;
                 tjs_http_invoke_handler(s, req);
-                return 0;
             }
-
-            /* No body expected. Invoke handler immediately. */
-            req->body_complete = true;
-            tjs_http_invoke_handler(s, req);
-            tjs_http_request_received(wsi, req);
             return 0;
         }
 
@@ -1582,6 +1609,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     /* lws >= 5.1 cuts a request body that falls below a minimum rate after a
      * grace period; keep uploads unlimited, as they always were. */
     vhost_info.http_body_min_rate = LWS_HTTP_BODY_MIN_RATE_NONE;
+    vhost_info.server_any_http_method = 1;
 
     /* Configure TLS if cert/key were provided. */
     if (use_tls) {
@@ -1640,6 +1668,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
         qinfo.log_cx = &qrt->lws.log_cx;
         qinfo.options = tls_options;
         qinfo.http_body_min_rate = LWS_HTTP_BODY_MIN_RATE_NONE;
+        qinfo.server_any_http_method = 1;
         qinfo.server_ssl_cert_mem = s->ssl_cert_mem;
         qinfo.server_ssl_cert_mem_len = (unsigned int) strlen(s->ssl_cert_mem);
         qinfo.server_ssl_private_key_mem = s->ssl_key_mem;

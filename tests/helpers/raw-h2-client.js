@@ -1,10 +1,13 @@
-// A TLS client that speaks just enough HTTP/2 to send one request with a body
-// framed only by DATA frames (no content-length), which fetch never sends.
+// A TLS client that speaks just enough HTTP/2 to send one request that fetch
+// never does, eg, with a body framed only by DATA frames (no content-length).
 //
 // steps: what follows the HEADERS, in order: a string or Uint8Array is a DATA
 // frame, a number is a pause in ms, 'end' is an empty DATA frame with
 // END_STREAM, 'reset' is RST_STREAM (CANCEL), a function is awaited. Without
 // steps the HEADERS carry END_STREAM (an empty body).
+// A path of null leaves out :scheme too, as a CONNECT does. protocol is the
+// :protocol of an extended one. onFrame gets the type, flags and payload of each
+// frame from the server.
 // Resolves with the response body text once the response ends, or null if the
 // stream or the connection is closed without one (always, after a 'reset').
 
@@ -30,15 +33,15 @@ function literal(nameIndex, value) {
     return [ nameIndex, v.length, ...v ];
 }
 
-export async function rawH2Request(port, method, path, steps = []) {
+export async function rawH2Request(port, method, path, steps = [], { protocol, onFrame } = {}) {
     const conn = await tjs.connect('tls', '127.0.0.1', port, { alpn: [ 'h2' ], verifyPeer: false });
     const { readable, writable } = await conn.opened;
     const writer = writable.getWriter();
     const block = new Uint8Array([
         ...literal(2, method), // :method
-        0x87, // :scheme https
-        ...literal(4, path), // :path
+        ...path === null ? [] : [ 0x87 /* :scheme https */, ...literal(4, path) /* :path */ ],
         ...literal(1, `127.0.0.1:${port}`), // :authority
+        ...protocol ? [ 0, 9, ...new TextEncoder().encode(':protocol'), ...literal(0, protocol).slice(1) ] : [],
     ]);
     const headersFlags = FLAG_END_HEADERS | (steps.length ? 0 : FLAG_END_STREAM);
 
@@ -77,6 +80,7 @@ export async function rawH2Request(port, method, path, steps = []) {
                 const payload = buf.subarray(9, 9 + len);
 
                 buf = buf.subarray(9 + len);
+                onFrame?.(type, flags, payload);
 
                 if (type === TYPE_SETTINGS && !(flags & FLAG_ACK)) {
                     await writer.write(h2frame(TYPE_SETTINGS, FLAG_ACK));

@@ -33,18 +33,16 @@ try {
         assert.eq(await rawH2Request(server.port, method, '/'), `${method} ""`, `empty no-CL ${method} body ends`);
     }
 
-    // lws frames a no-CL h2 body only for POST, PUT and PATCH, and drops it
-    // for any other method: such a request must still be answered.
-    let timer;
-    const timeout = new Promise(resolve => {
-        timer = setTimeout(() => resolve('timed out'), 3000);
-    });
-    const deleteWithBody = rawH2Request(server.port, 'DELETE', '/', [ 'hello', 'end' ]);
+    for (const method of [ 'DELETE', 'OPTIONS' ]) {
+        const answer = await rawH2Request(server.port, method, '/', [ 'hello', 'end' ]);
 
-    assert.eq(await Promise.race([ deleteWithBody, timeout ]), 'DELETE ""', 'a no-CL DELETE body does not hang');
-    clearTimeout(timer);
+        assert.eq(answer, `${method} "hello"`, `no-CL ${method} body arrives whole`);
+    }
 
-    assert.eq(calls, 9, 'the handler runs once per request');
+    // A Request with GET can't have a body, so what comes is dropped, but the request is answered.
+    assert.eq(await rawH2Request(server.port, 'GET', '/', [ 'hello', 'end' ]), 'GET ""', 'a no-CL GET body does not hang');
+
+    assert.eq(calls, 11, 'the handler runs once per request');
 } finally {
     await server.close();
 }
