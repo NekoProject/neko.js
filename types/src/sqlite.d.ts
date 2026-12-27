@@ -21,6 +21,29 @@
  * @module neko:sqlite
  */
 declare module 'neko:sqlite'{
+    /**
+     * A prepared statement.
+     *
+     * {@link run} and {@link all} take the values for the parameters of the statement:
+     * one argument for each positional parameter, an array with all of them, or an
+     * object with the named ones. The names include the prefix.
+     *
+     * ```js
+     * db.prepare('SELECT ?, ?').all(1, 'foo');
+     * db.prepare('SELECT ?, ?').all([ 1, 'foo' ]);
+     * db.prepare('SELECT $id, $name').all({ $id: 1, $name: 'foo' });
+     * ```
+     *
+     * A value can be `null`, a boolean, a number, a string, a `bigint` that fits in
+     * 64 bits, or an `ArrayBuffer`, a `SharedArrayBuffer` or a view on one, whose
+     * bytes are stored as a `BLOB`. Anything else throws a `TypeError`. Parameters
+     * without a value are `NULL`.
+     *
+     * Any object that is passed on its own and is neither an array nor a buffer is
+     * taken for named parameters, which are its own enumerable properties. It can be
+     * an instance of a class. A `Date` has no such properties, so it leaves all
+     * parameters `NULL`: convert it to a string or a number.
+     */
     export interface IStatement extends Disposable {
         /**
          * Runs the SQL statement to the end, ignoring any rows it returns. This is

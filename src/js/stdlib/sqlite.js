@@ -165,6 +165,19 @@ const wrapTransaction = (fn, db, { begin, commit, rollback, savepoint, release, 
         }
     };
 
+function isBuffer(value) {
+    return ArrayBuffer.isView(value) || value instanceof ArrayBuffer || value instanceof SharedArrayBuffer;
+}
+
+// An array on its own holds the positional parameters. As in node:sqlite, any
+// other object, whatever its class, holds the named ones, except for buffers.
+function toParams(args) {
+    const [ value ] = args;
+    const isObject = (typeof value === 'object' && value !== null) || typeof value === 'function';
+
+    return args.length === 1 && isObject && !isBuffer(value) ? value : args;
+}
+
 class Statement {
     #stmt;
 
@@ -189,19 +202,11 @@ class Statement {
     }
 
     all(...args) {
-        if (args && args.length === 1 && typeof args[0] === 'object') {
-            args = args[0];
-        }
-
-        return sqlite3.stmt_all(this.#stmt, args);
+        return sqlite3.stmt_all(this.#stmt, toParams(args));
     }
 
     run(...args) {
-        if (args && args.length === 1 && typeof args[0] === 'object') {
-            args = args[0];
-        }
-
-        sqlite3.stmt_run(this.#stmt, args);
+        sqlite3.stmt_run(this.#stmt, toParams(args));
     }
 }
 

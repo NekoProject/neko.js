@@ -402,6 +402,69 @@ static JSValue tjs__stmt2obj(JSContext *ctx, TJSSqlite3Stmt *h) {
     return obj;
 }
 
+/* The engine has no C function that gives access to the bytes of a DataView. */
+static JSValue tjs__dataview_to_uint8array(JSContext *ctx, JSValue v) {
+    JSValue args[] = {
+        JS_GetPropertyStr(ctx, v, "buffer"),
+        JS_GetPropertyStr(ctx, v, "byteOffset"),
+        JS_GetPropertyStr(ctx, v, "byteLength"),
+    };
+    JSValue array = JS_EXCEPTION;
+
+    if (!JS_IsException(args[0]) && !JS_IsException(args[1]) && !JS_IsException(args[2])) {
+        array = JS_NewTypedArray(ctx, countof(args), args, JS_TYPED_ARRAY_UINT8);
+    }
+
+    for (int i = 0; i < countof(args); i++) {
+        JS_FreeValue(ctx, args[i]);
+    }
+
+    return array;
+}
+
+static JSValue tjs__sqlite3_bind_object(JSContext *ctx, sqlite3_stmt *stmt, int idx, JSValue v) {
+    if (JS_IsDataView(v)) {
+        JSValue array = tjs__dataview_to_uint8array(ctx, v);
+        if (JS_IsException(array)) {
+            return array;
+        }
+        JSValue ret = tjs__sqlite3_bind_object(ctx, stmt, idx, array);
+        JS_FreeValue(ctx, array);
+        return ret;
+    }
+
+    bool is_view = JS_GetTypedArrayType(v) >= 0;
+    size_t offset = 0;
+    size_t len = 0;
+    size_t size;
+    JSValue buffer = is_view ? JS_GetTypedArrayBuffer(ctx, v, &offset, &len, NULL) : JS_DupValue(ctx, v);
+    if (JS_IsException(buffer)) {
+        return buffer;
+    }
+
+    const uint8_t *data = JS_GetArrayBuffer(ctx, &size, buffer);
+    JS_FreeValue(ctx, buffer);
+    if (JS_HasException(ctx)) {
+        if (is_view || JS_IsArrayBuffer(v)) {
+            return JS_EXCEPTION;
+        }
+        return JS_ThrowTypeError(ctx, "Invalid bound parameter type at position %d", idx);
+    }
+
+    if (!is_view) {
+        len = size;
+    }
+
+    /* An empty buffer may have no memory, and a NULL pointer would bind NULL. */
+    int r = len == 0 ? sqlite3_bind_zeroblob(stmt, idx, 0)
+                     : sqlite3_bind_blob64(stmt, idx, data + offset, len, SQLITE_TRANSIENT);
+    if (r != SQLITE_OK) {
+        return tjs_throw_sqlite3_errno(ctx, r);
+    }
+
+    return JS_UNDEFINED;
+}
+
 static JSValue tjs__sqlite3_bind_param(JSContext *ctx, sqlite3_stmt *stmt, int idx, JSValue v) {
     int r;
 
@@ -446,16 +509,8 @@ static JSValue tjs__sqlite3_bind_param(JSContext *ctx, sqlite3_stmt *stmt, int i
             CHECK_RET(r);
             break;
         }
-        case JS_TAG_OBJECT: {
-            size_t len = 0;
-            uint8_t *x = JS_GetUint8Array(ctx, &len, v);
-            if (!x) {
-                return JS_EXCEPTION;
-            }
-            r = sqlite3_bind_blob(stmt, idx, x, len, SQLITE_TRANSIENT);
-            CHECK_RET(r);
-            break;
-        }
+        case JS_TAG_OBJECT:
+            return tjs__sqlite3_bind_object(ctx, stmt, idx, v);
         case JS_TAG_INT: {
             int64_t x;
             r = JS_ToInt64(ctx, &x, v);
