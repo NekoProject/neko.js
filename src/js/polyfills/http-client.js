@@ -238,16 +238,26 @@ class HttpClient {
                             return;
                         }
 
+                        let target;
+
                         // Resolve relative URLs.
                         try {
-                            location = new URL(location, this.#url).href;
+                            target = new URL(location, this.#url);
                         } catch {
                             this._oncomplete?.('REDIRECT_FAILED');
 
                             return;
                         }
 
-                        this.#url = location;
+                        // Removed for good, not just for this hop: a later redirect
+                        // back to the original origin must not get it either.
+                        // https://fetch.spec.whatwg.org/#http-redirect-fetch
+                        if (target.origin !== new URL(this.#url).origin) {
+                            this.#headers = this.#headers.filter(
+                                ([ name ]) => name.toLowerCase() !== 'authorization');
+                        }
+
+                        this.#url = target.href;
 
                         // 301/302/303: change method to GET, drop body.
                         if (status === 301 || status === 302 || status === 303) {
