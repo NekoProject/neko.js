@@ -166,6 +166,10 @@ class ReadlineInterface {
     // --- Public methods ---
 
     addHistoryEntry(str) {
+        if (this.#historySize === 0) {
+            return;
+        }
+
         str = str.trimEnd();
 
         if (!str) {

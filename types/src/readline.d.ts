@@ -101,6 +101,7 @@ declare module 'neko:readline' {
          * Add an entry to the history.
          *
          * The entry is trimmed and deduplicated against the last history entry.
+         * Does nothing if `historySize` is 0.
          *
          * @param entry The history entry to add.
          */
