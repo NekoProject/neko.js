@@ -32,7 +32,7 @@ ac.abort();
 try {
     const results = await withWatchdog(Promise.all([ leader, ...others ]), 'fetches');
 
-    assert.eq(results[0], 'AbortError: Aborted', 'the leader was aborted');
+    assert.eq(results[0], String(ac.signal.reason), 'the leader was aborted');
     assert.eq(results.slice(1).join(','), followers.map(p => `ok ${p}`).join(','), 'every follower got its body');
 } finally {
     await server.close();

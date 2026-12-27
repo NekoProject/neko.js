@@ -102,7 +102,7 @@ async function abortedFetch(url) {
     const elapsed = performance.now() - t0;
 
     assert.ok(error, 'AbortSignal.timeout() rejected the fetch');
-    assert.ok([ 'AbortError', 'TimeoutError' ].includes(error.name), `fetch rejected with ${error.name}`);
+    assert.eq(error.name, 'TimeoutError', 'fetch rejected with the signal reason');
     assert.ok(elapsed < 5000, `the abort ended the wait in ~1 s (${Math.round(elapsed)} ms)`);
 }
 

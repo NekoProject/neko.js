@@ -24,7 +24,7 @@ for (const abortAfter of [ 0, 60 ]) {
 
     const results = await withWatchdog(Promise.all([ leader, ...others ]), what);
 
-    assert.eq(results[0], 'AbortError: Aborted', `${what}: the leader was aborted`);
+    assert.eq(results[0], String(ac.signal.reason), `${what}: the leader was aborted`);
     assert.eq(results.slice(1).join(','), followers.map(p => `ok ${p}`).join(','), `${what}: every follower got its body`);
 
     for (const p of followers) {

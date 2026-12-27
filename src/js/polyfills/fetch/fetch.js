@@ -65,6 +65,14 @@ function fetchDataURI(url) {
     }));
 }
 
+// A failing request body stream aborts the client too. The signal has no reason
+// then, and rejecting with undefined would hide the failure.
+function abortError(signal) {
+    const reason = signal?.reason;
+
+    return reason === undefined ? new DOMException('Aborted', 'AbortError') : reason;
+}
+
 // Keep strong references to active clients to prevent premature GC
 const activeClients = new Set();
 
@@ -149,44 +157,32 @@ function sendRequest(request, init, opts) {
             }
 
             if (error) {
-                const isAbort = error === 'ABORTED';
-                const isTimeout = error === 'TIMED_OUT';
+                let failure;
 
-                let msg;
-
-                if (reason) {
-                    msg = `Network request failed: ${reason}`;
-                } else if (isTimeout) {
-                    msg = 'Network request timed out';
+                if (error === 'ABORTED') {
+                    failure = abortError(request.signal);
+                } else if (reason) {
+                    failure = new TypeError(`Network request failed: ${reason}`);
+                } else if (error === 'TIMED_OUT') {
+                    failure = new TypeError('Network request timed out');
                 } else {
-                    msg = 'Network request failed';
+                    failure = new TypeError('Network request failed');
                 }
 
                 if (!responseResolved) {
                     if (streamController) {
                         try {
-                            streamController.error(isAbort
-                                ? new DOMException('Aborted', 'AbortError')
-                                : new TypeError(msg));
+                            streamController.error(failure);
                         } catch (_e) { /* already errored/closed */ }
 
                         streamController = null;
                     }
 
                     setTimeout(function() {
-                        if (isAbort) {
-                            reject(new DOMException('Aborted', 'AbortError'));
-                        } else {
-                            reject(new TypeError(msg));
-                        }
+                        reject(failure);
                     }, 0);
                 } else if (streamController) {
-                    if (isAbort) {
-                        streamController.error(new DOMException('Aborted', 'AbortError'));
-                    } else {
-                        streamController.error(new TypeError(msg));
-                    }
-
+                    streamController.error(failure);
                     streamController = null;
                 }
             } else {
@@ -229,7 +225,7 @@ function sendRequest(request, init, opts) {
             if (request.signal.aborted) {
                 request.signal.removeEventListener('abort', abortClient);
                 activeClients.delete(client);
-                reject(new DOMException('Aborted', 'AbortError'));
+                reject(abortError(request.signal));
 
                 return;
             }
@@ -307,7 +303,7 @@ export function fetch(input, init) {
         const { signal } = request;
 
         if (signal && signal.aborted) {
-            return reject(new DOMException('Aborted', 'AbortError'));
+            return reject(abortError(signal));
         }
 
         // The body is read asynchronously before the request is handed to
@@ -315,7 +311,7 @@ export function fetch(input, init) {
         // tick as fetch()) must be caught here; sendRequest() only starts
         // listening right before opening the connection.
         function onEarlyAbort() {
-            reject(new DOMException('Aborted', 'AbortError'));
+            reject(abortError(signal));
         }
 
         signal?.addEventListener('abort', onEarlyAbort);
@@ -330,7 +326,7 @@ export function fetch(input, init) {
             signal?.removeEventListener('abort', onEarlyAbort);
 
             if (signal?.aborted) {
-                const error = new DOMException('Aborted', 'AbortError');
+                const error = abortError(signal);
 
                 if (streaming) {
                     request.body.cancel(error).catch(() => {});
