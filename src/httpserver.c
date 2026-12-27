@@ -222,6 +222,18 @@ static void tjs_http_req_remove(TJSHttpServer *s, TJSHttpRequest *req) {
     }
 }
 
+/* Drop a WebSocket whose handshake did not get to its end. */
+static void tjs_http_drop_pending_upgrade(TJSHttpServer *s, struct lws *wsi) {
+    TJSWsConnection *ws = NULL;
+    HASH_FIND_PTR(s->pending_upgrades, &wsi, ws);
+    if (ws) {
+        HASH_DEL(s->pending_upgrades, ws);
+        JSValue this_val = ws->this_val;
+        ws->this_val = JS_UNDEFINED;
+        JS_FreeValue(ws->ctx, this_val);
+    }
+}
+
 static void tjs_wsconn_finalizer(JSRuntime *rt, JSValue val) {
     TJSWsConnection *ws = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_WSCONN));
     if (ws) {
@@ -797,6 +809,7 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             case LWS_CALLBACK_WS_PEER_INITIATED_CLOSE:
             case LWS_CALLBACK_CLOSED:
             case LWS_CALLBACK_CLOSED_HTTP:
+            case LWS_CALLBACK_WSI_DESTROY:
             case LWS_CALLBACK_PROTOCOL_DESTROY:
                 break;
             default:
@@ -1137,6 +1150,12 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             tjs_http_req_remove(s, req);
             return must_close ? -1 : 0;
         }
+
+        case LWS_CALLBACK_WSI_DESTROY:
+            /* The handshake can fail after the handler took the upgrade. Another
+             * connection may get the address of this one. */
+            tjs_http_drop_pending_upgrade(s, wsi);
+            return 0;
 
         case LWS_CALLBACK_CLOSED_HTTP: {
             TJSHttpRequest *req = (TJSHttpRequest *) lws_wsi_user(wsi);
