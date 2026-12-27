@@ -97,9 +97,11 @@ declare global {
              * Compiles the provided code into bytecode ready to be evaluated or serialized.
              *
              * @param code The code to be compiled.
+             * @param moduleName Name of the module, which its relative imports resolve against.
+             * It can't start with `tjs:`, which is reserved for builtin modules.
              * @returns The compiled code.
              */
-            compile: (code: Uint8Array) => CompiledCode;
+            compile: (code: Uint8Array, moduleName?: string) => CompiledCode;
 
             /**
              * Serializes the compiled code into something that can be easily written to a file.

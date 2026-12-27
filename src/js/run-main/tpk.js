@@ -62,7 +62,7 @@ export async function runTpk(exef, exeSize) {
     }
 
     const buildId = new TextDecoder().decode(uuidBuf);
-    const cacheDir = path.join(getTjsHome(), TPK_CACHE_DIR, buildId);
+    const cacheDir = path.resolve(getTjsHome(), TPK_CACHE_DIR, buildId);
 
     let needsExtract = true;
 

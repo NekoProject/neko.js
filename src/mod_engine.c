@@ -103,6 +103,13 @@ static JSValue tjs_compile(JSContext *ctx, JSValue this_val, int argc, JSValue *
         js_free(ctx, buf);
         return JS_EXCEPTION;
     }
+    /* The module normalizer lets modules with such a name import tjs:internal/. */
+    if (strncmp(module_name, "tjs:", 4) == 0) {
+        JS_ThrowTypeError(ctx, "module name '%s' is reserved for builtin modules", module_name);
+        JS_FreeCString(ctx, module_name);
+        js_free(ctx, buf);
+        return JS_EXCEPTION;
+    }
     int eval_flags = JS_EVAL_FLAG_COMPILE_ONLY | JS_EVAL_TYPE_MODULE;
     JSValue obj = JS_Eval(ctx, (const char *) buf, len, module_name, eval_flags);
     JS_FreeCString(ctx, module_name);

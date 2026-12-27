@@ -498,7 +498,8 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
      * other tjs: modules (the bundled polyfills/bootstrap/run-main/
      * run-repl/worker-bootstrap bundles, the stdlib tjs: modules, and the
      * synthesized internal modules — all of which carry a 'tjs:' module
-     * name). User files have file:// or http(s):// URLs and never match. */
+     * name). User code must never get such a name: compile() refuses it, and
+     * a file that is run goes by its absolute path. */
     if (tjs__is_internal_module(name)) {
         if (base_name && strncmp(base_name, "tjs:", 4) != 0) {
             tjs__throw_internal_module(ctx, name);
