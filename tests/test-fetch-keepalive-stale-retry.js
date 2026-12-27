@@ -87,16 +87,18 @@ for (const method of [ 'POST', 'PATCH' ]) {
     }
 }
 
-// (c) Requests queued behind the leader: the first one is handed the leader's
-// connection after its response, just as the server closes it.
+// (c) Several requests at once: the first one is given the leader's connection
+// after its response, just as the server closes it, the others open their own.
 {
     const s = await startStaleKeepAliveServer();
 
     try {
-        const paths = [ '/leader', '/f1', '/f2', '/f3' ];
-        const results = await withWatchdog(Promise.all(paths.map(p => settle(fetch(s.base + p)))), 'queued');
+        assert.eq(await withWatchdog(settle(fetch(`${s.base}/leader`)), 'leader'), '200 ok /leader');
 
-        assert.eq(results.join(','), paths.map(p => `200 ok ${p}`).join(','), 'every queued fetch succeeded');
+        const paths = [ '/f1', '/f2', '/f3' ];
+        const results = await withWatchdog(Promise.all(paths.map(p => settle(fetch(s.base + p)))), 'at once');
+
+        assert.eq(results.join(','), paths.map(p => `200 ok ${p}`).join(','), 'every fetch succeeded');
 
         await withWatchdog(s.staleDone, 'stale connection');
 
@@ -107,11 +109,11 @@ for (const method of [ 'POST', 'PATCH' ]) {
         assert.eq(leader.length, 1, '/leader reached the server once');
         assert.eq(leader[0].connIndex, 0, '/leader went out on the first connection');
 
-        for (const p of paths.slice(1)) {
+        for (const p of paths) {
             assert.eq(requests.filter(r => r.path === p && r.connIndex > 0).length, 1, `${p} reached a fresh connection once`);
         }
 
-        assert.ok(stale.length <= 1, 'at most one queued request was written to the stale connection');
+        assert.ok(stale.length <= 1, 'at most one request was written to the stale connection');
 
         for (const r of stale) {
             assert.ok(requests.some(f => f.path === r.path && f.connIndex > 0), `${r.path} was resent after the stale write`);

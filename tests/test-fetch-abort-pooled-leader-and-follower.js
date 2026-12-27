@@ -4,35 +4,31 @@
 // still succeed.
 import assert from 'tjs:assert';
 
-import { startDelayedServer, withWatchdog } from './helpers/delayed-h1-server.js';
+import { withWatchdog } from './helpers/delayed-h1-server.js';
+import { startHeldHandshakeServer } from './helpers/held-handshake-server.js';
 
-const { server, base } = await startDelayedServer(() => 100);
 const settle = p => p.then(r => r.text()).then(t => t, e => e.name);
 const later = {
     'same tick': fn => fn(),
     microtask: fn => queueMicrotask(fn),
     'timeout 0': fn => setTimeout(fn, 0),
-    'timeout 5': fn => setTimeout(fn, 5),
+    'timeout 2': fn => setTimeout(fn, 2),
 };
 
 for (const [ when, schedule ] of Object.entries(later)) {
-    for (const leaderAbortAfter of [ 0, 40 ]) {
-        const what = `leader aborted after ${leaderAbortAfter} ms, follower ${when}`;
-        const leaderAc = new AbortController();
-        const followerAc = new AbortController();
-        const leader = settle(fetch(`${base}/leader`, { signal: leaderAc.signal }));
-        const f1 = settle(fetch(`${base}/f1`));
-        const f2 = settle(fetch(`${base}/f2`, { signal: followerAc.signal }));
-        const f3 = settle(fetch(`${base}/f3`));
+    const { base, state, close } = await startHeldHandshakeServer();
+    const leaderAc = new AbortController();
+    const followerAc = new AbortController();
+    const get = (path, signal) => settle(fetch(base + path, { allowInsecure: true, signal }));
+    const all = [ get('/leader', leaderAc.signal), get('/f1'), get('/f2', followerAc.signal), get('/f3') ];
 
-        await new Promise(r => setTimeout(r, leaderAbortAfter));
-        leaderAc.abort();
-        schedule(() => followerAc.abort());
+    await state.handshaking;
+    leaderAc.abort();
+    schedule(() => followerAc.abort());
 
-        const results = await withWatchdog(Promise.all([ leader, f1, f2, f3 ]), what);
+    const results = await withWatchdog(Promise.all(all), when);
 
-        assert.eq(results.join(','), 'AbortError,ok /f1,AbortError,ok /f3', what);
-    }
+    assert.eq(results.join(','), 'AbortError,ok /f1,AbortError,ok /f3', `follower aborted: ${when}`);
+
+    await close();
 }
-
-await server.close();

@@ -24,7 +24,7 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 | [Encoding API](https://developer.mozilla.org/en-US/docs/Web/API/Encoding_API) | `TextEncoder` / `TextDecoder`, plus the streaming [`TextEncoderStream`](https://developer.mozilla.org/en-US/docs/Web/API/TextEncoderStream) / [`TextDecoderStream`](https://developer.mozilla.org/en-US/docs/Web/API/TextDecoderStream) |
 | [EventSource](https://developer.mozilla.org/en-US/docs/Web/API/EventSource) | Server-Sent Events over `fetch`; no CORS (`withCredentials` is a no-op) |
 | [EventTarget](https://developer.mozilla.org/en-US/docs/Web/API/EventTarget) | |
-| [fetch](https://fetch.spec.whatwg.org/) | |
+| [fetch](https://fetch.spec.whatwg.org/) | See [HTTP connections](#http-connections) |
 | [File](https://developer.mozilla.org/en-US/docs/Web/API/File) | |
 | [FileReader](https://developer.mozilla.org/en-US/docs/Web/API/FileReader) | |
 | [FormData](https://developer.mozilla.org/en-US/docs/Web/API/FormData) | |
@@ -44,6 +44,14 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 | [WebSocketStream](https://developer.mozilla.org/en-US/docs/Web/API/WebSocketStream) | [Extensions](#websocket--websocketstream-headers) |
 | [Web Workers](https://developer.mozilla.org/en-US/docs/Web/API/Worker) | Structured-clone messaging with transferables (`ArrayBuffer`, `MessagePort`) |
 | [XMLHttpRequest](https://developer.mozilla.org/en-US/docs/Web/API/XMLHttpRequest) | |
+
+## HTTP connections
+
+`fetch`, `XMLHttpRequest` and `EventSource` keep connections open for a few seconds and reuse them. Over HTTP/2 and HTTP/3 the requests to a server share one connection.
+
+Over HTTP/1.1 a connection carries one response at a time, so each request made while the others are busy opens another connection. As in Node.js there is no limit on how many: to send many requests to one server, start only so many of them at once.
+
+Each [Worker](https://developer.mozilla.org/en-US/docs/Web/API/Worker) has its own connections.
 
 ## Web Crypto (SubtleCrypto)
 

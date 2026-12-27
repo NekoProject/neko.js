@@ -573,6 +573,9 @@ static struct lws_vhost *tjs__create_client_vhost(TJSRuntime *qrt, const char *n
     vinfo.alpn = "h2,http/1.1";
     vinfo.pt_serv_buf_size = 16384;
     vinfo.max_http_header_data2 = 16384;
+    /* As many HTTP/1.1 connections to a server as there are requests at once,
+     * like Node: none waits behind a response that may never end. */
+    vinfo.client_h1_parallel = 1;
 
     tjs__set_ca_info(qrt, &vinfo);
 

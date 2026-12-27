@@ -1,15 +1,8 @@
 // A streaming fetch whose reader is cancelled on the last chunk of its body,
-// with another fetch to the same origin queued behind it: the cancel aborts the
-// request from inside lws's read of that chunk, so its close is decided just
-// before its transaction completes and lws hands the connection over to the
-// queued request. The retired request must then still be closed and freed
-// (patches/lws-remove-from-sul-clears-close-decided.patch); without the patch
-// lws ignores that close and frees the request only when the runtime exits.
-//
-// The leak itself can't be seen from JS (it is verified under a debugger), so
-// this test pins down the path: both requests go out on one connection, the
-// queued one is served, the cancelled one settles, and the retired request's
-// close runs (under ASAN, safely) on each attempt.
+// with another fetch to the same origin going on: the cancel aborts the request
+// from inside lws's read of that chunk, so its close is decided just before its
+// transaction completes. Both must settle on each attempt, and the close run
+// (under ASAN, safely).
 import assert from 'tjs:assert';
 
 const ATTEMPTS = 5;
@@ -141,7 +134,7 @@ async function attempt(n) {
 
     assert.eq(results.join(','), 'a:10,b:/b-body', `attempt ${n}: results`);
     assert.eq(paths.join(','), '/a,/b', `attempt ${n}: paths`);
-    assert.eq(connections, 1, `attempt ${n}: /b was queued on /a's connection`);
+    assert.eq(connections, 2, `attempt ${n}: a connection for each`);
 
     await server.close();
 }

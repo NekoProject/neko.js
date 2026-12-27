@@ -3,10 +3,11 @@
 // waiting behind it, which was never sent, gets a connection of its own.
 import assert from 'tjs:assert';
 
-import { startDelayedServer, withWatchdog } from './helpers/delayed-h1-server.js';
+import { withWatchdog } from './helpers/delayed-h1-server.js';
+import { startHeldHandshakeServer } from './helpers/held-handshake-server.js';
 
-// The leader's response comes too late for its timeout; the follower's is prompt.
-const { server, base, state } = await startDelayedServer(path => (path === '/leader' ? 2000 : 50));
+// The TLS handshake of the leader does not get on.
+const { base, state, close } = await startHeldHandshakeServer();
 
 const leader = new Promise(resolve => {
     const xhr = new XMLHttpRequest();
@@ -19,10 +20,9 @@ const leader = new Promise(resolve => {
     xhr.send();
 });
 
-// Let the leader's request go out first, so the fetch queues behind it.
-await new Promise(r => setTimeout(r, 50));
+await state.handshaking;
 
-const follower = fetch(`${base}/follower`).then(r => r.text(), e => `${e.name}: ${e.message}`);
+const follower = fetch(`${base}/follower`, { allowInsecure: true }).then(r => r.text(), e => `${e.name}: ${e.message}`);
 
 try {
     const [ l, f ] = await withWatchdog(Promise.all([ leader, follower ]), 'requests');
@@ -31,5 +31,5 @@ try {
     assert.eq(f, 'ok /follower', 'the queued fetch got its body');
     assert.eq(state.connections, 2, 'the queued fetch went out on a connection of its own');
 } finally {
-    await server.close();
+    await close();
 }

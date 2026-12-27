@@ -388,11 +388,11 @@ static bool httpclient_method_is_idempotent(const char *method) {
  * it failed on (a request on its own new connection is never retried).
  *
  * 1. A request issued while another one to the same origin is setting up its
- *    connection (or, on h1, still waiting for its response) is queued on that
- *    request's wsi. When that request's connection closes for any reason
- *    (abort, timeout, peer reset), lws closes everything queued on it, although
- *    none of it was sent, and tells each one CLOSED_CLIENT_HTTP. lws never
- *    asked for its headers: nothing went out on the wire. A request that
+ *    TLS connection is queued on that request's wsi, since they can share it if
+ *    it turns out to be h2. When that request's connection closes for any
+ *    reason (abort, timeout, peer reset), lws closes everything queued on it,
+ *    although none of it was sent, and tells each one CLOSED_CLIENT_HTTP. lws
+ *    never asked for its headers: nothing went out on the wire. A request that
  *    failed before lws asked for its headers on a connection of its own (DNS)
  *    is told CLIENT_CONNECTION_ERROR instead, and is not retried.
  *
@@ -1366,8 +1366,8 @@ static int tjs_httpclient_connect(TJSHttpClient *h) {
      * cross-origin one. */
     /* LCCSCF_PIPELINE opts this connection into lws's client connection pool:
      * requests to the same endpoint (address+port+tls, per vhost) reuse a warm
-     * connection instead of a fresh TCP+TLS handshake each time — h1 pipelines
-     * sequentially, h2 multiplexes streams. Without it lws also sends
+     * connection instead of a fresh TCP+TLS handshake each time — on h1 one that
+     * is idle, h2 multiplexes streams. Without it lws also sends
      * "Connection: close" on every request.
      *
      * A streaming (unknown-length) request body is sent chunked over h1, and a

@@ -1,12 +1,15 @@
 // Raw keep-alive HTTP/1.1 server answering each request with "ok <path>" after
 // delayFor(path) ms. Counts the connections it accepts and the paths it sees.
+// The response to /stream never ends. Each also waits for beforeReply(), if
+// given.
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-export async function startDelayedServer(delayFor) {
+export async function startDelayedServer(delayFor, beforeReply) {
     const server = await tjs.listen('tcp', '127.0.0.1', 0);
     const { readable, localPort } = await server.opened;
     const state = { connections: 0, paths: [] };
+    const conns = [];
 
     (async () => {
         const reader = readable.getReader();
@@ -25,14 +28,21 @@ export async function startDelayedServer(delayFor) {
             }
 
             state.connections++;
-            handleConnection(accepted.value, state, delayFor);
+            conns.push(accepted.value);
+            handleConnection(accepted.value, state, delayFor, beforeReply);
         }
     })();
 
-    return { server, base: `http://127.0.0.1:${localPort}`, state };
+    // Also ends the connections that the client keeps open for a while.
+    const close = async () => {
+        conns.forEach(conn => conn.close());
+        await server.close();
+    };
+
+    return { base: `http://127.0.0.1:${localPort}`, state, close };
 }
 
-async function handleConnection(conn, state, delayFor) {
+async function handleConnection(conn, state, delayFor, beforeReply) {
     const { readable, writable } = await conn.opened;
     const reader = readable.getReader();
     const writer = writable.getWriter();
@@ -56,6 +66,12 @@ async function handleConnection(conn, state, delayFor) {
                 buf = buf.slice(idx + 4);
                 state.paths.push(path);
                 await new Promise(r => setTimeout(r, delayFor(path)));
+                await beforeReply?.();
+
+                if (path === '/stream') {
+                    await writer.write(encoder.encode('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\npart\r\n'));
+                    continue;
+                }
 
                 const body = `ok ${path}`;
 

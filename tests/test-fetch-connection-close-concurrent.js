@@ -1,7 +1,6 @@
-// Fetches issued in the same tick to one origin are queued on the first one's
-// connection. When that connection's response says it won't be kept alive
-// ("Connection: close", or an HTTP/1.0 status line), the queued requests must
-// be restarted on connections of their own and succeed, not left hanging.
+// Fetches issued in the same tick to a server that keeps no connection alive
+// ("Connection: close", or an HTTP/1.0 status line) must each get a connection
+// of their own and succeed, not be left hanging.
 import assert from 'tjs:assert';
 
 const encoder = new TextEncoder();

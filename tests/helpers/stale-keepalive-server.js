@@ -117,9 +117,6 @@ async function handleConnection(conn, connIndex, state, mode) {
                 continue;
             }
 
-            // Give requests issued in the same tick time to queue on this connection.
-            await new Promise(r => setTimeout(r, 10));
-
             const text = `ok ${path}`;
             const head = `HTTP/1.1 200 OK\r\nContent-Length: ${text.length}\r\n\r\n`;
 
