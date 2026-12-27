@@ -138,6 +138,7 @@ export function initBody(target, body) {
         } else {
             size = source.byteLength;
             stream = new ReadableStream({
+                type: 'bytes',
                 start(controller) {
                     if (size > 0) {
                         controller.enqueue(source);

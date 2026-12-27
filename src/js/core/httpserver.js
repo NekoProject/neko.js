@@ -131,6 +131,8 @@ class Server {
                     controller.error(new TypeError('Request body aborted'));
                 } else {
                     controller.close();
+                    // A BYOB read that waits only ends once it is answered.
+                    controller.byobRequest?.respond(0);
                 }
 
                 this.#streamControllers.delete(requestId);
@@ -251,6 +253,7 @@ class Server {
             if (method !== 'GET' && method !== 'HEAD') {
                 if (isStreaming) {
                     body = new ReadableStream({
+                        type: 'bytes',
                         start: controller => {
                             this.#streamControllers.set(requestId, controller);
                         },

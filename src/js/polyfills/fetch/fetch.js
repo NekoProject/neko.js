@@ -235,6 +235,7 @@ function sendRequest(request, opts) {
             // https://fetch.spec.whatwg.org/#concept-main-fetch
             if (request.method !== 'HEAD' && !nullBodyStatuses.has(responseStatus)) {
                 responseBody = new ReadableStream({
+                    type: 'bytes',
                     start(controller) {
                         streamController = controller;
                     },
@@ -293,6 +294,8 @@ function sendRequest(request, opts) {
             } else {
                 if (streamController) {
                     streamController.close();
+                    // A BYOB read that waits only ends once it is answered.
+                    streamController.byobRequest?.respond(0);
                     streamController = null;
                 }
             }
