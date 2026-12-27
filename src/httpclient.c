@@ -420,9 +420,10 @@ static bool httpclient_should_retry(TJSHttpClient *h, enum lws_callback_reasons 
 }
 
 /* The one failure that says the server has not processed the request, nor will:
- * REFUSED_STREAM (RFC 9113 §8.7), H3_REQUEST_REJECTED (RFC 9114 §4.1.1), or a
- * GOAWAY that leaves the request out. After any other it may have been carried
- * out. */
+ * REFUSED_STREAM (RFC 9113 §8.7), H3_REQUEST_REJECTED (RFC 9114 §4.1.1), a
+ * GOAWAY that leaves the request out, or an h3 connection closed before the
+ * server's side of the handshake was done. After any other it may have been
+ * carried out. */
 static bool httpclient_refused(TJSHttpClient *h, struct lws *wsi) {
     return !h->got_response && lws_h2_get_peer_rst_status(wsi) == H2_ERR_REFUSED_STREAM;
 }
