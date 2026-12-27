@@ -1323,7 +1323,9 @@ static int tjs_httpclient_connect(TJSHttpClient *h) {
     cci.port = uri->port;
     cci.path = full_path;
     cci.host = host_hdr;
-    cci.origin = uri->host;
+    /* cci.origin stays unset: lws would send it as an Origin header, which is
+     * for a browser to send, and which makes servers take the request for a
+     * cross-origin one. */
     /* LCCSCF_PIPELINE opts this connection into lws's client connection pool:
      * requests to the same endpoint (address+port+tls, per vhost) reuse a warm
      * connection instead of a fresh TCP+TLS handshake each time — h1 pipelines
@@ -1349,7 +1351,8 @@ static int tjs_httpclient_connect(TJSHttpClient *h) {
      * connection too, so it can't be queued behind, fail with, or race the
      * idle close of another connection again. */
     cci.ssl_connection = (use_ssl ? LCCSCF_USE_SSL : 0) | h->ssl_flags | LCCSCF_HTTP_NO_FOLLOW_REDIRECT |
-                         LCCSCF_H2_QUIRK_OVERFLOWS_TXCR | LCCSCF_H2_QUIRK_NGHTTP2_END_STREAM |
+                         LCCSCF_HTTP_NO_CACHE_CONTROL | LCCSCF_H2_QUIRK_OVERFLOWS_TXCR |
+                         LCCSCF_H2_QUIRK_NGHTTP2_END_STREAM |
                          (h->streaming || h->conn_close || h->retried ? 0 : LCCSCF_PIPELINE);
     cci.method = h->method;
     cci.local_protocol_name = TJS_LWS_HTTP_PROTOCOL_NAME;
