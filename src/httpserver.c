@@ -57,6 +57,7 @@ typedef struct {
  * (a request is a stream of its connection, and takes the mux response write
  * path); HTTP/3 is additionally distinguished by arriving on the QUIC vhost. */
 typedef enum {
+    TJS_HTTP_1_0,
     TJS_HTTP_1_1,
     TJS_HTTP_2,
     TJS_HTTP_3,
@@ -68,6 +69,8 @@ static const char *tjs_http_version_name(TJSHttpVersion v) {
             return "3";
         case TJS_HTTP_2:
             return "2";
+        case TJS_HTTP_1_0:
+            return "1.0";
         default:
             return "1.1";
     }
@@ -94,8 +97,9 @@ typedef struct TJSHttpRequest {
     bool chunked;          /* body is streamed to JS: it came without a Content-Length */
 
     /* Response state. */
-    bool responded; /* the head of the response was written */
-    bool failed;    /* tjs_http_response_failed() has run for this request */
+    bool h10_keep_alive; /* an HTTP/1.0 client asked to keep the connection */
+    bool responded;      /* the head of the response was written */
+    bool failed;         /* tjs_http_response_failed() has run for this request */
     bool streaming;
     bool chunked_response; /* streaming response framed with Transfer-Encoding: chunked */
     struct list_head pending_writes;
@@ -464,7 +468,12 @@ static bool tjs_http_is_mux(struct lws *wsi) {
 
 static TJSHttpVersion tjs_http_get_version(TJSHttpServer *s, struct lws *wsi) {
     if (!tjs_http_is_mux(wsi)) {
-        return TJS_HTTP_1_1;
+        char version[16];
+
+        /* lws refuses what isn't HTTP/1.x, and answers a later one as 1.1. */
+        return lws_hdr_copy(wsi, version, sizeof(version), WSI_TOKEN_HTTP) > 0 && !strcmp(version, "HTTP/1.0")
+                   ? TJS_HTTP_1_0
+                   : TJS_HTTP_1_1;
     }
     return s->quic_vhost && lws_get_vhost(wsi) == s->quic_vhost ? TJS_HTTP_3 : TJS_HTTP_2;
 }
@@ -1071,6 +1080,13 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             /* Record the version, so the handler can report the protocol and
              * the response takes the mux write path. */
             req->http_version = tjs_http_get_version(s, wsi);
+
+            if (req->http_version == TJS_HTTP_1_0) {
+                char connection[20];
+
+                req->h10_keep_alive = lws_hdr_copy(wsi, connection, sizeof(connection), WSI_TOKEN_CONNECTION) > 0 &&
+                                      !strcasecmp(connection, "keep-alive");
+            }
 
             /* Add to active requests hash table. */
             HASH_ADD(hh, s->active_requests, id, sizeof(req->id), req);
@@ -1788,9 +1804,12 @@ static const char *tjs_http_add_headers(TJSHttpServer *s,
                                         unsigned char *end) {
     struct lws *wsi = req->wsi;
     bool has_content_length = false;
+    bool has_connection = false;
 
     /* A streaming response ends with its stream over HTTP/2 and HTTP/3, and with
-     * the last chunk over HTTP/1.1, so the connection can be used again. */
+     * the last chunk over HTTP/1.1, so the connection can be used again. HTTP/1.0
+     * has no chunks: there it ends with the connection, which
+     * lws_add_http_common_headers() sees to. */
     if (streaming && req->http_version != TJS_HTTP_1_1) {
         if (lws_add_http_common_headers(wsi, (unsigned int) status, NULL, LWS_ILLEGAL_HTTP_CONTENT_LEN, p, end)) {
             return "status";
@@ -1818,6 +1837,8 @@ static const char *tjs_http_add_headers(TJSHttpServer *s,
 
         if (!strcasecmp(h->name, "content-length")) {
             has_content_length = true;
+        } else if (!strcasecmp(h->name, "connection")) {
+            has_connection = true;
         }
 
         if (lws_add_http_header_by_name(wsi,
@@ -1828,6 +1849,13 @@ static const char *tjs_http_add_headers(TJSHttpServer *s,
                                         end)) {
             return h->name;
         }
+    }
+
+    /* An HTTP/1.0 client takes it that the connection closes unless told
+     * otherwise, and may wait for that. */
+    if (!streaming && req->h10_keep_alive && !has_connection &&
+        lws_add_http_header_by_token(wsi, WSI_TOKEN_CONNECTION, (const unsigned char *) "keep-alive", 10, p, end)) {
+        return "connection";
     }
 
     if (!streaming && !has_content_length &&

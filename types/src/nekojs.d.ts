@@ -1153,8 +1153,8 @@ declare global {
             remoteAddress: string;
             /**
             * The HTTP version the request was received over: `"2"` for HTTP/2
-            * (negotiated via ALPN on a TLS connection), `"3"` for HTTP/3 or
-            * `"1.1"` otherwise. A WebSocket upgrade is always `"1.1"`.
+            * (negotiated via ALPN on a TLS connection), `"3"` for HTTP/3,
+            * `"1.0"` for HTTP/1.0 or `"1.1"` otherwise.
             */
             httpVersion: string;
         }
