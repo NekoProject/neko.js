@@ -89,7 +89,7 @@ class WebSocketStream {
 
         this.#url = urlStr;
 
-        const protocols = options.protocols || [];
+        const protocols = options.protocols;
         const headers = options.headers || [];
         const signal = options.signal;
 

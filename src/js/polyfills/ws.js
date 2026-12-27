@@ -1,6 +1,7 @@
 import core from 'tjs:internal/core';
 
 import { defineEventAttribute } from './event-target.js';
+import { isValidHeaderName } from './fetch/headers.js';
 
 const WS = core.WebSocket;
 
@@ -22,7 +23,7 @@ function validateHeaderName(name) {
         throw new TypeError('Header name must be a non-empty string');
     }
 
-    if (/[^\t\x20-\x7e]/.test(name)) {
+    if (!isValidHeaderName(name)) {
         throw new TypeError(`Invalid header name: "${name}"`);
     }
 
@@ -39,6 +40,28 @@ function validateHeaderValue(value) {
     // eslint-disable-next-line no-control-regex
     if (/[\x00-\x08\x0a-\x1f\x7f]/.test(value)) {
         throw new TypeError(`Invalid header value: "${value}"`);
+    }
+}
+
+// Null stands for no protocols, as undefined does.
+function parseProtocols(value) {
+    if (value === undefined || value === null) {
+        return [];
+    }
+
+    const protocols = typeof value === 'object' && Symbol.iterator in value ? [ ...value ] : [ value ];
+
+    return protocols.map(protocol => `${protocol}`);
+}
+
+// A subprotocol is a token, like a header name. They all go into one header, so a
+// line break would let the rest be sent as headers of its own.
+function validateProtocols(protocols) {
+    // Like Node, which does not tell 'a' from 'A' here. The standard does.
+    const unique = new Set(protocols.map(protocol => protocol.toLowerCase()));
+
+    if (unique.size !== protocols.length || !protocols.every(isValidHeaderName)) {
+        throw new DOMException('Invalid Sec-WebSocket-Protocol value', 'SyntaxError');
     }
 }
 
@@ -84,7 +107,7 @@ class WebSocket extends EventTarget {
     #url;
     #readyState;
 
-    constructor(url, protocolsOrOptions = []) {
+    constructor(url, protocolsOrOptions) {
         super();
 
         const parsedUrl = URL.parse(url);
@@ -95,19 +118,12 @@ class WebSocket extends EventTarget {
 
         const urlStr = this.#url = parsedUrl.href;
 
-        let protocols;
-        let headers;
+        const isOptions = protocolsOrOptions !== null && typeof protocolsOrOptions === 'object' &&
+            !(Symbol.iterator in protocolsOrOptions);
+        const headers = isOptions ? protocolsOrOptions.headers : undefined;
+        const protocols = parseProtocols(isOptions ? protocolsOrOptions.protocols : protocolsOrOptions);
 
-        if (typeof protocolsOrOptions === 'string') {
-            protocols = [ protocolsOrOptions ];
-        } else if (Array.isArray(protocolsOrOptions)) {
-            protocols = protocolsOrOptions;
-        } else if (protocolsOrOptions !== null && typeof protocolsOrOptions === 'object') {
-            protocols = protocolsOrOptions.protocols || [];
-            headers = protocolsOrOptions.headers;
-        } else {
-            protocols = [];
-        }
+        validateProtocols(protocols);
 
         const protocolStr = protocols.join(',') || null;
 

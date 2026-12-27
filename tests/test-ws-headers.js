@@ -120,6 +120,12 @@ function getHeaders(ws) {
             headers: { 'X-Test': 'val\x00ue' },
         });
     }, TypeError, 'null byte in value throws');
+
+    assert.throws(() => {
+        new WebSocket(`ws://127.0.0.1:${server.port}`, {
+            headers: { 'Host: example.com, X': 'value' },
+        });
+    }, TypeError, 'header name that is not a token throws');
 }
 
 // Test 8: WebSocketStream with custom headers.
