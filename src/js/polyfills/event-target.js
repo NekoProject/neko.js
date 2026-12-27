@@ -258,51 +258,9 @@ class CustomEvent extends Event {
 
 
 /**
- * Get the immediateStopped flag of a given event.
- * @param {Event} event The event to get.
- * @returns {boolean} The flag to stop propagation immediately.
- * @private
- */
-function isStopped(event) {
-    return pd(event).immediateStopped;
-}
-
-/**
- * Set the current event phase of a given event.
- * @param {Event} event The event to set current target.
- * @param {number} eventPhase New event phase.
- * @returns {void}
- * @private
- */
-function setEventPhase(event, eventPhase) {
-    pd(event).eventPhase = eventPhase;
-}
-
-/**
- * Set the current target of a given event.
- * @param {Event} event The event to set current target.
- * @param {EventTarget|null} currentTarget New current target.
- * @returns {void}
- * @private
- */
-function setCurrentTarget(event, currentTarget) {
-    pd(event).currentTarget = currentTarget;
-}
-
-/**
- * Set a passive listener of a given event.
- * @param {Event} event The event to set current target.
- * @param {Function|null} passiveListener New passive listener.
- * @returns {void}
- * @private
- */
-function setPassiveListener(event, passiveListener) {
-    pd(event).passiveListener = passiveListener;
-}
-
-/**
  * @typedef {object} ListenerNode
- * @property {Function} listener
+ * @property {number} id Grows with every listener added, on any target.
+ * @property {Function|null} listener Null once the listener was removed. A dispatch may still hold the node then.
  * @property {1|2|3} listenerType
  * @property {boolean} passive
  * @property {boolean} once
@@ -348,6 +306,52 @@ function getListeners(eventTarget) {
     return listeners;
 }
 
+let lastNodeId = 0;
+
+/**
+ * Create the node of a new listener, to be added at the end of its list.
+ * @param {Function|object} listener The listener.
+ * @param {1|2|3} listenerType The listener type.
+ * @param {boolean} passive Whether it cannot cancel the event.
+ * @param {boolean} once Whether it is removed when it is called.
+ * @returns {ListenerNode} The node.
+ * @private
+ */
+function createNode(listener, listenerType, passive, once) {
+    return { id: ++lastNodeId, listener, listenerType, passive, once, next: null };
+}
+
+/**
+ * Take a node out of its list. It keeps its own `next`, so that a dispatch which
+ * is at this node finds the way on.
+ * @param {Map<string, ListenerNode>} listeners The listeners of the target.
+ * @param {string} eventName The event name.
+ * @param {ListenerNode} node The node, which must be in the list.
+ * @param {ListenerNode|null} before A node before it to search from, if there is one at hand.
+ * @returns {void}
+ * @private
+ */
+function removeNode(listeners, eventName, node, before) {
+    // It may have been removed itself in the meantime.
+    let prev = before !== null && before.listener !== null ? before : null;
+    let current = prev !== null ? prev.next : listeners.get(eventName);
+
+    while (current !== node) {
+        prev = current;
+        current = current.next;
+    }
+
+    if (prev !== null) {
+        prev.next = node.next;
+    } else if (node.next !== null) {
+        listeners.set(eventName, node.next);
+    } else {
+        listeners.delete(eventName);
+    }
+
+    node.listener = null;
+}
+
 /**
  * Get the property descriptor for the event attribute of a given event.
  * @param {string} eventName The event name to get property descriptor.
@@ -378,36 +382,24 @@ function defineEventAttributeDescriptor(eventName) {
 
             const listeners = getListeners(this);
 
-            // Traverse to the tail while removing old value.
             let prev = null;
             let node = listeners.get(eventName);
 
-            while (node) {
-                if (node.listenerType === ATTRIBUTE) {
-                    // Remove old value.
-                    if (prev !== null) {
-                        prev.next = node.next;
-                    } else if (node.next !== null) {
-                        listeners.set(eventName, node.next);
-                    } else {
-                        listeners.delete(eventName);
-                    }
-                } else {
-                    prev = node;
-                }
-
+            while (node && node.listenerType !== ATTRIBUTE) {
+                prev = node;
                 node = node.next;
             }
 
-            // Add new value.
-            if (listener !== null) {
-                const newNode = {
-                    listener,
-                    listenerType: ATTRIBUTE,
-                    passive: false,
-                    once: false,
-                    next: null,
-                };
+            if (node) {
+                if (listener !== null) {
+                    // A new handler takes the place of the old one, also in a
+                    // dispatch which has not come to it yet.
+                    node.listener = listener;
+                } else {
+                    removeNode(listeners, eventName, node, prev);
+                }
+            } else if (listener !== null) {
+                const newNode = createNode(listener, ATTRIBUTE, false, false);
 
                 if (prev === null) {
                     listeners.set(eventName, newNode);
@@ -519,13 +511,12 @@ class EventTarget {
             ? Boolean(options.capture)
             : Boolean(options);
         const listenerType = capture ? CAPTURE : BUBBLE;
-        const newNode = {
+        const newNode = createNode(
             listener,
             listenerType,
-            passive: optionsIsObj && Boolean(options.passive),
-            once: optionsIsObj && Boolean(options.once),
-            next: null,
-        };
+            optionsIsObj && Boolean(options.passive),
+            optionsIsObj && Boolean(options.once)
+        );
 
         // Set it as the first node if the first node is null.
         let node = listeners.get(eventName);
@@ -583,13 +574,7 @@ class EventTarget {
                 node.listener === listener &&
                 node.listenerType === listenerType
             ) {
-                if (prev !== null) {
-                    prev.next = node.next;
-                } else if (node.next !== null) {
-                    listeners.set(eventName, node.next);
-                } else {
-                    listeners.delete(eventName);
-                }
+                removeNode(listeners, eventName, node, prev);
 
                 return;
             }
@@ -614,9 +599,10 @@ class EventTarget {
         }
 
         const self = this ?? globalThis;
+        const data = pd(event);
 
         // Set the current target.
-        setCurrentTarget(event, self);
+        data.currentTarget = self;
 
         // If listeners aren't registered, terminate.
         const listeners = getListeners(self);
@@ -627,32 +613,38 @@ class EventTarget {
             return true;
         }
 
+        // Listeners added from here on wait for the next dispatch. Their nodes come
+        // last in the list and have a higher id.
+        const lastId = lastNodeId;
+
         // This doesn't process capturing phase and bubbling phase.
         // This isn't participating in a tree.
         let prev = null;
 
-        while (node) {
+        while (node && node.id <= lastId) {
+            const listener = node.listener;
+
+            // Skip a listener which an earlier one removed.
+            if (listener === null) {
+                node = node.next;
+                continue;
+            }
+
             // Remove this listener if it's once
             if (node.once) {
-                if (prev !== null) {
-                    prev.next = node.next;
-                } else if (node.next !== null) {
-                    listeners.set(eventName, node.next);
-                } else {
-                    listeners.delete(eventName);
-                }
+                removeNode(listeners, eventName, node, prev);
             } else {
                 prev = node;
             }
 
             // Call this listener
-            setPassiveListener(event, node.passive ? node.listener : null);
+            data.passiveListener = node.passive ? listener : null;
 
             try {
-                if (typeof node.listener === 'function') {
-                    node.listener.call(self, event);
-                } else if (node.listenerType !== ATTRIBUTE && typeof node.listener.handleEvent === 'function') {
-                    node.listener.handleEvent(event);
+                if (typeof listener === 'function') {
+                    listener.call(self, event);
+                } else if (node.listenerType !== ATTRIBUTE && typeof listener.handleEvent === 'function') {
+                    listener.handleEvent(event);
                 }
             } catch (err) {
                 // Per DOM, a throwing listener must not propagate out of dispatchEvent
@@ -665,16 +657,16 @@ class EventTarget {
             core.drainMicrotasks();
 
             // Break if `event.stopImmediatePropagation` was called.
-            if (isStopped(event)) {
+            if (data.immediateStopped) {
                 break;
             }
 
             node = node.next;
         }
 
-        setPassiveListener(event, null);
-        setEventPhase(event, 0);
-        // setCurrentTarget(event, null); ?
+        data.passiveListener = null;
+        data.eventPhase = 0;
+        // data.currentTarget = null; ?
 
         return !event.defaultPrevented;
     }
