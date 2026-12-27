@@ -468,6 +468,17 @@ static void tjs__pending_rejections_remove(TJSRuntime *qrt, JSContext *ctx, JSVa
     }
 }
 
+static void tjs__pending_rejections_clear(TJSRuntime *qrt, JSContext *ctx) {
+    struct list_head *el, *el1;
+    list_for_each_safe(el, el1, &qrt->pending_rejections) {
+        TJSPendingRejection *pr = list_entry(el, TJSPendingRejection, link);
+        JS_FreeValue(ctx, pr->promise);
+        JS_FreeValue(ctx, pr->reason);
+        list_del(&pr->link);
+        js_free(ctx, pr);
+    }
+}
+
 static void tjs__promise_rejection_tracker(JSContext *ctx,
                                            JSValue promise,
                                            JSValue reason,
@@ -920,16 +931,7 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     }
 
     /* Destroy the JS engine. */
-    {
-        struct list_head *el, *el1;
-        list_for_each_safe(el, el1, &qrt->pending_rejections) {
-            TJSPendingRejection *pr = list_entry(el, TJSPendingRejection, link);
-            JS_FreeValue(qrt->ctx, pr->promise);
-            JS_FreeValue(qrt->ctx, pr->reason);
-            list_del(&pr->link);
-            js_free(qrt->ctx, pr);
-        }
-    }
+    tjs__pending_rejections_clear(qrt, qrt->ctx);
     /* Set again if JS threw during the drain above. */
     JS_FreeValue(qrt->ctx, qrt->uncaught_error);
     JS_FreeContext(qrt->ctx);
@@ -1110,33 +1112,46 @@ void tjs__execute_jobs(JSContext *ctx) {
      * (e.g. Promise.reject(x).catch(fn)) don't spuriously fire events. */
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
-    struct list_head *el, *el1;
-    list_for_each_safe(el, el1, &qrt->pending_rejections) {
-        TJSPendingRejection *pr = list_entry(el, TJSPendingRejection, link);
 
+    /* Listeners can add rejections. Leave those for the next loop iteration, so
+     * that a listener which always rejects another promise can't starve the loop. */
+    size_t remaining = 0;
+    struct list_head *el;
+    list_for_each(el, &qrt->pending_rejections) {
+        remaining++;
+    }
+
+    for (; remaining > 0 && !list_empty(&qrt->pending_rejections); remaining--) {
         if (tjs__has_uncaught_error(qrt)) {
             return;
         }
+
+        /* A listener can handle any pending promise, which frees its entry. So own
+         * this one before running JS, and look up the next one only afterwards. */
+        TJSPendingRejection *pr = list_entry(qrt->pending_rejections.next, TJSPendingRejection, link);
+        JSValue promise = pr->promise;
+        JSValue reason = pr->reason;
+        list_del(&pr->link);
+        js_free(ctx, pr);
 
         /* A terminated worker drops its rejections. Module evaluation turns the
          * interrupt that aborts a busy module body into a rejection of the module
          * promise, so this is where the abort itself usually shows up. */
         if (tjs__worker_terminating(qrt)) {
-            list_del(&pr->link);
-            JS_FreeValue(ctx, pr->promise);
-            JS_FreeValue(ctx, pr->reason);
-            js_free(ctx, pr);
+            JS_FreeValue(ctx, promise);
+            JS_FreeValue(ctx, reason);
             continue;
         }
 
         JSValue event_name = JS_NewString(ctx, "unhandledrejection");
         JSValue args[3];
         args[0] = event_name;
-        args[1] = pr->promise;
-        args[2] = pr->reason;
+        args[1] = promise;
+        args[2] = reason;
 
         JSValue event = JS_CallConstructor(ctx, qrt->builtins.promise_event_ctor, countof(args), args);
         JS_FreeValue(ctx, event_name);
+        JS_FreeValue(ctx, promise);
 
         bool should_abort = false;
 
@@ -1166,18 +1181,7 @@ void tjs__execute_jobs(JSContext *ctx) {
         }
 
         if (should_abort) {
-            JSValue reason = pr->reason;
-            /* Free all pending rejections. */
-            struct list_head *el2, *el3;
-            list_for_each_safe(el2, el3, &qrt->pending_rejections) {
-                TJSPendingRejection *pr2 = list_entry(el2, TJSPendingRejection, link);
-                JS_FreeValue(ctx, pr2->promise);
-                if (pr2 != pr) {
-                    JS_FreeValue(ctx, pr2->reason);
-                }
-                list_del(&pr2->link);
-                js_free(ctx, pr2);
-            }
+            tjs__pending_rejections_clear(qrt, ctx);
             /* In a worker, an unhandled rejection that aborts the runtime should
              * also reach the parent. The 'unhandledrejection' event was already
              * dispatched at the worker global (or could not be constructed), so
@@ -1189,10 +1193,7 @@ void tjs__execute_jobs(JSContext *ctx) {
             return;
         }
 
-        list_del(&pr->link);
-        JS_FreeValue(ctx, pr->promise);
-        JS_FreeValue(ctx, pr->reason);
-        js_free(ctx, pr);
+        JS_FreeValue(ctx, reason);
     }
 }
 
