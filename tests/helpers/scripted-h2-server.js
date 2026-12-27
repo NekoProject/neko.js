@@ -9,6 +9,8 @@
 //   bodyLen   how many bytes of body came
 // onHeaders(req) is called when only its headers are there.
 // credit: false keeps the server from ever extending the client's send window.
+// maxStreams: how many streams the client may have open at once.
+// The state it returns has resets, the streams the client reset, as { sid, error }.
 
 import cert from '../fixtures/server-cert.pem' with { type: 'text' };
 import key from '../fixtures/server-key.pem' with { type: 'text' };
@@ -19,6 +21,7 @@ const DATA = 0x0;
 const HEADERS = 0x1;
 const RST_STREAM = 0x3;
 const SETTINGS = 0x4;
+const MAX_CONCURRENT_STREAMS = 0x3;
 const GOAWAY = 0x7;
 const WINDOW_UPDATE = 0x8;
 const ACK = 0x1;
@@ -65,7 +68,7 @@ export const indexedName = (i, value) => [ 0x40 | i, ...string(value) ];
 export const headers = (sid, fields, end = false, code = 200) => frame(HEADERS, END_HEADERS | (end ? END_STREAM : 0), sid,
     new Uint8Array([ ...code ? [ 0x08, ...string(String(code)) ] : [], ...fields.flat() ]));
 
-export async function createScriptedH2Server({ onHeaders, onRequest, credit = true }) {
+export async function createScriptedH2Server({ onHeaders, onRequest, credit = true, maxStreams }) {
     const server = await neko.listen('tls', '127.0.0.1', 0, { cert, key, alpn: [ 'h2' ] });
     const { readable, localPort } = await server.opened;
     const sockets = [];
@@ -73,6 +76,7 @@ export async function createScriptedH2Server({ onHeaders, onRequest, credit = tr
         url: `https://127.0.0.1:${localPort}/`,
         requests: 0,
         connections: 0,
+        resets: [],
         close: () => [ server, ...sockets ].forEach(s => s.close()),
     };
 
@@ -89,7 +93,9 @@ export async function createScriptedH2Server({ onHeaders, onRequest, credit = tr
         let buf = new Uint8Array(0);
         let skip = PREFACE_LEN;
 
-        conn.send(frame(SETTINGS, 0, 0));
+        conn.send(frame(SETTINGS, 0, 0, maxStreams === undefined
+            ? undefined
+            : new Uint8Array([ 0, MAX_CONCURRENT_STREAMS, ...u32(maxStreams) ])));
 
         while (true) {
             const { value, done } = await reader.read();
@@ -138,6 +144,8 @@ export async function createScriptedH2Server({ onHeaders, onRequest, credit = tr
                     if (credit && len) {
                         conn.send(windowUpdate(0, len), windowUpdate(sid, len));
                     }
+                } else if (type === RST_STREAM) {
+                    state.resets.push({ sid, error: new DataView(payload.slice().buffer).getUint32(0) });
                 }
 
                 if ((type === HEADERS || type === DATA) && (flags & END_STREAM)) {
