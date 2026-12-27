@@ -180,6 +180,7 @@ function sendRequest(request, opts) {
 
         let responseResolved = false;
         let streamController = null;
+        let bodyReader = null;
         let responseStatus, responseUrl;
         let abortReason;
         const responseHeaders = new Headers();
@@ -191,6 +192,10 @@ function sendRequest(request, opts) {
 
         function onSignalAbort() {
             abortClient(request.signal.reason);
+
+            // Whoever makes the body can stop then. A read that ends after this
+            // finds no client to send to.
+            bodyReader?.cancel(request.signal.reason).catch(() => {});
         }
 
         // Create ReadableStream for response body
@@ -318,7 +323,8 @@ function sendRequest(request, opts) {
             client.streaming = true;
             client.contentLength = contentLength ?? -1;
 
-            const reader = request.body.getReader();
+            bodyReader = request.body.getReader();
+
             let sent = 0;
 
             // After a redirect dropped the body, the client is the next
@@ -330,7 +336,7 @@ function sendRequest(request, opts) {
             }
 
             client.ondrain = function() {
-                reader.read().then(function({ value, done }) {
+                bodyReader.read().then(function({ value, done }) {
                     if (done) {
                         if (sent < contentLength) {
                             failBody(lengthMismatchError());
@@ -351,7 +357,7 @@ function sendRequest(request, opts) {
                         if (sent > contentLength) {
                             const error = lengthMismatchError();
 
-                            reader.cancel(error).catch(() => {});
+                            bodyReader.cancel(error).catch(() => {});
                             failBody(error);
 
                             return;
@@ -391,8 +397,17 @@ export function fetch(input, init) {
 
         const { signal } = request;
 
-        if (signal && signal.aborted) {
-            return reject(signal.reason);
+        // For as long as sendRequest() has not locked the body to read it.
+        // https://fetch.spec.whatwg.org/#abort-fetch
+        function onEarlyAbort() {
+            request.body?.cancel(signal.reason).catch(() => {});
+            reject(signal.reason);
+        }
+
+        if (signal?.aborted) {
+            onEarlyAbort();
+
+            return;
         }
 
         const contentLength = fetchLocal ? undefined : declaredLength(request);
@@ -402,10 +417,6 @@ export function fetch(input, init) {
         // tick as fetch()) must be caught here; sendRequest() only starts
         // listening right before opening the connection. A file may take long
         // to open too.
-        function onEarlyAbort() {
-            reject(signal.reason);
-        }
-
         signal?.addEventListener('abort', onEarlyAbort);
 
         if (fetchLocal) {
@@ -426,12 +437,6 @@ export function fetch(input, init) {
             signal?.removeEventListener('abort', onEarlyAbort);
 
             if (signal?.aborted) {
-                if (streaming) {
-                    request.body.cancel(signal.reason).catch(() => {});
-                }
-
-                reject(signal.reason);
-
                 return;
             }
 
