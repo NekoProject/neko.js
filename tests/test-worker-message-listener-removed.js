@@ -6,9 +6,12 @@ import { workerMessages } from './helpers/worker-messages.js';
 const expected = [ 'first m1', 'ready', 'm2', 'm3', 'late' ];
 
 assert.eq(await workerMessages(`
-    addEventListener('message', function listener(event) {
-        postMessage('first ' + event.data);
-        removeEventListener('message', listener);
+    await new Promise(resolve => {
+        addEventListener('message', function listener(event) {
+            postMessage('first ' + event.data);
+            removeEventListener('message', listener);
+            resolve();
+        });
     });
     await sleep(50);
     addEventListener('message', event => postMessage(event.data));
@@ -16,10 +19,13 @@ assert.eq(await workerMessages(`
 `), expected, 'removeEventListener');
 
 assert.eq(await workerMessages(`
-    onmessage = event => {
-        postMessage('first ' + event.data);
-        onmessage = null;
-    };
+    await new Promise(resolve => {
+        onmessage = event => {
+            postMessage('first ' + event.data);
+            onmessage = null;
+            resolve();
+        };
+    });
     await sleep(50);
     onmessage = event => postMessage(event.data);
     postMessage('ready');
