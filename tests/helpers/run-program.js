@@ -34,3 +34,22 @@ export async function compileHelper(name, dir) {
 
     return exePath;
 }
+
+/**
+ * Makes an app of tests/helpers/<name>.js in dir, compiles it and returns the path of the executable.
+ */
+export async function compileAppHelper(name, dir) {
+    const exeName = navigator.userAgentData.platform === 'Windows' ? `${name}.exe` : name;
+
+    await neko.makeDir(path.join(dir, 'app', 'src'), { recursive: true });
+    await neko.writeFile(path.join(dir, 'app', 'app.json'), JSON.stringify({ version: 0, main: 'src/main.js' }));
+    await neko.copyFile(path.join(import.meta.dirname, `${name}.js`), path.join(dir, 'app', 'src', 'main.js'));
+
+    const { status, stderr } = await runProgram([ neko.exePath, 'app', 'compile', exeName ], { cwd: dir });
+
+    if (status.exit_status !== 0) {
+        throw new Error(`neko app compile failed: ${stderr}`);
+    }
+
+    return path.join(dir, exeName);
+}

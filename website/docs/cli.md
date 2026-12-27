@@ -49,6 +49,18 @@ neko run app.js
 
 If the file ends in `.wasm`, `neko run` acts as a [WASI](#running-wasi-modules) runner instead of evaluating JavaScript.
 
+#### Exit codes
+
+A program chooses its exit code with `neko.exit(code)`. Otherwise it is:
+
+| Exit code | Meaning |
+|-----------|---------|
+| `0` | The program ran to its end, and there was nothing left to wait for |
+| `1` | There was an uncaught error or an unhandled rejection |
+| `13` | A top-level `await` was still waiting when there was nothing left that could settle it, so the rest of the program never ran. As in Node.js, there is also a warning on stderr |
+
+They are the same for `neko eval`, `neko serve` and [executables](#neko-compile).
+
 ### `neko eval`
 
 Evaluate a JavaScript expression passed on the command line:

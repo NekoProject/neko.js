@@ -132,6 +132,7 @@ export async function runTpk(exef, exeSize) {
         }, cacheDir);
     }
 
+    core.entryName = mainFile;
     await core.evalFile(mainFile);
 }
 

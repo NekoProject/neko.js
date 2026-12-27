@@ -195,6 +195,7 @@ const isBundled = await (async () => {
 
         setupCACerts(TJS_CA_BUNDLE);
 
+        core.entryName = tjs.exePath;
         await core.evalMainBytecode(bytecode);
 
         return true;
@@ -272,7 +273,8 @@ if (!isBundled) {
             }
 
             await runPreloads(preloads);
-            core.evalScript(expr);
+            core.entryName = '<evalScript>';
+            await core.evalScript(expr);
         } else if (command === 'run') {
             const runOpts = getopts(subargv, {
                 string: [ 'import-map' ],
@@ -317,7 +319,8 @@ if (!isBundled) {
                 }
 
                 await runPreloads(preloads);
-                await core.evalFile(/^file:\/\//i.test(filename) ? filename : path.resolve(filename));
+                core.entryName = /^file:\/\//i.test(filename) ? filename : path.resolve(filename);
+                await core.evalFile(core.entryName);
             }
         } else if (command === 'serve') {
             const serveOpts = getopts(subargv, {
@@ -350,7 +353,9 @@ if (!isBundled) {
 
             await runPreloads(preloads);
 
-            const mod = await import(path.resolve(filename));
+            core.entryName = path.resolve(filename);
+
+            const mod = await import(core.entryName);
             const handler = mod.default?.fetch;
 
             if (typeof handler !== 'function') {
@@ -430,6 +435,7 @@ if (!isBundled) {
 
 async function runPreloads(preloads) {
     for (const preload of preloads) {
+        core.entryName = preload;
         await import(preload);
     }
 }

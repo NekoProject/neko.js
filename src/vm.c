@@ -701,8 +701,8 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
 
     tjs__bootstrap_core(ctx, core);
 
-    CHECK_EQ(tjs__eval_bytecode(ctx, tjs__polyfills, tjs__polyfills_size, true), 0);
-    CHECK_EQ(tjs__eval_bytecode(ctx, tjs__core, tjs__core_size, true), 0);
+    CHECK_EQ(tjs__eval_bytecode(ctx, tjs__polyfills, tjs__polyfills_size, true, NULL), 0);
+    CHECK_EQ(tjs__eval_bytecode(ctx, tjs__core, tjs__core_size, true, NULL), 0);
 
     /* Load some builtin references for easy access */
     qrt->builtins.dispatch_event_func = JS_GetPropertyStr(ctx, global_obj, "dispatchEvent");
@@ -1263,9 +1263,31 @@ static bool tjs__fire_beforeunload(TJSRuntime *qrt) {
     return prevented;
 }
 
+/* The exit code of Node.js for this. */
+#define TJS__EXIT_UNSETTLED_TOP_LEVEL_AWAIT 13
+
+/* run-main sets core.entryName to the user's module that it evaluates next. */
+static void tjs__warn_unsettled_top_level_await(TJSRuntime *qrt) {
+    JSContext *ctx = qrt->ctx;
+    JSValue entry = JS_GetPropertyStr(ctx, qrt->builtins.internal_core, "entryName");
+    const char *name = JS_IsString(entry) ? JS_ToCString(ctx, entry) : NULL;
+
+    if (name) {
+        fprintf(stderr, "Warning: Detected unsettled top-level await in %s\n", name);
+    } else {
+        fprintf(stderr, "Warning: Detected unsettled top-level await\n");
+    }
+    fflush(stderr);
+
+    JS_FreeCString(ctx, name);
+    JS_FreeValue(ctx, entry);
+}
+
 /* main loop which calls the user JS callbacks */
 int TJS_Run(TJSRuntime *qrt) {
     int ret = 0;
+    /* Of run-main, which awaits the program. */
+    JSValue main_promise = JS_UNDEFINED;
 
     CHECK_EQ(uv_prepare_start(&qrt->jobs.prepare, uv__prepare_cb), 0);
     uv_unref((uv_handle_t *) &qrt->jobs.prepare);
@@ -1277,7 +1299,7 @@ int TJS_Run(TJSRuntime *qrt) {
         uv_unref((uv_handle_t *) &qrt->stop);
 
         /* If we are running the main interpreter, run the entrypoint. */
-        ret = tjs__eval_bytecode(qrt->ctx, tjs__run_main, tjs__run_main_size, true);
+        ret = tjs__eval_bytecode(qrt->ctx, tjs__run_main, tjs__run_main_size, true, &main_promise);
     }
 
     if (ret != 0) {
@@ -1319,7 +1341,13 @@ int TJS_Run(TJSRuntime *qrt) {
     if (tjs__has_uncaught_error(qrt) && !tjs__worker_terminating(qrt)) {
         tjs_dump_error1(qrt->ctx, qrt->uncaught_error);
         ret = 1;
+    } else if (JS_PromiseState(qrt->ctx, main_promise) == JS_PROMISE_PENDING) {
+        /* Nothing is left that could settle it, so the program ends before its end. */
+        tjs__warn_unsettled_top_level_await(qrt);
+        ret = TJS__EXIT_UNSETTLED_TOP_LEVEL_AWAIT;
     }
+
+    JS_FreeValue(qrt->ctx, main_promise);
 
     return ret;
 }

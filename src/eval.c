@@ -25,7 +25,7 @@
 #include "private.h"
 
 
-int tjs__eval_bytecode(JSContext *ctx, const uint8_t *buf, size_t buf_len, bool check_promise) {
+int tjs__eval_bytecode(JSContext *ctx, const uint8_t *buf, size_t buf_len, bool check_promise, JSValue *result) {
     JSValue obj = JS_ReadObject(ctx, buf, buf_len, JS_READ_OBJ_BYTECODE);
 
     if (JS_IsException(obj)) {
@@ -61,7 +61,11 @@ int tjs__eval_bytecode(JSContext *ctx, const uint8_t *buf, size_t buf_len, bool 
         }
     }
 
-    JS_FreeValue(ctx, val);
+    if (result) {
+        *result = val;
+    } else {
+        JS_FreeValue(ctx, val);
+    }
 
     return 0;
 

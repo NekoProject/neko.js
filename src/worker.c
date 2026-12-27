@@ -233,7 +233,7 @@ static void worker_entry(void *arg) {
     JS_FreeValue(ctx, wrt->builtins.internal_message_pipe);
     wrt->builtins.internal_message_pipe = message_pipe;
 
-    CHECK_EQ(tjs__eval_bytecode(ctx, tjs__worker_bootstrap, tjs__worker_bootstrap_size, true), 0);
+    CHECK_EQ(tjs__eval_bytecode(ctx, tjs__worker_bootstrap, tjs__worker_bootstrap_size, true, NULL), 0);
 
     /* Load and eval the specifier when the loop runs. */
     JSValue specifier = JS_NewString(ctx, wd->specifier);

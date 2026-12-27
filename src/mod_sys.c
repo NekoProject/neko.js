@@ -87,7 +87,7 @@ static JSValue tjs_print(JSContext *ctx, JSValue this_val, int argc, JSValue *ar
 }
 
 static JSValue tjs_runRepl(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    tjs__eval_bytecode(ctx, tjs__run_repl, tjs__run_repl_size, false);
+    tjs__eval_bytecode(ctx, tjs__run_repl, tjs__run_repl_size, false, NULL);
 
     return JS_UNDEFINED;
 }
