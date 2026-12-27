@@ -1369,9 +1369,8 @@ static int tjs_httpclient_connect(TJSHttpClient *h) {
      *
      * The ALPN list is per connection: lws's TLS client offers only this list,
      * never the vhost's. It must name h3, or lws takes it as pinning the
-     * protocol and never upgrades the origin to h3 (upstream 4761cafff); h3 is
-     * kept off the TCP handshake itself by
-     * patches/lws-mbedtls-client-no-h3-alpn-over-tcp.patch. */
+     * protocol and never upgrades the origin to h3 (upstream 4761cafff); lws
+     * keeps h3 off the TCP handshake itself. */
     cci.alpn = "h2,http/1.1,h3";
 
     struct lws *wsi = lws_client_connect_via_info(&cci);

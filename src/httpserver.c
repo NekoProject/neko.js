@@ -1036,8 +1036,8 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             /* h2 has no Transfer-Encoding: a body without Content-Length is
              * framed by DATA frames up to END_STREAM, so stream it like an h1
              * chunked one. lws raises HTTP_BODY_COMPLETION at END_STREAM, also
-             * when it came on the HEADERS (an empty body, for every method
-             * only with patches/lws-h2-empty-body-completion-any-method.patch).
+             * when it came on the HEADERS (an empty body; for methods other
+             * than POST that is a change of our fork's).
              * Only POST, PUT and PATCH: lws frames a no-CL h2 body for those
              * alone (lws_http_request_body_framing()); for any other method it
              * never delivers nor completes the DATA, so streaming would hang.

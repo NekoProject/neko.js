@@ -550,25 +550,7 @@ set(LWS_HAVE_mbedtls_ssl_set_export_keys_cb 1 CACHE BOOL "" FORCE)
 set(LWS_MBEDTLS_LIBRARIES mbedtls mbedx509 mbedcrypto CACHE STRING "" FORCE)
 set(LWS_MBEDTLS_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/deps/mbedtls/include" CACHE STRING "" FORCE)
 
-# Carried fixes for libwebsockets (patches/lws-*.patch), none upstream yet:
-#   - lws-socks5-empty-address-disables.patch: socks_proxy_address = "" (our
-#     "no socks proxy") fails vhost creation since upstream 3e7f041dd, and
-#     NULL would make lws honour socks_proxy from the environment.
-#   - lws-h1-restart-queued-on-connection-close.patch: requests queued on an
-#     h1 connection whose response says it won't be kept alive were moved
-#     back to "unconnected" but never restarted, so they never settled.
-#   - lws-cache-l1-serves-when-jar-busy.patch: lws no longer waits for the
-#     shared cookie jar's lock, and a cookie whose jar write was skipped
-#     because another tjs process held it was not sent back even in-process.
-#   - lws-h2-empty-body-completion-any-method.patch: an h2 request ended with
-#     its HEADERS got the empty body completion only for POST, so an empty
-#     no-Content-Length PUT / PATCH / DELETE whose body we stream never ended.
-#   - lws-h2-client-rst-abandoned-stream.patch: a client h2 stream closed
-#     before its answer ended (an aborted fetch on a pooled connection) was
-#     never reset, so the server went on sending its answer; it now gets
-#     RST_STREAM(CANCEL), the client side of upstream 35c77bb96b.
-tjs_apply_patches("${CMAKE_CURRENT_SOURCE_DIR}/deps/libwebsockets" "lws-")
-
+# A fork: upstream plus our changes, one commit each (see AGENTS.md).
 add_subdirectory(deps/libwebsockets EXCLUDE_FROM_ALL)
 # Work around mbedtls ssl.h using #if instead of #ifdef on
 # MBEDTLS_SSL_DTLS_CONNECTION_ID_COMPAT (undefined when DTLS is disabled).
