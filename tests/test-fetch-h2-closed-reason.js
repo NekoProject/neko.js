@@ -19,7 +19,9 @@ const results = await Promise.allSettled([ 1, 2 ].map(() => fetch(server.url, { 
 
 for (const { reason } of results) {
     assert.ok(reason instanceof TypeError, `rejected with a TypeError (${reason})`);
-    assert.ok(/^Network request failed: connection closed \(peer closed/.test(reason.message), reason.message);
+    // The server only closes its socket. On macOS, that can end in a reset for the client.
+    assert.ok(/^Network request failed: connection closed \((peer closed|rx failed, errno)/.test(reason.message),
+        reason.message);
 }
 
 assert.eq(server.connections, 1, 'both were on one connection');
