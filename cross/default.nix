@@ -48,6 +48,7 @@ let
     # Without the error, a function newer than the version above is a null
     # pointer on that version, and configure checks report it as available.
     cflags = "-isystem ${./macos/include} -Werror=unguarded-availability-new";
+    sharedLibrary = "dylib";
     ffiHost = "${arch}-apple-darwin";
     format = "Mach-O 64-bit (arm64|x86_64) executable";
   };
@@ -55,6 +56,7 @@ let
   windows = arch: {
     triple = "${arch}-windows-gnu";
     exe = ".exe";
+    sharedLibrary = "dll";
     cmakeFlags = [
       (lib.cmakeFeature "CMAKE_SYSTEM_NAME" "Windows")
       # Empty rather than unset: lws would find MinGW's pthread.h, and the code
@@ -158,7 +160,7 @@ let
     dontFixup = true;
   };
 
-  mkNeko = name: { triple, cmakeFlags, ffiHost, format, exe ? "", cflags ? "", linkerFlags ? "", postPatch ? "" }@target:
+  mkNeko = name: { triple, cmakeFlags, ffiHost, format, exe ? "", sharedLibrary ? "so", cflags ? "", linkerFlags ? "", postPatch ? "" }@target:
     let
       ffi = mkLibffi name target;
       runsHere = triple == "${stdenvNoCC.hostPlatform.parsed.cpu.name}-linux-musl" && stdenvNoCC.hostPlatform.isLinux;
@@ -166,6 +168,8 @@ let
     stdenvNoCC.mkDerivation {
       pname = "nekojs-${name}";
       inherit version postPatch;
+      # `testlibs` is what `neko test tests/` needs in build/ besides neko.
+      outputs = [ "out" "testlibs" ];
       inherit (source) src postUnpack;
       # Some of the flags contain spaces.
       __structuredAttrs = true;
@@ -196,12 +200,13 @@ let
         (lib.cmakeFeature "FFI_INCLUDE_DIR" "${ffi}/include")
       ];
 
-      ninjaFlags = [ "tjs-cli" ];
+      ninjaFlags = [ "tjs-cli" "ffi-test" "sqlite-test" ];
 
       # CMakeLists.txt has no install() rules.
       installPhase = ''
         runHook preInstall
         install -Dm755 neko${exe} -t $out/bin
+        install -Dm755 lib{ffi,sqlite}-test.${sharedLibrary} -t $testlibs
         runHook postInstall
       '';
 

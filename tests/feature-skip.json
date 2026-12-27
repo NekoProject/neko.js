@@ -12,5 +12,12 @@
     "test-native-error-class.js",
     "test-storage-readonly-db.js",
     "test-storage.js"
+  ],
+  "ffi": [
+    "test-ffi-*.js",
+    "test-dispose-ffi-dlopen.js",
+    "test-native-error-class.js",
+    "test-sab-alignment.js",
+    "test-worker-ffi-classes.js"
   ]
 }

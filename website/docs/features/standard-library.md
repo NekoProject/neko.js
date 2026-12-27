@@ -40,6 +40,7 @@ A couple of modules depend on optional build features and may be absent from a c
 
 - `neko:sqlite` requires `BUILD_WITH_SQLITE` (on by default). When disabled, importing it throws and `localStorage` falls back to an in-memory store.
 - `neko:wasi` (and the `WebAssembly` global) requires `BUILD_WITH_WASM` (on by default). When disabled, importing it throws a module-not-found error.
+- `neko:ffi` requires `BUILD_WITH_FFI` (on by default). The static Linux executables are built without it. When disabled, importing it throws a module-not-found error.
 
 Detect availability at runtime via [`neko.engine.features`](/docs/api/global.neko.Namespace.engine):
 

@@ -163,13 +163,15 @@ declare global {
             /**
             * Build-time feature flags reflecting the CMake options the binary
             * was compiled with. `wasm` corresponds to `BUILD_WITH_WASM` (the
-            * `WebAssembly` global and `neko:wasi`) and `sqlite` to
+            * `WebAssembly` global and `neko:wasi`), `sqlite` to
             * `BUILD_WITH_SQLITE` (the `neko:sqlite` module and persistent
-            * `localStorage`).
+            * `localStorage`) and `ffi` to `BUILD_WITH_FFI` (the `neko:ffi`
+            * module).
             */
             readonly features: {
                 readonly wasm: boolean;
                 readonly sqlite: boolean;
+                readonly ffi: boolean;
             };
         }
 
