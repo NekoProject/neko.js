@@ -62,7 +62,9 @@ export default {
 
 ### The response
 
-The body of the `Response` can be a `ReadableStream`. If it fails after the headers went out, it's too late for another status. The server breaks off the response instead, so the client gets an error rather than a body that looks complete: over HTTP/1.1 the connection closes, over HTTP/2 and HTTP/3 the stream is reset. Only an HTTP/1.0 client can't tell that from the end of the body.
+If the handler throws, or returns something other than a `Response`, the client gets a `500` response, and the error is printed with `console.error()`.
+
+The body of the `Response` can be a `ReadableStream`. If it fails after the headers went out, it's too late for another status. The server breaks off the response instead, so the client gets an error rather than a body that looks complete: over HTTP/1.1 the connection closes, over HTTP/2 and HTTP/3 the stream is reset. Only an HTTP/1.0 client can't tell that from the end of the body. The error is printed here too.
 
 The server decides how the response is sent, so the `Connection`, `Keep-Alive`, `Transfer-Encoding` and `Content-Length` of the handler are ignored. Only a response to `HEAD` and a `304` keep the handler's `Content-Length`. Over HTTP/2 and HTTP/3, headers like `Upgrade` are left out too, which are not allowed there.
 

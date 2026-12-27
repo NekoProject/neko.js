@@ -1963,6 +1963,8 @@ static int tjs_http_get_bytes(JSContext *ctx, JSValue val, const uint8_t **data,
     } else {
         ab = JS_GetTypedArrayBuffer(ctx, val, &offset, len, NULL);
         if (JS_IsException(ab)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            JS_ThrowTypeError(ctx, "a response body can only have chunks of bytes, such as a Uint8Array");
             return -1;
         }
     }
@@ -2189,6 +2191,7 @@ static JSValue tjs_httpserver_send_body(JSContext *ctx, JSValue this_val, int ar
  * HttpServer.prototype.failResponse(requestId)
  *
  * Give up on a response, started or not. What is still queued of it is dropped.
+ * Returns whether there was one, or the request is gone.
  */
 static JSValue tjs_httpserver_fail_response(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSHttpServer *s = tjs_httpserver_get(ctx, this_val);
@@ -2202,11 +2205,12 @@ static JSValue tjs_httpserver_fail_response(JSContext *ctx, JSValue this_val, in
     }
 
     TJSHttpRequest *req = tjs_http_find_request(s, req_id);
-    if (req && !req->failed && !s->closed) {
-        tjs_http_response_failed(ctx, req);
+    if (!req || req->failed || s->closed) {
+        return JS_FALSE;
     }
 
-    return JS_UNDEFINED;
+    tjs_http_response_failed(ctx, req);
+    return JS_TRUE;
 }
 
 /*

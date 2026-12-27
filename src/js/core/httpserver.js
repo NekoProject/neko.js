@@ -305,7 +305,7 @@ class Server {
             }
 
             if (!(response instanceof Response)) {
-                response = new Response('Internal Server Error', { status: 500 });
+                throw new TypeError('The fetch handler did not return a Response');
             }
 
             // Extract response data.
@@ -367,7 +367,11 @@ class Server {
 
                 this.#handle.sendResponse(requestId, status, responseHeaders, body, addLength);
             }
-        } catch {
+        } catch (error) {
+            // Nobody else hears of it.
+            console.error(error);
+
+            // Does nothing if the client is gone.
             try {
                 this.#sendError(requestId, 500, 'Internal Server Error');
             } catch {
@@ -395,9 +399,13 @@ class Server {
                     break;
                 }
             }
-        } catch {
-            // Either the body failed or it has a chunk that isn't bytes.
-            this.#handle.failResponse(requestId);
+        } catch (error) {
+            // Either the body failed or it has a chunk that isn't bytes. If the client is gone, that may well be
+            // why, eg, for a response that passes on the body of the request.
+            if (this.#handle.failResponse(requestId)) {
+                console.error(error);
+            }
+
             await Server.#cancelReader(reader);
         } finally {
             this.#responseReaders.delete(requestId);
