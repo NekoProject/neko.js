@@ -1,4 +1,5 @@
 import core from 'tjs:internal/core';
+import path from 'tjs:internal/path';
 
 import { getBlobParts } from './blob.js';
 import { defineEventAttribute } from './event-target';
@@ -48,6 +49,8 @@ class Worker extends EventTarget {
             const blob = getObjectURL(specifier);
 
             source = blobTextSync(blob);
+        } else if (!/^(?:file|https?):\/\//i.test(specifier)) {
+            specifier = path.resolve(String(specifier));
         }
 
         const worker = new _Worker(specifier, source);

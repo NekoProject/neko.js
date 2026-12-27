@@ -30,6 +30,7 @@
  */
 
 import core from 'tjs:internal/core';
+import path from 'tjs:path';
 import { c, createInterface } from 'tjs:readline';
 import { inspect } from 'tjs:utils';
 
@@ -401,7 +402,7 @@ function load(s) {
     }
 
     try {
-        loadScript(s);
+        loadScript(path.resolve(s));
     } catch (e) {
         puts(`${e}\n`);
     }

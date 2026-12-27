@@ -329,7 +329,7 @@ int js_module_set_import_meta(JSContext *ctx, JSValue func_val, bool use_realpat
     return 0;
 }
 
-static inline void tjs__normalize_pathsep(const char *name) {
+static inline void tjs__normalize_pathsep(char *name) {
 #if defined(_WIN32)
     char *p;
 
@@ -449,9 +449,11 @@ static char *tjs__http_module_name(JSContext *ctx, const char *url, const char *
 
 /* The name of a module whose specifier is not relative. QuickJS caches modules by it,
  * so all specifiers of a module have to become the same one: file: URLs become native
- * paths, and neko:x becomes tjs:x. */
+ * paths, paths get native separators, and neko:x becomes tjs:x. */
 static char *tjs__module_name(JSContext *ctx, const char *name) {
     static const char neko_prefix[] = "neko:";
+    const char *colon;
+    char *ret;
 
     if (tjs__is_file_url(name)) {
         return tjs__file_url_to_path(ctx, name);
@@ -468,7 +470,15 @@ static char *tjs__module_name(JSContext *ctx, const char *name) {
         }
     }
 
-    return js_strdup(ctx, name);
+    ret = js_strdup(ctx, name);
+
+    /* Only a drive letter has a colon in a path. */
+    colon = strchr(name, ':');
+    if (ret && (!colon || colon == name + 1)) {
+        tjs__normalize_pathsep(ret);
+    }
+
+    return ret;
 }
 
 static bool tjs__is_internal_module(const char *name) {
@@ -482,7 +492,7 @@ static void tjs__throw_internal_module(JSContext *ctx, const char *name) {
 char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *name, void *opaque) {
     char *filename, *p;
     const char *r;
-    int len;
+    bool rooted;
 
     /* Modules under the tjs:internal/ namespace are only importable from
      * other tjs: modules (the bundled polyfills/bootstrap/run-main/
@@ -540,20 +550,17 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
         return tjs__http_module_name(ctx, name, base_name);
     }
 
-    r = strrchr(base_name, TJS__PATHSEP);
-    if (r) {
-        len = r - base_name;
-    } else {
-        len = 0;
-    }
-
-    int filename_size = len + strlen(name) + 1 + 1;
+    int filename_size = strlen(base_name) + 1 + strlen(name) + 1;
     filename = js_malloc(ctx, filename_size);
     if (!filename) {
         return NULL;
     }
-    memcpy(filename, base_name, len);
-    filename[len] = '\0';
+    tjs__pstrcpy(filename, filename_size, base_name);
+    /* The importer can have posix separators on Windows too, e.g. in a name given to compile(). */
+    tjs__normalize_pathsep(filename);
+    rooted = filename[0] == TJS__PATHSEP;
+    p = strrchr(filename, TJS__PATHSEP);
+    *(p ? p : filename) = '\0';
 
     /* we only normalize the leading '..' or '.' */
     r = name;
@@ -584,7 +591,7 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
             break;
         }
     }
-    if (filename[0] != '\0') {
+    if (filename[0] != '\0' || rooted) {
         tjs__pstrcat(filename, filename_size, TJS__PATHSEP_STR);
     }
     tjs__pstrcat(filename, filename_size, r);
@@ -594,8 +601,8 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
      */
     tjs__normalize_pathsep(filename);
 
-    /* './tjs:internal/x' in a file run as 'main.js' ends up here, because the
-     * importer's name has no directory to put in front. */
+    /* './tjs:internal/x' in code without a file, e.g. from `neko eval`, ends up here,
+     * because the importer's name has no directory to put in front. */
     if (tjs__is_internal_module(filename)) {
         tjs__throw_internal_module(ctx, filename);
         js_free(ctx, filename);

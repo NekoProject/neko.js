@@ -346,7 +346,7 @@ if (!isBundled) {
                 }
 
                 await runPreloads(preloads);
-                await core.evalFile(filename);
+                await core.evalFile(/^file:\/\//i.test(filename) ? filename : path.resolve(filename));
             }
         } else if (command === 'serve') {
             const serveOpts = getopts(subargv, {
