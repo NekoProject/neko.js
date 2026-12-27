@@ -38,6 +38,8 @@ See the [Code Bundling](code-bundling.md) guide for more details.
 
 ## Environment and data files
 
+An executable reads the same [environment variables](../cli.md#environment-variables) as `neko`, including the ones for CA certificates. It does not parse `neko` options such as `--tls-ca`: all arguments go to your program.
+
 An executable does not create the `~/.neko` directory unless your code uses `localStorage`. Cookies are kept in memory and are gone when the program exits.
 
 ## Multi-file applications

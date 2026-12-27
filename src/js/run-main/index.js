@@ -39,6 +39,15 @@ const MEMORY_COOKIE_JAR = '/dev/null/cookies.txt';
 const TJS_CA_BUNDLE = tjs.env.NEKO_CA_BUNDLE ?? tjs.env.TJS_CA_BUNDLE ?? tjs.env.SSL_CERT_FILE ?? null;
 
 /**
+ * Has to run before any user code: lws loads the bundle on the first request.
+ */
+function setupCACerts(caBundlePath) {
+    if (caBundlePath) {
+        core.setCABundlePath(path.resolve(caBundlePath));
+    }
+}
+
+/**
  * Trailer for standalone binaries. When some code gets bundled with the tjs
  * executable we add a 12 byte trailer. The first 8 bytes are the magic
  * string that helps us understand this is a standalone binary, and the
@@ -174,6 +183,7 @@ const isBundled = await (async () => {
 
     if (decoder.decode(tpkMagicBuf) === TpkTrailer.Magic) {
         setupCookieJar();
+        setupCACerts(TJS_CA_BUNDLE);
         await runTpk(exef, exeSize);
 
         return true;
@@ -198,6 +208,7 @@ const isBundled = await (async () => {
         const bytecode = tjs.engine.deserialize(buf);
 
         core.setCookieJarPath(MEMORY_COOKIE_JAR);
+        setupCACerts(TJS_CA_BUNDLE);
 
         await tjs.engine.evalBytecode(bytecode);
 
@@ -250,11 +261,7 @@ if (!isBundled) {
             core.setWasmStackSize(parseNumberOption(wasmStackSize, 'wasm-stack-size'));
         }
 
-        const caBundlePath = options['tls-ca'] || TJS_CA_BUNDLE;
-
-        if (caBundlePath) {
-            core.setCABundlePath(path.resolve(caBundlePath));
-        }
+        setupCACerts(options['tls-ca'] || TJS_CA_BUNDLE);
 
         const preloads = [ options.preload ].flat().filter(Boolean).map(p => path.resolve(p));
 
