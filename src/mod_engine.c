@@ -141,7 +141,7 @@ static JSValue tjs_deserialize(JSContext *ctx, JSValue this_val, int argc, JSVal
     return JS_ReadObject(ctx, buf, len, flags);
 }
 
-static JSValue tjs_evalBytecode(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+static JSValue tjs_evalBytecode(JSContext *ctx, JSValue this_val, int argc, JSValue *argv, int is_main) {
     /* JS_EvalFunction consumes its argument but argv is borrowed. */
     JSValue obj = JS_DupValue(ctx, argv[0]);
 
@@ -151,7 +151,7 @@ static JSValue tjs_evalBytecode(JSContext *ctx, JSValue this_val, int argc, JSVa
             return JS_EXCEPTION;
         }
 
-        js_module_set_import_meta(ctx, obj, false, false);
+        js_module_set_import_meta(ctx, obj, false, is_main);
     }
 
     return JS_EvalFunction(ctx, obj);
@@ -166,7 +166,8 @@ static const JSCFunctionListEntry tjs_engine_funcs[] = {
     TJS_CFUNC_DEF("compile", 2, tjs_compile),
     TJS_CFUNC_DEF("serialize", 1, tjs_serialize),
     TJS_CFUNC_DEF("deserialize", 1, tjs_deserialize),
-    TJS_CFUNC_DEF("evalBytecode", 1, tjs_evalBytecode),
+    TJS_CFUNC_MAGIC_DEF("evalBytecode", 1, tjs_evalBytecode, false),
+    TJS_CFUNC_MAGIC_DEF("evalMainBytecode", 1, tjs_evalBytecode, true),
 };
 
 /* clang-format off */

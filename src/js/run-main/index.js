@@ -195,7 +195,7 @@ const isBundled = await (async () => {
 
         setupCACerts(TJS_CA_BUNDLE);
 
-        await tjs.engine.evalBytecode(bytecode);
+        await core.evalMainBytecode(bytecode);
 
         return true;
     }
