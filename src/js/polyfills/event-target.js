@@ -73,7 +73,7 @@ function setCancelFlag(data) {
 
 
 class Event {
-    constructor(eventType, eventInit = {}) {
+    constructor(eventType, eventInit = null) {
         if (eventInit && typeof eventInit !== 'object') {
             throw TypeError('Value must be an object.');
         }
@@ -81,9 +81,9 @@ class Event {
         privateData.set(this, {
             eventPhase: 2,
             eventType: String(eventType),
-            bubbles: Boolean(eventInit?.bubbles),
-            cancelable: Boolean(eventInit?.cancelable),
-            composed: Boolean(eventInit?.composed),
+            bubbles: !!eventInit?.bubbles,
+            cancelable: !!eventInit?.cancelable,
+            composed: !!eventInit?.composed,
             currentTarget: null,
             canceled: false,
             stopped: false,
@@ -248,7 +248,7 @@ class Event {
 class CustomEvent extends Event {
     #detail;
 
-    constructor(eventType, eventInit) {
+    constructor(eventType, eventInit = null) {
         super(eventType, eventInit);
 
         this.#detail = eventInit?.detail ?? null;
@@ -277,9 +277,8 @@ class CustomEvent extends Event {
  * @typedef {object} ListenerNode
  * @property {number} id Grows with every listener added, on any target.
  * @property {Function|null} listener Null once the listener was removed. A dispatch may still hold the node then.
- * @property {1|2|3} listenerType
- * @property {boolean} passive
- * @property {boolean} once
+ * @property {number} flags CAPTURE, ATTRIBUTE, PASSIVE and ONCE. One number, as every property makes adding a
+ * listener slower.
  * @property {ListenerAbort|null} abort Set if it was added with a signal.
  * @property {ListenerNode|null} next
  * @private
@@ -287,13 +286,9 @@ class CustomEvent extends Event {
 
 /**
  * The first listener of each event a target has listeners for.
- * @extends {Map<string, ListenerNode>}
+ * @typedef {Map<string, ListenerNode>} Listeners
  * @private
  */
-class Listeners extends Map {
-    /** @type {ListenersObserver|null} */
-    observer = null;
-}
 
 /**
  * @type {WeakMap<object, Listeners>}
@@ -301,10 +296,12 @@ class Listeners extends Map {
  */
 const listenersMap = new WeakMap();
 
-// Listener types
+// Listener flags. The first two tell listeners with the same function apart.
 const CAPTURE = 1;
-const BUBBLE = 2;
-const ATTRIBUTE = 3;
+const ATTRIBUTE = 2;
+const PASSIVE = 4;
+const ONCE = 8;
+const KIND = CAPTURE | ATTRIBUTE;
 
 /**
  * Check whether a given value is an object or not.
@@ -333,6 +330,10 @@ function getListeners(eventTarget) {
     return listeners;
 }
 
+// The observer of a target, on its Listeners. Hardly any target has one, and this way
+// the others do without a property for it.
+const kObserver = Symbol('observer');
+
 /**
  * @callback ListenersObserver
  * @param {EventTarget} eventTarget The event target.
@@ -349,7 +350,7 @@ function getListeners(eventTarget) {
  * @returns {void}
  */
 function observeListeners(eventTarget, observer) {
-    getListeners(eventTarget).observer = observer;
+    getListeners(eventTarget)[kObserver] = observer;
 }
 
 /**
@@ -376,35 +377,43 @@ function setAbortSignals(accessors) {
 let lastNodeId = 0;
 
 /**
- * Create the node of a new listener, to be added at the end of its list.
- * @param {Function|object} listener The listener.
- * @param {1|2|3} listenerType The listener type.
- * @param {boolean} passive Whether it cannot cancel the event.
- * @param {boolean} once Whether it is removed when it is called.
- * @returns {ListenerNode} The node.
- * @private
- */
-function createNode(listener, listenerType, passive, once) {
-    return { id: ++lastNodeId, listener, listenerType, passive, once, abort: null, next: null };
-}
-
-/**
- * Add a node at the end of its list.
+ * Add a listener at the end of its list.
  * @param {EventTarget} eventTarget The event target.
  * @param {Listeners} listeners The listeners of the target.
  * @param {string} eventName The event name.
- * @param {ListenerNode} node The node.
  * @param {ListenerNode|null} last The last node of the list, or null if it is empty.
+ * @param {ListenerNode} node The node of the listener.
  * @returns {void}
  * @private
  */
-function appendNode(eventTarget, listeners, eventName, node, last) {
+function appendNode(eventTarget, listeners, eventName, last, node) {
     if (last !== null) {
         last.next = node;
     } else {
         listeners.set(eventName, node);
-        listeners.observer?.(eventTarget, eventName, true);
+        listeners[kObserver]?.(eventTarget, eventName, true);
     }
+}
+
+/**
+ * Find the node before a given one.
+ * @param {Listeners} listeners The listeners of the target.
+ * @param {string} eventName The event name.
+ * @param {ListenerNode} node The node, which must be in the list.
+ * @param {ListenerNode|null} hint A node to search from. It was before the given one, but may have been removed.
+ * @returns {ListenerNode|null} The node before it, or null if it is the first one.
+ * @private
+ */
+function findPrevious(listeners, eventName, node, hint) {
+    let prev = hint !== null && hint.listener !== null ? hint : null;
+    let current = prev !== null ? prev.next : listeners.get(eventName);
+
+    while (current !== node) {
+        prev = current;
+        current = current.next;
+    }
+
+    return prev;
 }
 
 /**
@@ -413,28 +422,19 @@ function appendNode(eventTarget, listeners, eventName, node, last) {
  * @param {EventTarget} eventTarget The event target.
  * @param {Listeners} listeners The listeners of the target.
  * @param {string} eventName The event name.
- * @param {ListenerNode} node The node, which must be in the list.
- * @param {ListenerNode|null} before A node before it to search from, if there is one at hand.
+ * @param {ListenerNode|null} prev The node before it, or null if it is the first one.
+ * @param {ListenerNode} node The node.
  * @returns {void}
  * @private
  */
-function removeNode(eventTarget, listeners, eventName, node, before) {
-    // It may have been removed itself in the meantime.
-    let prev = before !== null && before.listener !== null ? before : null;
-    let current = prev !== null ? prev.next : listeners.get(eventName);
-
-    while (current !== node) {
-        prev = current;
-        current = current.next;
-    }
-
+function removeNode(eventTarget, listeners, eventName, prev, node) {
     if (prev !== null) {
         prev.next = node.next;
     } else if (node.next !== null) {
         listeners.set(eventName, node.next);
     } else {
         listeners.delete(eventName);
-        listeners.observer?.(eventTarget, eventName, false);
+        listeners[kObserver]?.(eventTarget, eventName, false);
     }
 
     node.listener = null;
@@ -456,7 +456,9 @@ function removeAbortedListener(node) {
 
     // It is gone if only another listener of the signal, removed just now, referred to it.
     if (target) {
-        removeNode(target, getListeners(target), eventName, node, null);
+        const listeners = getListeners(target);
+
+        removeNode(target, listeners, eventName, findPrevious(listeners, eventName, node, null), node);
     }
 }
 
@@ -473,7 +475,7 @@ function defineEventAttributeDescriptor(eventName) {
             let node = listeners.get(eventName);
 
             while (node) {
-                if (node.listenerType === ATTRIBUTE) {
+                if (node.flags & ATTRIBUTE) {
                     return node.listener;
                 }
 
@@ -493,7 +495,7 @@ function defineEventAttributeDescriptor(eventName) {
             let prev = null;
             let node = listeners.get(eventName);
 
-            while (node && node.listenerType !== ATTRIBUTE) {
+            while (node && !(node.flags & ATTRIBUTE)) {
                 prev = node;
                 node = node.next;
             }
@@ -504,10 +506,16 @@ function defineEventAttributeDescriptor(eventName) {
                     // dispatch which has not come to it yet.
                     node.listener = listener;
                 } else {
-                    removeNode(this, listeners, eventName, node, prev);
+                    removeNode(this, listeners, eventName, prev, node);
                 }
             } else if (listener !== null) {
-                appendNode(this, listeners, eventName, createNode(listener, ATTRIBUTE, false, false), prev);
+                appendNode(this, listeners, eventName, prev, {
+                    id: ++lastNodeId,
+                    listener,
+                    flags: ATTRIBUTE,
+                    abort: null,
+                    next: null,
+                });
             }
         },
         configurable: true,
@@ -587,7 +595,7 @@ class EventTarget {
     }
 
     __init() {
-        listenersMap.set(this, new Listeners());
+        listenersMap.set(this, new Map());
     }
 
     /**
@@ -614,22 +622,20 @@ class EventTarget {
             throw new TypeError('\'listener\' should be a function or an object.');
         }
 
-        if (signal?.aborted) {
+        if (signal !== undefined && signal.aborted) {
             return;
         }
 
         const self = this ?? globalThis;
         const listeners = getListeners(self);
-        const capture = optionsIsObj
-            ? Boolean(options.capture)
-            : Boolean(options);
-        const listenerType = capture ? CAPTURE : BUBBLE;
-        const newNode = createNode(
+        const kind = (optionsIsObj ? options.capture : options) ? CAPTURE : 0;
+        const newNode = {
+            id: ++lastNodeId,
             listener,
-            listenerType,
-            optionsIsObj && Boolean(options.passive),
-            optionsIsObj && Boolean(options.once)
-        );
+            flags: optionsIsObj ? kind | (options.passive ? PASSIVE : 0) | (options.once ? ONCE : 0) : kind,
+            abort: null,
+            next: null,
+        };
 
         // Traverse to the tail while checking duplication..
         let node = listeners.get(eventName);
@@ -638,7 +644,7 @@ class EventTarget {
         while (node) {
             if (
                 node.listener === listener &&
-                node.listenerType === listenerType
+                (node.flags & KIND) === kind
             ) {
                 // Should ignore duplication.
                 return;
@@ -649,7 +655,7 @@ class EventTarget {
         }
 
         // Add it.
-        appendNode(self, listeners, eventName, newNode, prev);
+        appendNode(self, listeners, eventName, prev, newNode);
 
         if (signal !== undefined) {
             // The target keeps the signal, but not the other way round, so a long-lived
@@ -673,10 +679,7 @@ class EventTarget {
 
         const self = this ?? globalThis;
         const listeners = getListeners(self);
-        const capture = isObject(options)
-            ? Boolean(options.capture)
-            : Boolean(options);
-        const listenerType = capture ? CAPTURE : BUBBLE;
+        const kind = (isObject(options) ? options.capture : options) ? CAPTURE : 0;
 
         let prev = null;
         let node = listeners.get(eventName);
@@ -684,9 +687,9 @@ class EventTarget {
         while (node) {
             if (
                 node.listener === listener &&
-                node.listenerType === listenerType
+                (node.flags & KIND) === kind
             ) {
-                removeNode(self, listeners, eventName, node, prev);
+                removeNode(self, listeners, eventName, prev, node);
 
                 return;
             }
@@ -738,19 +741,19 @@ class EventTarget {
             }
 
             // Remove this listener if it's once
-            if (node.once) {
-                removeNode(self, listeners, eventName, node, prev);
+            if (node.flags & ONCE) {
+                removeNode(self, listeners, eventName, findPrevious(listeners, eventName, node, prev), node);
             } else {
                 prev = node;
             }
 
             // Call this listener
-            data.passiveListener = node.passive ? listener : null;
+            data.passiveListener = node.flags & PASSIVE ? listener : null;
 
             try {
                 if (typeof listener === 'function') {
                     listener.call(self, event);
-                } else if (node.listenerType !== ATTRIBUTE && typeof listener.handleEvent === 'function') {
+                } else if (!(node.flags & ATTRIBUTE) && typeof listener.handleEvent === 'function') {
                     listener.handleEvent(event);
                 }
             } catch (err) {
@@ -775,7 +778,7 @@ class EventTarget {
         data.eventPhase = 0;
         // data.currentTarget = null; ?
 
-        return !event.defaultPrevented;
+        return !data.canceled;
     }
 }
 

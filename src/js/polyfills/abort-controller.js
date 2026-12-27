@@ -57,39 +57,56 @@ class AbortSignal extends EventTarget {
             return;
         }
 
-        const signals = [ this, ...this.#dependents?.alive() ?? [] ];
-
         if (reason === undefined) {
             reason = defaultAbortReason();
         }
 
+        const dependents = this.#dependents?.alive();
+
         // Every signal is aborted before the first listener runs, which may look at the
         // others or abort another source.
-        for (const signal of signals) {
-            signal.#setAborted(reason);
+        this.#setAborted(reason);
+
+        if (dependents) {
+            for (const signal of dependents) {
+                signal.#setAborted(reason);
+            }
         }
 
-        for (const signal of signals) {
-            const listeners = signal.#listeners?.alive() ?? [];
+        this.#runAbortSteps();
 
-            signal.#listeners = null;
-            listeners.forEach(removeAbortedListener);
-            signal.dispatchEvent(new Event('abort'));
+        if (dependents) {
+            for (const signal of dependents) {
+                signal.#runAbortSteps();
+            }
         }
     }
 
     #setAborted(reason) {
         this.#aborted = true;
         this.#reason = reason;
-
-        for (const source of this.#sources?.alive() ?? []) {
-            source.#dependents?.delete(this);
-            source.#listenedDependents?.delete(this);
-        }
-
-        this.#sources = null;
         this.#dependents = null;
         this.#listenedDependents = null;
+
+        if (this.#sources !== null) {
+            for (const source of this.#sources.alive()) {
+                source.#dependents?.delete(this);
+                source.#listenedDependents?.delete(this);
+            }
+
+            this.#sources = null;
+        }
+    }
+
+    #runAbortSteps() {
+        if (this.#listeners !== null) {
+            const listeners = this.#listeners.alive();
+
+            this.#listeners = null;
+            listeners.forEach(removeAbortedListener);
+        }
+
+        this.dispatchEvent(new Event('abort'));
     }
 
     #dependOn(source) {
