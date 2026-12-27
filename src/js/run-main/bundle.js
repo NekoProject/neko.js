@@ -153,6 +153,10 @@ async function runEsbuild(esbuildPath, infile, outfile, minify, extraArgs) {
     });
     const status = await proc.wait();
 
+    if (status.term_signal !== null) {
+        throw new Error(`esbuild was terminated by ${status.term_signal}`);
+    }
+
     if (status.exit_status !== 0) {
         throw new Error(`esbuild exited with code ${status.exit_status}`);
     }
