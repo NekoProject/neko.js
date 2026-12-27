@@ -154,7 +154,8 @@ Subcommands:
         Package the app into a .tpk file
 
   compile [outfile]
-        Compile the app into a standalone executable`;
+        Compile the app into a standalone executable
+        (default: the name of the current directory)`;
 
 const helpServe = `Usage: ${exeName} serve [options] FILE
 

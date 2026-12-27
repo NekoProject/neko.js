@@ -276,6 +276,24 @@ export async function appPack(outfile) {
 }
 
 export async function appCompile(outfile) {
+    // The directory is always called app/, so the executable can't be.
+    let newFileName = outfile ?? path.basename(tjs.cwd);
+
+    if (!newFileName) {
+        throw new Error('The root directory has no name. Name the executable: neko app compile <outfile>');
+    }
+
+    if (navigator.userAgentData.platform === 'Windows' && !newFileName.endsWith('.exe')) {
+        newFileName += '.exe';
+    }
+
+    const existing = await tjs.stat(newFileName).catch(() => undefined);
+
+    if (existing?.isDirectory) {
+        throw new Error(`'${newFileName}' is a directory. `
+            + 'Name the executable something else: neko app compile <outfile>');
+    }
+
     const { manifest, zipData } = await buildTpk();
 
     const enc = new TextEncoder();
@@ -312,12 +330,6 @@ export async function appCompile(outfile) {
 
     // Magic
     newExe.set(enc.encode(TpkTrailer.Magic), offset);
-
-    let newFileName = outfile ?? 'app';
-
-    if (navigator.userAgentData.platform === 'Windows' && !newFileName.endsWith('.exe')) {
-        newFileName += '.exe';
-    }
 
     await tjs.writeFile(newFileName, newExe, { mode: 0o755 });
 
