@@ -359,7 +359,7 @@ declare module 'neko:ffi'{
          * counted string. The count is written by the field it counts, so this
          * field's own value is never read from the object being packed, and
          * `default`, `optional`, `validate` and `packTransform` are rejected on
-         * it.
+         * it. A count that does not fit this field's type is a `RangeError`.
          */
         lengthOf?: string;
         /**

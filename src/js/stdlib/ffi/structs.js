@@ -114,6 +114,14 @@ export default function buildDefineStruct(
 
     const integerTypes = new Set([ ...unsignedTypes, ...signedTypes ]);
 
+    // The smallest and the largest value of an integer type. The latter is rounded up for
+    // 64 bits, which makes no difference to a safe integer.
+    function integerRange(type) {
+        const bits = type.size * 8;
+
+        return signedTypes.includes(type) ? [ -(2 ** (bits - 1)), 2 ** (bits - 1) - 1 ] : [ 0, 2 ** bits - 1 ];
+    }
+
     scalarAccessors.set(types.float, {
         get: (v, o) => v.getFloat32(o, LE),
         set: (v, o, x) => v.setFloat32(o, x, LE),
@@ -175,7 +183,7 @@ export default function buildDefineStruct(
     // is not required to be terminated at all. Unpacking therefore reads exactly
     // the stored count instead of scanning for a NUL.
     function countedStringAccessors(counter) {
-        const { relOffset, get: getLength, set: setLength } = counter;
+        const { relOffset, check: checkLength, get: getLength, set: setLength } = counter;
 
         return {
             get: (v, o) => {
@@ -202,12 +210,14 @@ export default function buildDefineStruct(
                 }
 
                 const bytes = encoder.encode(str + '\0');
-
-                writeTarget(v, o, bytes);
                 // The terminator is written but not counted: a consumer that goes
                 // by the length sees exactly the string, and one that expects a C
                 // string still finds its NUL.
-                setLength(v, o + relOffset, bytes.length - 1);
+                const length = bytes.length - 1;
+
+                checkLength(length);
+                writeTarget(v, o, bytes);
+                setLength(v, o + relOffset, length);
             },
             zero: (v, o) => {
                 writeNull(v, o);
@@ -239,7 +249,7 @@ export default function buildDefineStruct(
     function arrayPointerAccessors(name, element, counter) {
         const { get: getElement, set: setElement } = accessorsFor(name, element);
         const stride = element.size;
-        const { relOffset, get: getLength, set: setLength } = counter;
+        const { relOffset, check: checkLength, get: getLength, set: setLength } = counter;
 
         return {
             get: (v, o) => {
@@ -292,6 +302,8 @@ export default function buildDefineStruct(
 
                     return;
                 }
+
+                checkLength(count);
 
                 const bytes = new Uint8Array(count * stride);
                 const elements = new DataView(bytes.buffer);
@@ -823,9 +835,21 @@ export default function buildDefineStruct(
                 }
 
                 const i = indexOf.get(counter);
-                const { get, set } = scalarAccessors.get(resolved[i][1]);
+                const type = resolved[i][1];
+                const { get, set } = scalarAccessors.get(type);
+                const [ , max ] = integerRange(type);
 
-                return { relOffset: offsets[i] - offset, get, set };
+                // A count that doesn't fit would wrap around, and C would be told about
+                // fewer elements than there are, or a negative number of them.
+                const check = count => {
+                    if (count > max) {
+                        throw new RangeError(
+                            `struct field '${field}': a length of ${count} does not fit its length field ` +
+                            `'${counter}' (${typeName(type)}, at most ${max})`);
+                    }
+                };
+
+                return { relOffset: offsets[i] - offset, check, get, set };
             };
 
             // Frozen because the getter hands the same array out on every access:
@@ -847,6 +871,7 @@ export default function buildDefineStruct(
                     this.#arrays.set(field, {
                         offset,
                         stride: type instanceof ArrayOf ? type.element.size : 1,
+                        checkLength: counter.check,
                         setLength: (view, count) => counter.set(view, offset + counter.relOffset, count),
                     });
                 }
@@ -988,6 +1013,7 @@ export default function buildDefineStruct(
                 }
 
                 checkCount(count);
+                array.checkLength(count);
 
                 const elements = new Uint8Array(count * array.stride);
 

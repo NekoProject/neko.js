@@ -428,7 +428,8 @@ The count is written by the field it counts — the only place it is known for
 certain — so the object you pack never mentions it, and the bytes and the length
 cannot come to disagree. (`len` above is a `bigint` because `size_t` is a 64-bit
 integer; a `'u32'` count would be a number.) An empty run is a null pointer with
-a count of zero, and unpacks back as `[]`.
+a count of zero, and unpacks back as `[]`. A run with more elements than the count
+can express, 256 of them for a `'u8'`, is a `RangeError`.
 
 The element type is anything a field can be, since the marshalling is the same
 one field types get: a primitive, an [enum](#enums), a nested `defineStruct()`
@@ -467,7 +468,8 @@ close();
 
 The count is in bytes, not characters, and the terminator is written but not
 counted: a consumer that goes by the length sees exactly the string, and one that
-expects a C string still finds its NUL.
+expects a C string still finds its NUL. As with arrays, a string that is too long
+for its count is a `RangeError`.
 
 ### Enums
 
