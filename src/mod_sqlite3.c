@@ -511,11 +511,13 @@ static JSValue tjs__sqlite3_bind_params(JSContext *ctx, sqlite3_stmt *stmt, JSVa
     return JS_UNDEFINED;
 }
 
-/* Until the statement is reset, SQLite reports the error of a failed step again: to the next reset, and so to the
- * next run. */
-static JSValue tjs__stmt_throw(JSContext *ctx, sqlite3_stmt *stmt, int err) {
-    sqlite3_reset(stmt);
-    return tjs_throw_sqlite3_errno(ctx, err);
+/* Ends a run with the result of its last step. A statement is always left reset: it holds no locks, and its next run
+ * does not see the error of this one. */
+static int tjs__stmt_end(sqlite3_stmt *stmt, int r) {
+    /* After a failed step this is the same error again. */
+    int reset_r = sqlite3_reset(stmt);
+
+    return r == SQLITE_DONE ? reset_r : r;
 }
 
 static JSValue tjs_sqlite3_stmt_all(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -529,11 +531,6 @@ static JSValue tjs_sqlite3_stmt_all(JSContext *ctx, JSValue this_val, int argc, 
         return JS_ThrowPlainError(ctx, "Statement has been finalized");
     }
 
-    int r = sqlite3_reset(h->stmt);
-    if (r != SQLITE_OK) {
-        return tjs_throw_sqlite3_errno(ctx, r);
-    }
-
     if (argc == 2) {
         JSValue params = argv[1];
 
@@ -544,6 +541,7 @@ static JSValue tjs_sqlite3_stmt_all(JSContext *ctx, JSValue this_val, int argc, 
 
     JSValue result = JS_NewArray(ctx);
     uint32_t i = 0;
+    int r;
 
     while ((r = sqlite3_step(h->stmt)) == SQLITE_ROW) {
         JSValue row = tjs__stmt2obj(ctx, h);
@@ -555,9 +553,10 @@ static JSValue tjs_sqlite3_stmt_all(JSContext *ctx, JSValue this_val, int argc, 
         i++;
     }
 
-    if (r != SQLITE_DONE) {
+    r = tjs__stmt_end(h->stmt, r);
+    if (r != SQLITE_OK) {
         JS_FreeValue(ctx, result);
-        return tjs__stmt_throw(ctx, h->stmt, r);
+        return tjs_throw_sqlite3_errno(ctx, r);
     }
 
     return result;
@@ -574,11 +573,6 @@ static JSValue tjs_sqlite3_stmt_run(JSContext *ctx, JSValue this_val, int argc, 
         return JS_ThrowPlainError(ctx, "Statement has been finalized");
     }
 
-    int r = sqlite3_reset(h->stmt);
-    if (r != SQLITE_OK) {
-        return tjs_throw_sqlite3_errno(ctx, r);
-    }
-
     if (argc == 2) {
         JSValue params = argv[1];
 
@@ -587,9 +581,14 @@ static JSValue tjs_sqlite3_stmt_run(JSContext *ctx, JSValue this_val, int argc, 
         }
     }
 
-    r = sqlite3_step(h->stmt);
-    if (r != SQLITE_DONE && r != SQLITE_ROW) {
-        return tjs__stmt_throw(ctx, h->stmt, r);
+    int r;
+
+    while ((r = sqlite3_step(h->stmt)) == SQLITE_ROW) {
+    }
+
+    r = tjs__stmt_end(h->stmt, r);
+    if (r != SQLITE_OK) {
+        return tjs_throw_sqlite3_errno(ctx, r);
     }
 
     return JS_UNDEFINED;

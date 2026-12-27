@@ -23,8 +23,8 @@
 declare module 'neko:sqlite'{
     export interface IStatement extends Disposable {
         /**
-         * Runs the SQL statement, ignoring the result. This is commonly used for
-         * CREATE, INSERT and statement of that sort.
+         * Runs the SQL statement to the end, ignoring any rows it returns. This is
+         * commonly used for CREATE, INSERT and statements of that sort.
          *
          * @param args The bound parameters for the statement.
          */
