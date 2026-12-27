@@ -35,7 +35,7 @@ import { c, createInterface } from 'tjs:readline';
 import { inspect } from 'tjs:utils';
 
 import { colorizeJs, getWordBefore } from './colorize.js';
-import { HISTORY_SIZE, clearHistory, loadHistory, recordHistory, saveHistory } from './history.js';
+import { HISTORY_SIZE, clearHistory, closeHistory, loadHistory, recordHistory } from './history.js';
 import { isIncomplete } from './incomplete.js';
 
 
@@ -398,7 +398,7 @@ function load(s) {
 }
 
 function exit(code) {
-    saveHistory();
+    closeHistory();
     rl.close();
     tjs.exit(code);
 }
