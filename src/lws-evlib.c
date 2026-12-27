@@ -51,8 +51,13 @@
  * events itself when the context uses an event lib and returns how long lws
  * can sleep.  An unref'd uv_prepare re-evaluates it every loop iteration
  * (catching events scheduled from JS-initiated lws calls) and arms an unref'd
- * one-shot uv_timer so deadlines fire while the loop is blocked.  A return of
+ * one-shot uv_timer so the loop wakes for the next deadline.  A return of
  * 0 means buffered data (TLS, rxflow) needs a forced service pass right away.
+ *
+ * Most deadlines are for something the peer has to do.  When the loop was kept
+ * busy, by JS or by thousands of connections, the peer may have done it long
+ * ago and nobody looked.  So only events that were due when the loop last went
+ * to poll are dispatched, and it does not sleep if others are due by now.
  *
  * A connecting client wsi can own more than one socket: lws races extra
  * "parallel" sockets against the primary one (happy eyeballs / the QUIC-vs-TCP
@@ -129,6 +134,7 @@ typedef struct {
     uv_prepare_t prepare;
     struct lws_context *cx;
     int pending_closes;
+    lws_usec_t polled_at; /* when the loop last went to poll */
 } TJSEvlibTick;
 
 /* Lives in the lws-owned per-pt private area (evlib_size_pt). */
@@ -440,29 +446,31 @@ static void tjs__evlib_watcher_apply(TJSEvlibWatcher *watcher, unsigned int flag
     tjs__evlib_watcher_flush(watcher);
 }
 
-static void tjs__evlib_timer_cb(uv_timer_t *handle);
+/* Only there to wake the loop: the tick follows, before it polls again. */
+static void tjs__evlib_timer_cb(uv_timer_t *handle) {
+}
 
 /*
  * Dispatch ripe scheduled events, run a forced service pass if buffered data
  * is pending, and arm the timer for the next deadline.
  */
-static void tjs__evlib_tick(TJSEvlibTick *tick) {
+static void tjs__evlib_prepare_cb(uv_prepare_t *handle) {
+    TJSEvlibTick *tick = handle->data;
+    uint64_t wait_ms = 1;
+
+    lws_service_timers_until(tick->cx, 0, tick->polled_at);
     int ms = lws_service_adjust_timeout(tick->cx, TJS__EVLIB_MAX_WAIT_MS, 0);
 
     if (ms == 0) {
         _lws_plat_service_forced_tsi(tick->cx, 0);
-        ms = 1;
+    } else {
+        /* It counts from polled_at. */
+        lws_usec_t left = tick->polled_at + (lws_usec_t) ms * LWS_US_PER_MS - lws_now_usecs();
+        wait_ms = left > 0 ? (uint64_t) (left + LWS_US_PER_MS - 1) / LWS_US_PER_MS : 0;
     }
 
-    CHECK_EQ(uv_timer_start(&tick->timer, tjs__evlib_timer_cb, (uint64_t) ms, 0), 0);
-}
-
-static void tjs__evlib_timer_cb(uv_timer_t *handle) {
-    tjs__evlib_tick(handle->data);
-}
-
-static void tjs__evlib_prepare_cb(uv_prepare_t *handle) {
-    tjs__evlib_tick(handle->data);
+    CHECK_EQ(uv_timer_start(&tick->timer, tjs__evlib_timer_cb, wait_ms, 0), 0);
+    tick->polled_at = lws_now_usecs();
 }
 
 static void tjs__evlib_tick_close_cb(uv_handle_t *handle) {
@@ -492,6 +500,7 @@ static int tjs__evlib_init_pt(struct lws_context *cx, void *loop, int tsi) {
 
     tick->cx = cx;
     tick->pending_closes = 2;
+    tick->polled_at = lws_now_usecs();
     CHECK_EQ(uv_timer_init(evpt->loop, &tick->timer), 0);
     CHECK_EQ(uv_prepare_init(evpt->loop, &tick->prepare), 0);
     tick->timer.data = tick;
