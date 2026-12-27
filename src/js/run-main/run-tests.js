@@ -6,6 +6,8 @@ import { buildSkipFilter } from './skip.js';
 
 const verbose = Boolean(tjs.env.VERBOSE_TESTS);
 const TIMEOUT = Number(tjs.env.NEKO_TEST_TIMEOUT ?? tjs.env.TJS_TEST_TIMEOUT) || 30 * 1000;
+// How long a test that ran into the timeout has to deliver the output that was still on its way.
+const LAST_OUTPUT_TIMEOUT = 200;
 
 const colors = {
     none:    '\x1b[0m',
@@ -29,38 +31,102 @@ const colors = {
 };
 
 
+function sleep(ms) {
+    const { promise, resolve } = Promise.withResolvers();
+    const timer = setTimeout(resolve, ms);
+
+    return { promise, cancel: () => clearTimeout(timer) };
+}
+
+class Output {
+    #reader;
+    #text = '';
+
+    constructor(stream) {
+        this.#reader = stream.getReader();
+        this.finished = this.#read();
+    }
+
+    get text() {
+        return this.#text;
+    }
+
+    async #read() {
+        const decoder = new TextDecoder();
+
+        try {
+            while (true) {
+                const { done, value } = await this.#reader.read();
+
+                if (done) {
+                    break;
+                }
+
+                this.#text += decoder.decode(value, { stream: true });
+            }
+        } catch (_) {
+            // The result only depends on how the process ended.
+        }
+
+        this.#text += decoder.decode();
+    }
+
+    async cancel() {
+        try {
+            await this.#reader.cancel();
+        } catch (_) {
+            // Reading has failed before, and that closed the stream.
+        }
+    }
+}
+
 class Test {
     constructor(fileName) {
         this._fileName = fileName;
     }
 
-    run() {
-        const args = [ tjs.exePath, 'run', this._fileName ];
-
-        this._proc = tjs.spawn(args, { stdout: 'pipe', stderr: 'pipe' });
-        this._stdout = this._proc.stdout.text();
-        this._stderr = this._proc.stderr.text();
-        this._timer = setTimeout(() => {
-            this._proc.kill('SIGKILL');
-            this._timeout = true;
-        }, TIMEOUT);
-        this._proc_exit = this._proc.wait();
-        this._proc_exit.then(() => {
-            clearTimeout(this._timer);
+    async run() {
+        const proc = tjs.spawn([ tjs.exePath, 'run', this._fileName ], { stdout: 'pipe', stderr: 'pipe' });
+        const outputs = [ new Output(proc.stdout), new Output(proc.stderr) ];
+        const outputEnd = Promise.all(outputs.map(output => output.finished));
+        let status = null;
+        const exit = proc.wait().then(result => {
+            status = result;
         });
-    }
 
-    async wait() {
-        const [ status_, stdout, stderr ] = await Promise.allSettled([ this._proc_exit, this._stdout, this._stderr ]);
-        const status = status_.value;
+        // A process that the test started can hold the pipes open after the test itself has ended.
+        const timeLimit = sleep(TIMEOUT);
+        const timeout = await Promise.race([
+            Promise.all([ exit, outputEnd ]).then(() => false),
+            timeLimit.promise.then(() => true)
+        ]);
+
+        timeLimit.cancel();
+
+        const leftProcesses = timeout && status !== null;
+
+        if (timeout) {
+            if (status === null) {
+                proc.kill('SIGKILL');
+                await exit;
+            }
+
+            const lastOutput = sleep(LAST_OUTPUT_TIMEOUT);
+
+            await Promise.race([ outputEnd, lastOutput.promise ]);
+            lastOutput.cancel();
+            await Promise.all(outputs.map(output => output.cancel()));
+            await outputEnd;
+        }
 
         return {
             name: pathModule.basename(this._fileName),
-            failed: status.exit_status !== 0 || status.term_signal !== null,
+            failed: timeout || status.exit_status !== 0 || status.term_signal !== null,
             status,
-            stdout: stdout.value,
-            stderr: stderr.value,
-            timeout: Boolean(this._timeout)
+            stdout: outputs[0].text,
+            stderr: outputs[1].text,
+            timeout,
+            leftProcesses
         };
     }
 }
@@ -74,6 +140,10 @@ function printResult(result) {
     if (result.failed || verbose) {
         console.log('status:');
         console.log(result.status);
+
+        if (result.leftProcesses) {
+            console.log('The test has ended, but a process that it started still holds its output open.');
+        }
 
         if (result.stdout) {
             console.log('stdout:');
@@ -114,7 +184,6 @@ export async function runTests(d) {
         ?? navigator.hardwareConcurrency;
     const running = new Set();
 
-
     while (true) {
         if (tests.length === 0 && running.size === 0) {
             break;
@@ -124,8 +193,7 @@ export async function runTests(d) {
         const willRun = tests.splice(0, n);
 
         for (const test of willRun) {
-            test.run();
-            const p = test.wait().then(r => {
+            const p = test.run().then(r => {
                 running.delete(p);
 
                 return r;
