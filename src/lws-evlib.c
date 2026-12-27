@@ -82,6 +82,8 @@
 
 #include <string.h>
 #ifndef _WIN32
+#include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #endif
 
@@ -176,6 +178,23 @@ static void tjs__evlib_watcher_close_cb(uv_handle_t *handle) {
 
 static void tjs__evlib_watcher_flush(TJSEvlibWatcher *watcher);
 
+/* Whether a TCP socket still holds something the peer sent. Not found out with
+ * recv(), which would take the socket's pending error: lws wants that itself to
+ * say why a connect failed. */
+static bool tjs__evlib_has_unread(lws_sockfd_type fd) {
+#ifdef _WIN32
+    /* libuv reports a reset connection as readable there, not as an error. */
+    return false;
+#else
+    int type = 0;
+    int unread = 0;
+    socklen_t len = sizeof(type);
+
+    return getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) == 0 && type == SOCK_STREAM &&
+           ioctl(fd, FIONREAD, &unread) == 0 && unread > 0;
+#endif
+}
+
 static void tjs__evlib_poll_cb(uv_poll_t *handle, int status, int events) {
     TJSEvlibWatcher *watcher = handle->data;
     CHECK_NOT_NULL(watcher);
@@ -191,6 +210,16 @@ static void tjs__evlib_poll_cb(uv_poll_t *handle, int status, int events) {
         }
         pfd.events = LWS_POLLHUP;
         pfd.revents = LWS_POLLHUP;
+
+        /* libuv stopped the poll and says nothing but that there was an error.
+         * A server can have answered before it reset the connection; with
+         * POLLIN as well, lws reads that first, and the flush below polls again
+         * until there is nothing left. */
+        if ((watcher->events & UV_READABLE) && tjs__evlib_has_unread(watcher->fd)) {
+            pfd.events |= LWS_POLLIN;
+            pfd.revents |= LWS_POLLIN;
+            watcher->armed_events = 0;
+        }
     } else {
         if (events & UV_READABLE) {
             pfd.events |= LWS_POLLIN;
