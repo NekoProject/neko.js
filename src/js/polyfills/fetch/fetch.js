@@ -48,9 +48,9 @@ function abortableStream(stream, signal) {
 }
 
 async function fetchFileURI({ method, signal, url }) {
-    // Strip file:// prefix and decode. Handles both POSIX (file:///tmp/foo)
-    // and Windows (file://C:\foo) paths.
-    let filePath = decodeURIComponent(url.slice(7));
+    // Cut before decoding: %3F and %23 are characters of the file name.
+    const [ encodedPath ] = url.slice('file://'.length).split(/[?#]/, 1);
+    let filePath = decodeURIComponent(encodedPath);
 
     // The URL class writes a Windows path as file:///C:/foo.
     if (core.platform === 'windows' && /^\/[a-z]:/i.test(filePath)) {
