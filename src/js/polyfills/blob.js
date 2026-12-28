@@ -177,7 +177,13 @@ class Blob {
             async pull (ctrl) {
                 const chunk = await it.next();
 
-                chunk.done ? ctrl.close() : ctrl.enqueue(chunk.value);
+                if (chunk.done) {
+                    ctrl.close();
+                    // A BYOB read that waits only ends once it is answered.
+                    ctrl.byobRequest?.respond(0);
+                } else {
+                    ctrl.enqueue(chunk.value);
+                }
             },
 
             async cancel () {
