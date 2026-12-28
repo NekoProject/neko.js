@@ -1,7 +1,7 @@
 import core from 'tjs:internal/core';
 
 import { defineEventAttribute } from './event-target.js';
-import { isValidHeaderName } from './fetch/headers.js';
+import { isIterableObject, isValidHeaderName } from './fetch/headers.js';
 
 const WS = core.WebSocket;
 
@@ -75,7 +75,7 @@ function parseHeaders(headers) {
         headers.forEach((value, name) => {
             result.push([ name, value ]);
         });
-    } else if (Array.isArray(headers)) {
+    } else if (isIterableObject(headers)) {
         for (const entry of headers) {
             if (!Array.isArray(entry) || entry.length !== 2) {
                 throw new TypeError('Header entries must be [name, value] pairs');
@@ -88,7 +88,7 @@ function parseHeaders(headers) {
             result.push([ name, String(value) ]);
         }
     } else {
-        throw new TypeError('headers must be an object, Headers instance, or array of entries');
+        throw new TypeError('headers must be an object, Headers instance, or iterable of entries');
     }
 
     return result;

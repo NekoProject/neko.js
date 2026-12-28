@@ -130,6 +130,12 @@ void tjs_assert(const struct AssertionInfo info);
             .func = { length, JS_CFUNC_generic_magic, { .generic_magic = func1 } }                                     \
         }                                                                                                              \
     }
+#define TJS_ITERATOR_NEXT_DEF(name, length, func1, magic)                                                              \
+    {                                                                                                                  \
+        name, JS_PROP_C_W_E, JS_DEF_CFUNC, magic, {                                                                    \
+            .func = { length, JS_CFUNC_iterator_next, { .iterator_next = func1 } }                                     \
+        }                                                                                                              \
+    }
 #define TJS_CGETSET_DEF(name, fgetter, fsetter)                                                                        \
     {                                                                                                                  \
         name, JS_PROP_C_W_E, JS_DEF_CGETSET, 0, {                                                                      \

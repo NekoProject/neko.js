@@ -1,4 +1,4 @@
-function isIterableObject(value) {
+export function isIterableObject(value) {
     if ((typeof value !== 'object' || value === null) && typeof value !== 'function') {
         return false;
     }

@@ -3,7 +3,6 @@ import { URLPattern } from 'urlpattern-polyfill';
 
 
 const NativeURL = core.URL;
-const NativeURLSearchParams = core.URLSearchParams;
 
 // Blob URL registry (must remain in JS).
 const objectURLs = new Map();
@@ -29,13 +28,6 @@ export function getObjectURL(url) {
     return objectURLs.get(url);
 }
 
-// Add Symbol.iterator to URLSearchParams.
-// entries() returns an Array from native code, so wrap it in a generator
-// to produce a proper iterator conforming to the iterator protocol.
-NativeURLSearchParams.prototype[Symbol.iterator] = function *() {
-    yield* this.entries();
-};
-
 globalThis.URL = NativeURL;
-globalThis.URLSearchParams = NativeURLSearchParams;
+globalThis.URLSearchParams = core.URLSearchParams;
 globalThis.URLPattern = URLPattern;

@@ -146,7 +146,7 @@ const ws = new WebSocket('wss://example.com/ws', {
 });
 ```
 
-The `headers` option accepts a plain object, a `Headers` instance, or an array of `[name, value]` pairs.
+The `headers` option accepts a plain object, a `Headers` instance, or an array or other iterable of `[name, value]` pairs.
 
 #### WebSocketStream
 

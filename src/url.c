@@ -827,59 +827,108 @@ static JSValue tjs_urlsearchparams_toString(JSContext *ctx, JSValue this_val, in
     return val;
 }
 
-static JSValue tjs_urlsearchparams_entries(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+/* What entries(), keys() and values() return. */
+typedef enum {
+    TJS_URLSP_ENTRIES,
+    TJS_URLSP_KEYS,
+    TJS_URLSP_VALUES,
+} TJSURLSearchParamsIteratorKind;
+
+typedef struct {
+    ada_url_search_params_entries_iter iter;
+    JSValue params_obj; /* iter points into its params */
+    TJSURLSearchParamsIteratorKind kind;
+} TJSURLSearchParamsIterator;
+
+static void tjs_urlsearchparams_iterator_finalizer(JSRuntime *rt, JSValue val) {
+    TJSURLSearchParamsIterator *it = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_URLSEARCHPARAMS_ITERATOR));
+    if (it) {
+        ada_free_search_params_entries_iter(it->iter);
+        JS_FreeValueRT(rt, it->params_obj);
+        js_free_rt(rt, it);
+    }
+}
+
+static void tjs_urlsearchparams_iterator_gc_mark(JSRuntime *rt, JSValue val, JS_MarkFunc *mark_func) {
+    TJSURLSearchParamsIterator *it = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_URLSEARCHPARAMS_ITERATOR));
+    if (it) {
+        JS_MarkValue(rt, it->params_obj, mark_func);
+    }
+}
+
+static JSClassDef tjs_urlsearchparams_iterator_class = {
+    "URLSearchParams Iterator",
+    .finalizer = tjs_urlsearchparams_iterator_finalizer,
+    .gc_mark = tjs_urlsearchparams_iterator_gc_mark,
+};
+
+static JSValue tjs_urlsearchparams_iterate(JSContext *ctx, JSValue this_val, int argc, JSValue *argv, int magic) {
     TJSURLSearchParams *sp = tjs_urlsp_get(ctx, this_val);
     if (!sp) {
         return JS_EXCEPTION;
     }
 
-    ada_url_search_params_entries_iter iter = ada_search_params_get_entries(sp->params);
-    JSValue arr = JS_NewArray(ctx);
-    uint32_t idx = 0;
-    while (ada_search_params_entries_iter_has_next(iter)) {
-        ada_string_pair pair = ada_search_params_entries_iter_next(iter);
-        JSValue entry = JS_NewArray(ctx);
-        JS_SetPropertyUint32(ctx, entry, 0, JS_NewStringLen(ctx, pair.key.data, pair.key.length));
-        JS_SetPropertyUint32(ctx, entry, 1, JS_NewStringLen(ctx, pair.value.data, pair.value.length));
-        JS_SetPropertyUint32(ctx, arr, idx++, entry);
+    JSValue obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_URLSEARCHPARAMS_ITERATOR));
+    if (JS_IsException(obj)) {
+        return obj;
     }
-    ada_free_search_params_entries_iter(iter);
-    return arr;
-}
 
-static JSValue tjs_urlsearchparams_keys(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSURLSearchParams *sp = tjs_urlsp_get(ctx, this_val);
-    if (!sp) {
+    TJSURLSearchParamsIterator *it = js_mallocz(ctx, sizeof(*it));
+    if (!it) {
+        JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
 
-    ada_url_search_params_keys_iter iter = ada_search_params_get_keys(sp->params);
-    JSValue arr = JS_NewArray(ctx);
-    uint32_t idx = 0;
-    while (ada_search_params_keys_iter_has_next(iter)) {
-        ada_string key = ada_search_params_keys_iter_next(iter);
-        JS_SetPropertyUint32(ctx, arr, idx++, JS_NewStringLen(ctx, key.data, key.length));
-    }
-    ada_free_search_params_keys_iter(iter);
-    return arr;
+    it->iter = ada_search_params_get_entries(sp->params);
+    it->params_obj = JS_DupValue(ctx, this_val);
+    it->kind = magic;
+    JS_SetOpaque(obj, it);
+    return obj;
 }
 
-static JSValue tjs_urlsearchparams_values(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSURLSearchParams *sp = tjs_urlsp_get(ctx, this_val);
-    if (!sp) {
+static JSValue tjs_urlsearchparams_iterator_next(JSContext *ctx,
+                                                 JSValue this_val,
+                                                 int argc,
+                                                 JSValue *argv,
+                                                 int *pdone,
+                                                 int magic) {
+    TJSURLSearchParamsIterator *it =
+        JS_GetOpaque2(ctx, this_val, tjs__class_id(ctx, TJS_CLASS_URLSEARCHPARAMS_ITERATOR));
+    if (!it) {
         return JS_EXCEPTION;
     }
 
-    ada_url_search_params_values_iter iter = ada_search_params_get_values(sp->params);
-    JSValue arr = JS_NewArray(ctx);
-    uint32_t idx = 0;
-    while (ada_search_params_values_iter_has_next(iter)) {
-        ada_string val = ada_search_params_values_iter_next(iter);
-        JS_SetPropertyUint32(ctx, arr, idx++, JS_NewStringLen(ctx, val.data, val.length));
+    if (!ada_search_params_entries_iter_has_next(it->iter)) {
+        *pdone = true;
+        return JS_UNDEFINED;
     }
-    ada_free_search_params_values_iter(iter);
-    return arr;
+
+    *pdone = false;
+
+    ada_string_pair pair = ada_search_params_entries_iter_next(it->iter);
+    if (it->kind == TJS_URLSP_KEYS) {
+        return JS_NewStringLen(ctx, pair.key.data, pair.key.length);
+    }
+    if (it->kind == TJS_URLSP_VALUES) {
+        return JS_NewStringLen(ctx, pair.value.data, pair.value.length);
+    }
+
+    JSValue entry[] = {
+        JS_NewStringLen(ctx, pair.key.data, pair.key.length),
+        JS_NewStringLen(ctx, pair.value.data, pair.value.length),
+    };
+    if (JS_IsException(entry[0]) || JS_IsException(entry[1])) {
+        JS_FreeValue(ctx, entry[0]);
+        JS_FreeValue(ctx, entry[1]);
+        return JS_EXCEPTION;
+    }
+    return JS_NewArrayFrom(ctx, countof(entry), entry);
 }
+
+static const JSCFunctionListEntry tjs_urlsearchparams_iterator_proto_funcs[] = {
+    TJS_ITERATOR_NEXT_DEF("next", 0, tjs_urlsearchparams_iterator_next, 0),
+    JS_PROP_STRING_DEF("[Symbol.toStringTag]", "URLSearchParams Iterator", JS_PROP_CONFIGURABLE),
+};
 
 static JSValue tjs_urlsearchparams_forEach(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSURLSearchParams *sp = tjs_urlsp_get(ctx, this_val);
@@ -928,9 +977,10 @@ static const JSCFunctionListEntry tjs_urlsearchparams_proto_funcs[] = {
     TJS_CFUNC_DEF("set", 2, tjs_urlsearchparams_set),
     TJS_CFUNC_DEF("sort", 0, tjs_urlsearchparams_sort),
     TJS_CFUNC_DEF("toString", 0, tjs_urlsearchparams_toString),
-    TJS_CFUNC_DEF("entries", 0, tjs_urlsearchparams_entries),
-    TJS_CFUNC_DEF("keys", 0, tjs_urlsearchparams_keys),
-    TJS_CFUNC_DEF("values", 0, tjs_urlsearchparams_values),
+    TJS_CFUNC_MAGIC_DEF("entries", 0, tjs_urlsearchparams_iterate, TJS_URLSP_ENTRIES),
+    TJS_CFUNC_MAGIC_DEF("keys", 0, tjs_urlsearchparams_iterate, TJS_URLSP_KEYS),
+    TJS_CFUNC_MAGIC_DEF("values", 0, tjs_urlsearchparams_iterate, TJS_URLSP_VALUES),
+    JS_ALIAS_DEF("[Symbol.iterator]", "entries"),
     TJS_CFUNC_DEF("forEach", 1, tjs_urlsearchparams_forEach),
     TJS_CGETSET_DEF("size", tjs_urlsearchparams_get_size, NULL),
     JS_PROP_STRING_DEF("[Symbol.toStringTag]", "URLSearchParams", JS_PROP_CONFIGURABLE),
@@ -995,4 +1045,19 @@ void tjs__mod_url_init(JSContext *ctx, JSValue ns) {
     JS_SetConstructor(ctx, obj, proto);
     JS_SetClassProto(ctx, tjs__class_id(ctx, TJS_CLASS_URLSEARCHPARAMS), proto);
     JS_DefinePropertyValueStr(ctx, ns, "URLSearchParams", obj, JS_PROP_C_W_E);
+
+    /* URLSearchParams Iterator */
+    CHECK_EQ(tjs__class_register(ctx, TJS_CLASS_URLSEARCHPARAMS_ITERATOR, &tjs_urlsearchparams_iterator_class), 0);
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue iterator = JS_GetPropertyStr(ctx, global, "Iterator");
+    JSValue iterator_proto = JS_GetPropertyStr(ctx, iterator, "prototype");
+    proto = JS_NewObjectProto(ctx, iterator_proto);
+    JS_SetPropertyFunctionList(ctx,
+                               proto,
+                               tjs_urlsearchparams_iterator_proto_funcs,
+                               countof(tjs_urlsearchparams_iterator_proto_funcs));
+    JS_SetClassProto(ctx, tjs__class_id(ctx, TJS_CLASS_URLSEARCHPARAMS_ITERATOR), proto);
+    JS_FreeValue(ctx, iterator_proto);
+    JS_FreeValue(ctx, iterator);
+    JS_FreeValue(ctx, global);
 }
