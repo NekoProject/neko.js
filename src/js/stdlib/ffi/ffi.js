@@ -552,7 +552,12 @@ export class StaticStringType extends ArrayType {
     constructor(length, name) {
         super(types.sint8, length, name);
     }
-    toBuffer(str, ctx = {}) {
+    toBuffer(str = '', ctx = {}) {
+        // TextEncoder would write null into the struct as the text "null".
+        if (typeof str !== 'string') {
+            throw new TypeError('Expected a string');
+        }
+
         const txtBuf = (new TextEncoder()).encode(str);
 
         return super.toBuffer(txtBuf, ctx);

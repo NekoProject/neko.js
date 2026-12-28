@@ -14,9 +14,11 @@ class TextEncoder {
         return 'utf-8';
     }
     encode(input = '') {
-        return utf8_encode(input);
+        return utf8_encode(`${input}`);
     }
     encodeInto(source, destination) {
+        source = `${source}`;
+
         const encoded = utf8_encode(source);
         const destLen = destination.length;
         let written = encoded.length;

@@ -319,7 +319,7 @@ class WebSocketStream {
 
     close(options = {}) {
         let closeCode = options.closeCode;
-        const reason = options.reason || '';
+        const reason = `${options.reason || ''}`;
 
         if (closeCode !== undefined) {
             if (closeCode !== 1000 && !(closeCode >= 3000 && closeCode <= 4999)) {
