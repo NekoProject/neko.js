@@ -134,19 +134,11 @@ static void tjs_url_sync_search_params(JSContext *ctx, TJSURL *u) {
         return;
     }
 
-    /* Get current search string from URL and update the search params. */
-    ada_string search = ada_get_search(u->url);
-    /* Skip leading '?' if present. */
-    const char *data = search.data;
-    size_t len = search.length;
-    if (len > 0 && data[0] == '?') {
-        data++;
-        len--;
-    }
-
     TJSURLSearchParams *sp = JS_GetOpaque2(ctx, u->search_params, tjs__class_id(ctx, TJS_CLASS_URLSEARCHPARAMS));
     if (sp && sp->params) {
-        ada_search_params_reset(sp->params, data, len);
+        /* ada skips the leading '?' itself. Skipping it here too would take one from the first name. */
+        ada_string search = ada_get_search(u->url);
+        ada_search_params_reset(sp->params, search.data, search.length);
     }
 }
 
@@ -270,13 +262,7 @@ static JSValue tjs_url_get_searchParams(JSContext *ctx, JSValue this_val) {
 
     if (JS_IsUndefined(u->search_params)) {
         ada_string search = ada_get_search(u->url);
-        const char *data = search.data;
-        size_t len = search.length;
-        if (len > 0 && data[0] == '?') {
-            data++;
-            len--;
-        }
-        u->search_params = tjs_new_urlsearchparams_from_search(ctx, data, len, this_val);
+        u->search_params = tjs_new_urlsearchparams_from_search(ctx, search.data, search.length, this_val);
         if (JS_IsException(u->search_params)) {
             u->search_params = JS_UNDEFINED;
             return JS_EXCEPTION;
@@ -459,11 +445,6 @@ static JSValue tjs_urlsearchparams_constructor(JSContext *ctx, JSValue new_targe
                 return JS_EXCEPTION;
             }
             init_str = init_str_orig;
-            /* Skip leading '?' */
-            if (init_len > 0 && init_str[0] == '?') {
-                init_str++;
-                init_len--;
-            }
         } else if (JS_IsArray(argv[0])) {
             /* Handle array of pairs: [[key, value], ...] */
             JSValue len_val = JS_GetPropertyStr(ctx, argv[0], "length");
