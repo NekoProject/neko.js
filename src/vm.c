@@ -286,9 +286,20 @@ static JSValue tjs__sync_read_file(JSContext *ctx, JSValue this_val, int argc, J
         return JS_EXCEPTION;
     }
 
+    /* This looks for the source map of a program that has already been read. A FIFO or a terminal
+     * would wait for someone to write the program a second time. */
+    uv_fs_t req;
+    int r = uv_fs_stat(NULL, &req, filename, NULL);
+    bool is_regular = r == 0 && (req.statbuf.st_mode & S_IFMT) == S_IFREG;
+    uv_fs_req_cleanup(&req);
+    if (!is_regular) {
+        JS_FreeCString(ctx, filename);
+        return JS_UNDEFINED;
+    }
+
     TBuf dbuf;
     tbuf_init(ctx, &dbuf);
-    int r = tjs__load_file(ctx, &dbuf, filename);
+    r = tjs__load_file(ctx, &dbuf, filename);
     JS_FreeCString(ctx, filename);
 
     if (r != 0) {
@@ -1429,15 +1440,14 @@ int tjs__load_file(JSContext *ctx, TBuf *dbuf, const char *filename) {
     fd = r;
     char buf[64 * 1024];
     uv_buf_t b = uv_buf_init(buf, sizeof(buf));
-    size_t offset = 0;
 
     do {
-        r = uv_fs_read(NULL, &req, fd, &b, 1, offset, NULL);
+        /* Without an offset, because pipes can't seek. */
+        r = uv_fs_read(NULL, &req, fd, &b, 1, -1, NULL);
         uv_fs_req_cleanup(&req);
         if (r <= 0) {
             break;
         }
-        offset += r;
         r = tbuf_put(dbuf, (const uint8_t *) b.base, r);
         if (r != 0) {
             break;

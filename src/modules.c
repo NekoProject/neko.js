@@ -264,6 +264,42 @@ after_load:
 #define TJS__PATHSEP_STR "/"
 #endif
 
+static int tjs__realpath(char *buf, size_t size, const char *path) {
+    uv_fs_t req;
+    int r = uv_fs_realpath(NULL, &req, path, NULL);
+
+    if (r == 0) {
+        tjs__pstrcpy(buf, size, req.ptr);
+    }
+    uv_fs_req_cleanup(&req);
+
+    return r;
+}
+
+static int tjs__module_realpath(char *buf, size_t size, const char *module_name) {
+    if (tjs__realpath(buf, size, module_name) == 0) {
+        return 0;
+    }
+
+    /* On Linux, /dev/stdin and /dev/fd/N have no real path when they are a pipe or a deleted
+     * file. The directory they are in has one. */
+    const char *sep = strrchr(module_name, TJS__PATHSEP);
+    const char *basename = sep ? sep + 1 : module_name;
+    char dirname[TJS_PATH_MAX] = ".";
+
+    if (sep) {
+        snprintf(dirname, sizeof(dirname), "%.*s", (int) (basename - module_name), module_name);
+    }
+
+    int r = tjs__realpath(buf, size, dirname);
+    if (r == 0) {
+        tjs__pstrcat(buf, size, TJS__PATHSEP_STR);
+        tjs__pstrcat(buf, size, basename);
+    }
+
+    return r;
+}
+
 int js_module_set_import_meta(JSContext *ctx, JSValue func_val, bool use_realpath, bool is_main) {
     JSModuleDef *m;
     char buf[TJS_PATH_MAX + 16] = { 0 };
@@ -291,17 +327,13 @@ int js_module_set_import_meta(JSContext *ctx, JSValue func_val, bool use_realpat
         because the corresponding module source code is not
         necessarily present */
     if (use_realpath) {
-        uv_fs_t req;
-        r = uv_fs_realpath(NULL, &req, module_name, NULL);
+        tjs__pstrcpy(buf, sizeof(buf), "file://");
+        r = tjs__module_realpath(buf + 7, sizeof(buf) - 7, module_name);
         if (r != 0) {
-            uv_fs_req_cleanup(&req);
             JS_ThrowTypeError(ctx, "realpath failure");
             JS_FreeCString(ctx, module_name);
             return -1;
         }
-        tjs__pstrcpy(buf, sizeof(buf), "file://");
-        tjs__pstrcat(buf, sizeof(buf), req.ptr);
-        uv_fs_req_cleanup(&req);
 
         // When using realpath we have the opportunity to extract the dirname
         // and basename and add them to the meta. Since the path is now absolute
