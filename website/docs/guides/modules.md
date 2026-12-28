@@ -64,7 +64,17 @@ import pkg from './package.json' with { type: 'json' };
 console.log(pkg.version);
 ```
 
-Files ending in `.json` are automatically treated as JSON even without the attribute.
+The attribute is optional if the file name ends in `.json`:
+
+```javascript
+import data from './data.json';
+
+const { default: pkg } = await import('./package.json');
+```
+
+For an HTTP import, the path of the URL has to end in `.json`. A query after it makes no difference.
+
+Node.js and browsers always require the attribute, so keep it in code that also runs there. Use the same form everywhere in a program: importing a file both with and without the attribute gives two separate objects.
 
 ### Text
 

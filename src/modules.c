@@ -32,10 +32,8 @@
 #include <string.h>
 
 
-static int has_suffix(const char *str, const char *suffix) {
-    size_t len = strlen(str);
-    size_t slen = strlen(suffix);
-    return (len >= slen && !memcmp(str + len - slen, suffix, slen));
+static bool tjs__is_http_url(const char *s) {
+    return strncasecmp(s, "http://", 7) == 0 || strncasecmp(s, "https://", 8) == 0;
 }
 
 static int default_module_init(JSContext *ctx, JSModuleDef *m) {
@@ -65,7 +63,14 @@ enum {
     JS_IMPORT_TYPE_BYTES,
 };
 
-/* return > 0 if the attributes indicate a JSON module, 0 otherwise, -1 on error */
+/* The type of a module that is imported without a type attribute. */
+static int default_module_type(const char *module_name) {
+    size_t len = tjs__is_http_url(module_name) ? strcspn(module_name, "?#") : strlen(module_name);
+
+    return len >= 5 && !memcmp(module_name + len - 5, ".json", 5) ? JS_IMPORT_TYPE_JSON : JS_IMPORT_TYPE_JS;
+}
+
+/* return the JS_IMPORT_TYPE_* of a module, -1 on error */
 static int detect_module_type(JSContext *ctx, const char *module_name, JSValueConst attributes) {
     JSValue str;
     const char *cstr;
@@ -73,7 +78,7 @@ static int detect_module_type(JSContext *ctx, const char *module_name, JSValueCo
     int res;
 
     if (JS_IsUndefined(attributes)) {
-        return 0;
+        return default_module_type(module_name);
     }
     str = JS_GetPropertyStr(ctx, attributes, "type");
     if (JS_IsException(str)) {
@@ -81,7 +86,7 @@ static int detect_module_type(JSContext *ctx, const char *module_name, JSValueCo
     }
     if (!JS_IsString(str)) {
         JS_FreeValue(ctx, str);
-        return has_suffix(module_name, ".json") ? JS_IMPORT_TYPE_JSON : JS_IMPORT_TYPE_JS;
+        return default_module_type(module_name);
     }
     cstr = JS_ToCStringLen(ctx, &len, str);
     JS_FreeValue(ctx, str);
@@ -570,10 +575,6 @@ char *tjs__file_url_to_path(JSContext *ctx, const char *url) {
     tjs__normalize_module_name(out);
 
     return out;
-}
-
-static bool tjs__is_http_url(const char *s) {
-    return strncasecmp(s, "http://", 7) == 0 || strncasecmp(s, "https://", 8) == 0;
 }
 
 static char *tjs__http_module_name(JSContext *ctx, const char *url, const char *base) {
