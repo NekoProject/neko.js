@@ -222,6 +222,7 @@ struct TJSRuntime {
         JSValue internal_core;
         JSValue internal_message_pipe;
         JSValue error_event_ctor;
+        JSAtom symbol_iterator;
     } builtins;
     /* Absolute paths of the --preload modules, NULL-terminated. Inherited by Workers. */
     char **preloads;

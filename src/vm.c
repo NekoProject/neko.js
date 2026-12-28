@@ -724,6 +724,13 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
     qrt->builtins.internal_message_pipe = JS_UNDEFINED;
     qrt->builtins.internal_core = core;
 
+    JSValue symbol_ctor = JS_GetPropertyStr(ctx, global_obj, "Symbol");
+    JSValue symbol_iterator = JS_GetPropertyStr(ctx, symbol_ctor, "iterator");
+    CHECK(JS_IsSymbol(symbol_iterator));
+    qrt->builtins.symbol_iterator = JS_ValueToAtom(ctx, symbol_iterator);
+    JS_FreeValue(ctx, symbol_iterator);
+    JS_FreeValue(ctx, symbol_ctor);
+
     tjs__bootstrap_core(ctx, core);
 
     CHECK_EQ(tjs__eval_bytecode(ctx, tjs__polyfills, tjs__polyfills_size, true, NULL), 0);
@@ -893,6 +900,8 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     qrt->builtins.internal_core = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.internal_message_pipe);
     qrt->builtins.internal_message_pipe = JS_UNDEFINED;
+    JS_FreeAtom(qrt->ctx, qrt->builtins.symbol_iterator);
+    qrt->builtins.symbol_iterator = JS_ATOM_NULL;
 
     /* Close all core loop handles. */
     uv_close((uv_handle_t *) &qrt->jobs.prepare, NULL);

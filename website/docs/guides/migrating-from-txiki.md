@@ -10,6 +10,7 @@ neko.js is a fork of [txiki.js](https://github.com/saghul/txiki.js). Most progra
 Some code that works in txiki.js throws an error or behaves differently in neko.js. In most cases Node.js does the same. If your program uses one of these, read its section:
 
 - [`fetch`, `Request` and `Response`](#fetch-request-and-response)
+- [`URLSearchParams`](#urlsearchparams)
 - [`WebSocket`](#websocket)
 - [`neko.serve()`](#http-server)
 - [TLS sockets](#tls-sockets)
@@ -89,6 +90,12 @@ These requests go differently:
 - **Requests made at the same time** use a connection each over HTTP/1.1, so they can arrive in any order. If the order matters, wait for one before you make the next.
 
 `XMLHttpRequest` follows the same rules for redirects and compressed responses. It also ignores the body of a `GET` or `HEAD`, and `open()` throws a `SyntaxError` for a relative URL.
+
+## URLSearchParams
+
+- `new URLSearchParams(null)` has a parameter with the name `null`. In txiki.js it is empty. Leave the argument out, or pass `undefined`.
+- In a list of pairs, each one needs a name and a value and nothing else. `new URLSearchParams([['a']])` throws a `TypeError`; in txiki.js it is `a=undefined`.
+- A name or value that can't be converted to a string, such as a symbol, throws an error. txiki.js leaves that parameter out.
 
 ## WebSocket
 

@@ -431,183 +431,243 @@ static void tjs_urlsearchparams_sync_to_url(JSContext *ctx, JSValue sp_val) {
     ada_free_owned_string(str);
 }
 
-static JSValue tjs_urlsearchparams_constructor(JSContext *ctx, JSValue new_target, int argc, JSValue *argv) {
-    const char *init_str = "";
-    const char *init_str_orig = NULL; /* Original pointer for JS_FreeCString. */
-    size_t init_len = 0;
-    JSValue obj = JS_UNDEFINED;
-
-    if (argc > 0 && !JS_IsUndefined(argv[0])) {
-        /* Handle string input. */
-        if (JS_IsString(argv[0])) {
-            init_str_orig = JS_ToCStringLen(ctx, &init_len, argv[0]);
-            if (!init_str_orig) {
-                return JS_EXCEPTION;
-            }
-            init_str = init_str_orig;
-        } else if (JS_IsArray(argv[0])) {
-            /* Handle array of pairs: [[key, value], ...] */
-            JSValue len_val = JS_GetPropertyStr(ctx, argv[0], "length");
-            int64_t len;
-            JS_ToInt64(ctx, &len, len_val);
-            JS_FreeValue(ctx, len_val);
-
-            obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_URLSEARCHPARAMS));
-            if (JS_IsException(obj)) {
-                return obj;
-            }
-
-            TJSURLSearchParams *sp = js_mallocz(ctx, sizeof(*sp));
-            if (!sp) {
-                JS_FreeValue(ctx, obj);
-                return JS_EXCEPTION;
-            }
-            sp->params = ada_parse_search_params("", 0);
-            sp->url_obj = JS_UNDEFINED;
-            JS_SetOpaque(obj, sp);
-
-            for (int64_t i = 0; i < len; i++) {
-                JSValue pair = JS_GetPropertyInt64(ctx, argv[0], i);
-                JSValue key_val = JS_GetPropertyInt64(ctx, pair, 0);
-                JSValue val_val = JS_GetPropertyInt64(ctx, pair, 1);
-                size_t key_len;
-                const char *key = JS_ToCStringLen(ctx, &key_len, key_val);
-                size_t val_len;
-                const char *val = JS_ToCStringLen(ctx, &val_len, val_val);
-                if (key && val) {
-                    ada_search_params_append(sp->params, key, key_len, val, val_len);
-                }
-                if (key) {
-                    JS_FreeCString(ctx, key);
-                }
-                if (val) {
-                    JS_FreeCString(ctx, val);
-                }
-                JS_FreeValue(ctx, key_val);
-                JS_FreeValue(ctx, val_val);
-                JS_FreeValue(ctx, pair);
-            }
-            return obj;
-        } else if (JS_IsObject(argv[0])) {
-            /* Check if it's a URLSearchParams instance. */
-            TJSURLSearchParams *other = JS_GetOpaque(argv[0], tjs__class_id(ctx, TJS_CLASS_URLSEARCHPARAMS));
-            if (other && other->params) {
-                ada_owned_string str = ada_search_params_to_string(other->params);
-                obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_URLSEARCHPARAMS));
-                if (JS_IsException(obj)) {
-                    ada_free_owned_string(str);
-                    return obj;
-                }
-                TJSURLSearchParams *sp = js_mallocz(ctx, sizeof(*sp));
-                if (!sp) {
-                    ada_free_owned_string(str);
-                    JS_FreeValue(ctx, obj);
-                    return JS_EXCEPTION;
-                }
-                sp->params = ada_parse_search_params(str.data, str.length);
-                sp->url_obj = JS_UNDEFINED;
-                ada_free_owned_string(str);
-                JS_SetOpaque(obj, sp);
-                return obj;
-            }
-
-            /* Handle plain object: {key: value, ...} */
-            JSPropertyEnum *props = NULL;
-            uint32_t prop_count = 0;
-            if (JS_GetOwnPropertyNames(ctx, &props, &prop_count, argv[0], JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) {
-                return JS_EXCEPTION;
-            }
-
-            obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_URLSEARCHPARAMS));
-            if (JS_IsException(obj)) {
-                js_free(ctx, props);
-                return obj;
-            }
-
-            TJSURLSearchParams *sp = js_mallocz(ctx, sizeof(*sp));
-            if (!sp) {
-                js_free(ctx, props);
-                JS_FreeValue(ctx, obj);
-                return JS_EXCEPTION;
-            }
-            sp->params = ada_parse_search_params("", 0);
-            sp->url_obj = JS_UNDEFINED;
-            JS_SetOpaque(obj, sp);
-
-            for (uint32_t i = 0; i < prop_count; i++) {
-                JSValue val = JS_GetProperty(ctx, argv[0], props[i].atom);
-                size_t key_len;
-                const char *key = JS_AtomToCStringLen(ctx, &key_len, props[i].atom);
-                size_t val_str_len;
-                const char *val_str = JS_ToCStringLen(ctx, &val_str_len, val);
-                if (key && val_str) {
-                    ada_search_params_append(sp->params, key, key_len, val_str, val_str_len);
-                }
-                if (key) {
-                    JS_FreeCString(ctx, key);
-                }
-                if (val_str) {
-                    JS_FreeCString(ctx, val_str);
-                }
-                JS_FreeValue(ctx, val);
-            }
-
-            for (uint32_t i = 0; i < prop_count; i++) {
-                JS_FreeAtom(ctx, props[i].atom);
-            }
-            js_free(ctx, props);
-            return obj;
-        }
-    }
-
-    /* Default: parse from string. */
-    obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_URLSEARCHPARAMS));
-    if (JS_IsException(obj)) {
-        if (init_str_orig) {
-            JS_FreeCString(ctx, init_str_orig);
-        }
-        return obj;
-    }
-
-    TJSURLSearchParams *sp = js_mallocz(ctx, sizeof(*sp));
-    if (!sp) {
-        if (init_str_orig) {
-            JS_FreeCString(ctx, init_str_orig);
-        }
-        JS_FreeValue(ctx, obj);
-        return JS_EXCEPTION;
-    }
-
-    sp->params = ada_parse_search_params(init_str, init_len);
-    sp->url_obj = JS_UNDEFINED;
-    if (init_str_orig) {
-        JS_FreeCString(ctx, init_str_orig);
-    }
-    JS_SetOpaque(obj, sp);
-    return obj;
-}
-
-static JSValue tjs_urlsearchparams_append(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSURLSearchParams *sp = tjs_urlsp_get(ctx, this_val);
-    if (!sp) {
-        return JS_EXCEPTION;
-    }
-
+/* Append a pair, converting both to strings. */
+static int tjs_urlsp_append(JSContext *ctx, TJSURLSearchParams *sp, JSValue name, JSValue value) {
     size_t key_len;
-    const char *key = JS_ToCStringLen(ctx, &key_len, argv[0]);
+    const char *key = JS_ToCStringLen(ctx, &key_len, name);
     if (!key) {
-        return JS_EXCEPTION;
+        return -1;
     }
     size_t val_len;
-    const char *val = JS_ToCStringLen(ctx, &val_len, argv[1]);
+    const char *val = JS_ToCStringLen(ctx, &val_len, value);
     if (!val) {
         JS_FreeCString(ctx, key);
-        return JS_EXCEPTION;
+        return -1;
     }
 
     ada_search_params_append(sp->params, key, key_len, val, val_len);
     JS_FreeCString(ctx, key);
     JS_FreeCString(ctx, val);
+    return 0;
+}
+
+typedef int (*TJSIterateFn)(JSContext *ctx, JSValue item, void *arg);
+
+/* for (const item of iterable) fn(item): QuickJS has no public API for it. method is
+ * iterable[Symbol.iterator]. Stops when fn returns -1 with an exception pending. */
+static int tjs_iterate(JSContext *ctx, JSValue iterable, JSValue method, TJSIterateFn fn, void *arg) {
+    JSValue iter = JS_Call(ctx, method, iterable, 0, NULL);
+    if (JS_IsException(iter)) {
+        return -1;
+    }
+    if (!JS_IsObject(iter)) {
+        JS_FreeValue(ctx, iter);
+        JS_ThrowTypeError(ctx, "Result of the Symbol.iterator method is not an object");
+        return -1;
+    }
+
+    int ret = -1;
+    JSValue next = JS_GetPropertyStr(ctx, iter, "next");
+    if (JS_IsException(next)) {
+        goto end;
+    }
+
+    for (;;) {
+        JSValue result = JS_Call(ctx, next, iter, 0, NULL);
+        if (JS_IsException(result)) {
+            goto end;
+        }
+        if (!JS_IsObject(result)) {
+            JS_FreeValue(ctx, result);
+            JS_ThrowTypeError(ctx, "Iterator result is not an object");
+            goto end;
+        }
+
+        JSValue done_val = JS_GetPropertyStr(ctx, result, "done");
+        int done = JS_ToBool(ctx, done_val);
+        JS_FreeValue(ctx, done_val);
+        if (done) {
+            JS_FreeValue(ctx, result);
+            ret = done < 0 ? -1 : 0;
+            goto end;
+        }
+
+        JSValue item = JS_GetPropertyStr(ctx, result, "value");
+        JS_FreeValue(ctx, result);
+        if (JS_IsException(item)) {
+            goto end;
+        }
+
+        int r = fn(ctx, item, arg);
+        JS_FreeValue(ctx, item);
+        if (r < 0) {
+            break;
+        }
+    }
+
+    /* The iterator can clean up, but what it throws now doesn't replace the exception of fn. */
+    JSValue exc = JS_GetException(ctx);
+    JSValue return_func = JS_GetPropertyStr(ctx, iter, "return");
+    if (JS_IsFunction(ctx, return_func)) {
+        JS_FreeValue(ctx, JS_Call(ctx, return_func, iter, 0, NULL));
+    }
+    JS_FreeValue(ctx, return_func);
+    JS_Throw(ctx, exc);
+
+end:
+    JS_FreeValue(ctx, next);
+    JS_FreeValue(ctx, iter);
+    return ret;
+}
+
+typedef struct {
+    JSValue items[2];
+    size_t count;
+} TJSURLSearchParamsPair;
+
+static int tjs_urlsp_throw_not_a_pair(JSContext *ctx) {
+    JS_ThrowTypeError(ctx, "Each query pair must be an iterable [name, value] tuple");
+    return -1;
+}
+
+static int tjs_urlsp_pair_add(JSContext *ctx, JSValue item, void *arg) {
+    TJSURLSearchParamsPair *pair = arg;
+    /* Now, not after the last item: the conversion can run JS that changes the next one. */
+    JSValue str = JS_ToString(ctx, item);
+    if (JS_IsException(str)) {
+        return -1;
+    }
+    if (pair->count < countof(pair->items)) {
+        pair->items[pair->count] = str;
+    } else {
+        JS_FreeValue(ctx, str);
+    }
+    pair->count++;
+    return 0;
+}
+
+static int tjs_urlsp_append_pair(JSContext *ctx, JSValue item, void *arg) {
+    TJSURLSearchParams *sp = arg;
+    TJSURLSearchParamsPair pair = { { JS_UNDEFINED, JS_UNDEFINED }, 0 };
+    int ret;
+
+    if (JS_IsArray(item)) {
+        /* As in Node.js, which doesn't create an iterator for what nearly every pair is. */
+        int64_t len;
+        ret = JS_GetLength(ctx, item, &len);
+        if (ret == 0 && len != countof(pair.items)) {
+            return tjs_urlsp_throw_not_a_pair(ctx);
+        }
+        for (uint32_t i = 0; ret == 0 && i < countof(pair.items); i++) {
+            JSValue value = JS_GetPropertyUint32(ctx, item, i);
+            ret = JS_IsException(value) ? -1 : tjs_urlsp_pair_add(ctx, value, &pair);
+            JS_FreeValue(ctx, value);
+        }
+    } else if (JS_IsObject(item)) {
+        JSValue method = JS_GetProperty(ctx, item, TJS_GetRuntime(ctx)->builtins.symbol_iterator);
+        if (JS_IsException(method)) {
+            return -1;
+        }
+        if (!JS_IsFunction(ctx, method)) {
+            JS_FreeValue(ctx, method);
+            return tjs_urlsp_throw_not_a_pair(ctx);
+        }
+        ret = tjs_iterate(ctx, item, method, tjs_urlsp_pair_add, &pair);
+        JS_FreeValue(ctx, method);
+    } else {
+        return tjs_urlsp_throw_not_a_pair(ctx);
+    }
+
+    if (ret == 0) {
+        ret = pair.count == countof(pair.items) ? tjs_urlsp_append(ctx, sp, pair.items[0], pair.items[1])
+                                                : tjs_urlsp_throw_not_a_pair(ctx);
+    }
+    JS_FreeValue(ctx, pair.items[0]);
+    JS_FreeValue(ctx, pair.items[1]);
+    return ret;
+}
+
+static int tjs_urlsp_append_record(JSContext *ctx, TJSURLSearchParams *sp, JSValue record) {
+    JSPropertyEnum *props;
+    uint32_t prop_count;
+    /* A symbol can't be a name: converting it to a string throws. */
+    int flags = JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | JS_GPN_ENUM_ONLY;
+    if (JS_GetOwnPropertyNames(ctx, &props, &prop_count, record, flags) < 0) {
+        return -1;
+    }
+
+    int ret = 0;
+    for (uint32_t i = 0; i < prop_count && ret == 0; i++) {
+        JSValue name = JS_AtomToValue(ctx, props[i].atom);
+        JSValue value = JS_GetProperty(ctx, record, props[i].atom);
+        ret = JS_IsException(value) ? -1 : tjs_urlsp_append(ctx, sp, name, value);
+        JS_FreeValue(ctx, name);
+        JS_FreeValue(ctx, value);
+    }
+    JS_FreePropertyEnum(ctx, props, prop_count);
+    return ret;
+}
+
+static JSValue tjs_urlsearchparams_constructor(JSContext *ctx, JSValue new_target, int argc, JSValue *argv) {
+    if (argc == 0 || JS_IsUndefined(argv[0])) {
+        return tjs_new_urlsearchparams_from_search(ctx, "", 0, JS_UNDEFINED);
+    }
+
+    JSValue init = argv[0];
+    if (!JS_IsObject(init)) {
+        size_t len;
+        const char *str = JS_ToCStringLen(ctx, &len, init);
+        if (!str) {
+            return JS_EXCEPTION;
+        }
+        /* ada skips a leading '?' itself. */
+        JSValue obj = tjs_new_urlsearchparams_from_search(ctx, str, len, JS_UNDEFINED);
+        JS_FreeCString(ctx, str);
+        return obj;
+    }
+
+    TJSURLSearchParams *other = JS_GetOpaque(init, tjs__class_id(ctx, TJS_CLASS_URLSEARCHPARAMS));
+    if (other) {
+        ada_owned_string str = ada_search_params_to_string(other->params);
+        JSValue obj = tjs_new_urlsearchparams_from_search(ctx, str.data, str.length, JS_UNDEFINED);
+        ada_free_owned_string(str);
+        return obj;
+    }
+
+    JSValue method = JS_GetProperty(ctx, init, TJS_GetRuntime(ctx)->builtins.symbol_iterator);
+    if (JS_IsException(method)) {
+        return JS_EXCEPTION;
+    }
+
+    JSValue obj = tjs_new_urlsearchparams_from_search(ctx, "", 0, JS_UNDEFINED);
+    if (JS_IsException(obj)) {
+        JS_FreeValue(ctx, method);
+        return obj;
+    }
+    TJSURLSearchParams *sp = tjs_urlsp_get(ctx, obj);
+
+    int ret;
+    if (JS_IsUndefined(method) || JS_IsNull(method)) {
+        ret = tjs_urlsp_append_record(ctx, sp, init);
+    } else if (JS_IsFunction(ctx, method)) {
+        ret = tjs_iterate(ctx, init, method, tjs_urlsp_append_pair, sp);
+    } else {
+        JS_ThrowTypeError(ctx, "Query pairs must be iterable");
+        ret = -1;
+    }
+    JS_FreeValue(ctx, method);
+    if (ret < 0) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
+static JSValue tjs_urlsearchparams_append(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSURLSearchParams *sp = tjs_urlsp_get(ctx, this_val);
+    if (!sp || tjs_urlsp_append(ctx, sp, argv[0], argv[1]) < 0) {
+        return JS_EXCEPTION;
+    }
     tjs_urlsearchparams_sync_to_url(ctx, this_val);
     return JS_UNDEFINED;
 }
