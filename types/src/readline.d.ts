@@ -93,7 +93,7 @@ declare module 'neko:readline' {
      * tab completion, and syntax colorization when connected to a terminal.
      * Falls back to simple line-buffered input for non-TTY streams.
      */
-    export class ReadlineInterface {
+    export interface ReadlineInterface extends Disposable {
         /** The current line buffer (read-only). */
         readonly line: string;
         /** The current cursor position in the line buffer (read-only). */
@@ -164,7 +164,6 @@ declare module 'neko:readline' {
         /** Async iterator that yields lines until EOF or close. */
         [Symbol.asyncIterator](): AsyncIterableIterator<string>;
     }
-    export interface ReadlineInterface extends Disposable {}
 
     /**
      * A chainable ANSI color/style function.
