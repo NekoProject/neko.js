@@ -7,6 +7,7 @@
  */
 
 import ffi from 'neko:ffi';
+import { PosixSocket } from 'neko:posix-socket';
 
 function swap16(val) {
     return ((val & 0xFF) << 8)
@@ -17,12 +18,11 @@ function htons(val){
 	return LITTLE_ENDIAN ? swap16(val) : val;
 }
 
-const PosixSocket = neko.PosixSocket;
 export class PacketSocket {
 	constructor(_onPacket, iface) {
 		this._onPacket = _onPacket;
 		const ETH_P_IP = 0x0800;
-		this._psock = new neko.PosixSocket(PosixSocket.defines.AF_PACKET, PosixSocket.defines.SOCK_RAW, htons(ETH_P_IP));
+		this._psock = new PosixSocket(PosixSocket.defines.AF_PACKET, PosixSocket.defines.SOCK_RAW, htons(ETH_P_IP));
 		const sockaddr = new Uint8Array(20);
 		sockaddr.fill(0);
 		const dv = new DataView(sockaddr.buffer);
@@ -106,12 +106,12 @@ export class PacketSocket {
 		// skip 2b checksum
 		buf.set(hdr.src, 12);
 		buf.set(hdr.dst, 16);
-		dv.setUint16(10, checksum(buf), false); // chksum
+		dv.setUint16(10, PosixSocket.checksum(buf), true); // chksum, already in network byte order
 		return buf;
 	}
 }
 
-const iface = neko.networkInterfaces().find(ifc=>!ifc.internal).name;
+const iface = neko.system.networkInterfaces.find(ifc=>!ifc.internal).name;
 const sock = new PacketSocket(buf => {
 	try{
 		const eth = PacketSocket.parseEthHdr(buf);
@@ -124,6 +124,6 @@ const sock = new PacketSocket(buf => {
 	}catch(e){
 		console.log('failed to parse packet', e);
 	}
-}, neko.networkInterfaces().find(ifc=>!ifc.internal).name);
+}, iface);
 sock.listen();
 console.log('Listening on ', iface)
