@@ -268,12 +268,31 @@ declare global {
 
         /**
         * Basic DNS resolution using [getaddrinfo(3)](https://man7.org/linux/man-pages/man3/getaddrinfo.3.html).
+        * Resolves to the first result, unless `all` is `true`.
         *
         * @category Networking
         * @param host Hostname to be looked up.
         * @param options Criteria for selecting the results.
         */
-        function lookup(host: string, options?: LookupOptions): Promise<Addr|Addr[]>;
+        function lookup(host: string, options?: LookupOptions & { all?: false }): Promise<Addr>;
+
+        /**
+        * Resolves to every result, because `all` is `true`.
+        *
+        * @category Networking
+        * @param host Hostname to be looked up.
+        * @param options Criteria for selecting the results.
+        */
+        function lookup(host: string, options: LookupOptions & { all: true }): Promise<Addr[]>;
+
+        /**
+        * When the value of `all` is only known at run time, check the result with `Array.isArray()`.
+        *
+        * @category Networking
+        * @param host Hostname to be looked up.
+        * @param options Criteria for selecting the results.
+        */
+        function lookup(host: string, options?: LookupOptions): Promise<Addr | Addr[]>;
 
         /**
         * Error type. It mostly encapsulates the libuv errors.
