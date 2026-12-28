@@ -167,7 +167,6 @@ class XMLHttpRequest extends EventTarget {
             client.timeout = this.#timeout;
         }
 
-        client.setEnableCookies(this.withCredentials);
         client.setUseUrlCredentials(true);
 
         this.#client = client;
@@ -376,6 +375,9 @@ class XMLHttpRequest extends EventTarget {
         if (client === null) {
             throw new DOMException('send() needs a request made with open()', 'InvalidStateError');
         }
+
+        // Not in open(), which callers may set withCredentials after.
+        client.setEnableCookies(this.#withCredentials);
 
         if (this.#method === 'GET' || this.#method === 'HEAD') {
             body = null;
