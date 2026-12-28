@@ -105,10 +105,8 @@ static JSValue tjs_compile(JSContext *ctx, JSValue this_val, int argc, JSValue *
         js_free(ctx, buf);
         return JS_EXCEPTION;
     }
-    /* What it imports can import it again, by the name that the module normalizer gives it. */
-    if (tjs__is_module_path(module_name)) {
-        tjs__normalize_module_path(module_name);
-    }
+    /* Other modules import it by the name that the module normalizer gives it. */
+    tjs__normalize_module_name(module_name);
     /* The module normalizer lets modules with such a name import tjs:internal/. */
     if (strncmp(module_name, "tjs:", 4) == 0) {
         JS_ThrowTypeError(ctx, "module name '%s' is reserved for builtin modules", module_name);

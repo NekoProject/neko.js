@@ -28,6 +28,7 @@
 #include "tjs.h"
 #include "utils.h"
 
+#include <ctype.h>
 #include <string.h>
 
 
@@ -380,15 +381,32 @@ static inline void tjs__normalize_pathsep(char *name) {
 #endif
 }
 
-/* Whether a name is a path. URLs and the names of builtin modules start with a scheme. */
-bool tjs__is_module_path(const char *name) {
-    size_t len = strcspn(name, ":/" TJS__PATHSEP_STR);
+/* Whether a name starts with a scheme, like app:///x.js and tjs:path do. C: is a drive. */
+static bool tjs__has_scheme(const char *name) {
+    size_t len = strspn(name, "+-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
 
-    /* C: is a drive. */
-    return name[len] != ':' || len == 1;
+    return len > 1 && isalpha((unsigned char) name[0]) && name[len] == ':';
 }
 
-/* The length of what '..' can't remove: '/', and on Windows also 'C:\', 'C:' and '\\server\share\'. */
+/* The length of what '..' can't remove from a URL: 'app://host/', or 'app://' in app://x.js.
+ * It is 0 for a name like virtual:x/y.js, where '..' removes 'virtual:x' as in a path. */
+static size_t tjs__url_root_len(const char *url) {
+    size_t len = strcspn(url, ":") + 1;
+
+    if (url[len] != '/') {
+        return 0;
+    }
+    if (url[++len] != '/') {
+        return len;
+    }
+    len++;
+
+    size_t host_len = strcspn(url + len, "/?#");
+
+    return url[len + host_len] == '/' ? len + host_len + 1 : len;
+}
+
+/* The same for a path: '/', and on Windows also 'C:\', 'C:' and '\\server\share\'. */
 static size_t tjs__path_root_len(const char *path) {
     size_t len = 0;
 
@@ -407,66 +425,67 @@ static size_t tjs__path_root_len(const char *path) {
     return path[len] == TJS__PATHSEP ? len + 1 : len;
 }
 
-/* QuickJS caches modules by name, so all paths of a file have to become the same one. As in
- * Node, x/.. goes away without a look at the disk, where x can be a symlink or missing. */
-void tjs__normalize_module_path(char *path) {
-    if (!path[0]) {
-        return;
-    }
-
-    tjs__normalize_pathsep(path);
-
-    size_t root_len = tjs__path_root_len(path);
-    bool rooted = root_len > 0 && path[root_len - 1] == TJS__PATHSEP;
-    char *start = path + root_len;
+/* The result is never longer than the name. A URL without '.' and '..' stays as it is, with
+ * its repeated separators. */
+static void tjs__remove_dot_segments(char *name, size_t root_len, bool is_url) {
+    const char sep = is_url ? '/' : TJS__PATHSEP;
+    bool rooted = root_len > 0 && name[root_len - 1] == sep;
+    char *start = name + root_len;
+    char *end = start + (is_url ? strcspn(start, "?#") : strlen(start));
     char *in = start, *out = start;
     char *floor = start; /* the end of the leading '..' that have to stay */
     char *first = start; /* where the first segment that stays was */
-    bool is_dir = false;
 
-    while (*in) {
-        size_t len = strcspn(in, TJS__PATHSEP_STR);
-        bool is_dot = len == 0 || (len == 1 && in[0] == '.');
+    while (in < end) {
+        char *next = memchr(in, sep, end - in);
+        size_t len = (next ? next : end) - in;
+        size_t size = next ? len + 1 : len;
+        bool is_dot = len == 1 && in[0] == '.';
         bool is_dotdot = len == 2 && in[0] == '.' && in[1] == '.';
 
         if (is_dotdot && out > floor) {
             do {
                 out--;
-            } while (out > floor && *out != TJS__PATHSEP);
-        } else if (!is_dot && !(is_dotdot && rooted)) {
+            } while (out > floor && out[-1] != sep);
+        } else if (!is_dot && !(is_dotdot && rooted) && !(len == 0 && (!is_url || out == name))) {
             if (out == start) {
                 first = in;
-            } else {
-                *out++ = TJS__PATHSEP;
             }
-            memmove(out, in, len);
-            out += len;
+            /* With its separator, because once.js/ and once.js/. must not load once.js. */
+            memmove(out, in, size);
+            out += size;
             if (is_dotdot) {
                 floor = out;
             }
         }
 
-        in += len;
-        is_dir = is_dot || is_dotdot || *in;
-        if (*in) {
-            in++;
-        }
+        in += size;
     }
 
-    /* once.js/ and once.js/. must not load once.js. */
-    if (is_dir && out > floor) {
-        *out++ = TJS__PATHSEP;
-    }
-    if (out == path) {
+    if (out == name && end > name) {
         *out++ = '.';
     }
-    *out = '\0';
+    memmove(out, end, strlen(end) + 1);
 
     /* ./tjs:x and x/../http://host are files, not what they look like without the start. */
-    if (root_len == 0 && first > start && path[strcspn(path, ":" TJS__PATHSEP_STR)] == ':') {
-        memmove(path + 2, path, out - path + 1);
-        path[0] = '.';
-        path[1] = TJS__PATHSEP;
+    if (root_len == 0 && first > start && (tjs__has_scheme(name) || tjs__path_root_len(name) > 0)) {
+        memmove(name + 2, name, strlen(name) + 1);
+        name[0] = '.';
+        name[1] = TJS__PATHSEP;
+    }
+}
+
+/* QuickJS caches modules by name, so all names of a module have to become the same one. As in
+ * Node, x/.. goes away without a look at the disk, where x can be a symlink or missing. */
+void tjs__normalize_module_name(char *name) {
+    if (tjs__has_scheme(name)) {
+        tjs__remove_dot_segments(name, tjs__url_root_len(name), true);
+    }
+
+    /* virtual:x/../y.js has become a path. */
+    if (!tjs__has_scheme(name)) {
+        tjs__normalize_pathsep(name);
+        tjs__remove_dot_segments(name, tjs__path_root_len(name), false);
     }
 }
 
@@ -548,7 +567,7 @@ char *tjs__file_url_to_path(JSContext *ctx, const char *url) {
         memmove(out, out + 1, strlen(out));
     }
 #endif
-    tjs__normalize_module_path(out);
+    tjs__normalize_module_name(out);
 
     return out;
 }
@@ -572,7 +591,7 @@ static char *tjs__http_module_name(JSContext *ctx, const char *url, const char *
 
 /* The name of a module whose specifier is not relative. QuickJS caches modules by it,
  * so all specifiers of a module have to become the same one: file: URLs become native
- * paths, paths are normalized, and neko:x becomes tjs:x. */
+ * paths, neko:x becomes tjs:x, and all but the names of builtin modules are normalized. */
 static char *tjs__module_name(JSContext *ctx, const char *name) {
     static const char neko_prefix[] = "neko:";
     char *ret;
@@ -593,8 +612,8 @@ static char *tjs__module_name(JSContext *ctx, const char *name) {
     }
 
     ret = js_strdup(ctx, name);
-    if (ret && tjs__is_module_path(ret)) {
-        tjs__normalize_module_path(ret);
+    if (ret && strncmp(ret, "tjs:", 4) != 0 && strncmp(ret, neko_prefix, strlen(neko_prefix)) != 0) {
+        tjs__normalize_module_name(ret);
     }
 
     return ret;
@@ -678,12 +697,26 @@ static char *tjs__resolve_module(JSContext *ctx, const char *base_name, const ch
         return NULL;
     }
     tjs__pstrcpy(filename, filename_size, base_name);
-    /* The importer can have posix separators on Windows too, e.g. in a name given to compile(). */
-    tjs__normalize_pathsep(filename);
-    p = strrchr(filename, TJS__PATHSEP);
+
+    size_t url_root_len = 0;
+    if (tjs__has_scheme(filename)) {
+        filename[strcspn(filename, "?#")] = '\0';
+        url_root_len = tjs__url_root_len(filename);
+        p = strrchr(filename, '/');
+    } else {
+        /* The importer can have posix separators on Windows too, e.g. in a name given to compile(). */
+        tjs__normalize_pathsep(filename);
+        p = strrchr(filename, TJS__PATHSEP);
+    }
     *(p ? p + 1 : filename) = '\0';
     tjs__pstrcat(filename, filename_size, name);
-    tjs__normalize_module_path(filename);
+
+    if (url_root_len > 0) {
+        /* In app://./y.js, which comes from app://x.js, the '.' would look like the host. */
+        tjs__remove_dot_segments(filename, url_root_len, true);
+    } else {
+        tjs__normalize_module_name(filename);
+    }
 
     return filename;
 }
