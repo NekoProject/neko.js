@@ -96,6 +96,7 @@ These requests go differently:
 - **`method: 'patch'`** is sent in lowercase, which most servers refuse. Write `'PATCH'`.
 - **Compressed responses**: reading the body fails if it is not in the format its `Content-Encoding` header names. In txiki.js you get the bytes as they came.
 - **The `integrity` option** [is checked](../features/web-platform-apis.md#integrity): `fetch()` rejects if the content has another hash, and also if the response has no body, as for a `HEAD` request. txiki.js ignores the option. If the hash is out of date, replace it with the one in the error message after checking the content.
+- **`data:` URLs** end at the first `#`, because what follows is the fragment. In txiki.js it is part of the data. Write a `#` in the data as `%23`, or pass the data through `encodeURIComponent()`.
 - **Requests made at the same time** use a connection each over HTTP/1.1, so they can arrive in any order. If the order matters, wait for one before you make the next.
 
 `XMLHttpRequest` follows the same rules for redirects and compressed responses. It also ignores the body of a `GET` or `HEAD`, and `open()` throws a `SyntaxError` for a relative URL.

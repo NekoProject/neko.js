@@ -86,32 +86,50 @@ async function fetchFileURI({ method, signal, url }) {
     });
 }
 
+// The input has to be ASCII, like every serialized URL.
+// https://url.spec.whatwg.org/#percent-decode
+function percentDecode(input) {
+    const bytes = new TextEncoder().encode(input);
+    let length = 0;
+    let end = 0;
+
+    for (const { index } of input.matchAll(/%[0-9a-f]{2}/gi)) {
+        bytes.copyWithin(length, end, index);
+        length += index - end;
+        end = index + 3;
+        bytes[length++] = parseInt(input.slice(index + 1, end), 16);
+    }
+
+    bytes.copyWithin(length, end);
+
+    return bytes.subarray(0, length + bytes.length - end);
+}
+
+// https://fetch.spec.whatwg.org/#data-url-processor
 async function fetchDataURI({ method, url }) {
-    // Format: data:[<mediatype>][;base64],<data>
-    const afterScheme = url.slice(5); // strip "data:"
+    // Format: data:[<mediatype>][;base64],<data>[#<fragment>]
+    const [ afterScheme ] = url.slice(5).split('#', 1); // strip "data:"
     const commaIdx = afterScheme.indexOf(',');
 
     if (commaIdx === -1) {
         throw new TypeError('Invalid data URI');
     }
 
-    const meta = afterScheme.slice(0, commaIdx);
-    const encoded = afterScheme.slice(commaIdx + 1);
-    const isBase64 = meta.endsWith(';base64');
-    const mimeType = (isBase64 ? meta.slice(0, -7) : meta) || 'text/plain;charset=US-ASCII';
+    const meta = afterScheme.slice(0, commaIdx).trim();
+    const base64Marker = /; *base64$/i;
+    const mimeType = meta.replace(base64Marker, '') || 'text/plain;charset=US-ASCII';
 
-    let bytes;
+    let bytes = percentDecode(afterScheme.slice(commaIdx + 1));
 
-    if (isBase64) {
-        const binary = atob(encoded);
+    if (base64Marker.test(meta)) {
+        // Without ignoreBOM, a BOM would be dropped instead of being refused.
+        const encoded = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
 
-        bytes = new Uint8Array(binary.length);
-
-        for (let i = 0; i < binary.length; i++) {
-            bytes[i] = binary.charCodeAt(i);
+        try {
+            bytes = Uint8Array.fromBase64(encoded);
+        } catch (e) {
+            throw new TypeError('Invalid data URI: the data is not valid Base64', { cause: e });
         }
-    } else {
-        bytes = new TextEncoder().encode(decodeURIComponent(encoded));
     }
 
     return new Response(method === 'HEAD' ? null : bytes, {
