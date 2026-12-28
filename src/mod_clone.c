@@ -59,17 +59,14 @@ static JSValue tjs_mark_cloneable(JSContext *ctx, JSValue this_val, int argc, JS
 /* core.structuredClone(value) */
 static JSValue tjs_structured_clone(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     size_t len;
-    uint8_t *buf = JS_WriteObject(ctx,
-                                  &len,
-                                  argv[0],
-                                  JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_REFERENCE | JS_WRITE_OBJ_SAB |
-                                      JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_HOST);
+    JSSABTab sab_tab;
+    uint8_t *buf = JS_WriteObject2(ctx, &len, argv[0], TJS__CLONE_WRITE_FLAGS, &sab_tab);
     if (!buf) {
         return JS_EXCEPTION;
     }
-    JSValue ret =
-        JS_ReadObject(ctx, buf, len, JS_READ_OBJ_BYTECODE | JS_READ_OBJ_REFERENCE | JS_READ_OBJ_SAB | JS_READ_OBJ_HOST);
+    JSValue ret = JS_ReadObject(ctx, buf, len, TJS__CLONE_READ_FLAGS);
     js_free(ctx, buf);
+    tjs__sab_tab_free(ctx, &sab_tab);
     return ret;
 }
 

@@ -398,6 +398,12 @@ void tjs__destroy_timers(TJSRuntime *qrt);
 
 void tjs__sab_free(void *opaque, void *ptr);
 void tjs__sab_dup(void *opaque, void *ptr);
+void tjs__sab_tab_free(JSContext *ctx, JSSABTab *sab_tab);
+
+/* Without JS_WRITE_OBJ_BYTECODE, which is for saving code: it also changes how
+ * frozen arrays and symbol keys are written. */
+#define TJS__CLONE_WRITE_FLAGS (JS_WRITE_OBJ_SAB | JS_WRITE_OBJ_REFERENCE | JS_WRITE_OBJ_HOST)
+#define TJS__CLONE_READ_FLAGS  (JS_READ_OBJ_SAB | JS_READ_OBJ_REFERENCE | JS_READ_OBJ_HOST)
 
 extern const lws_plugin_evlib_t tjs_lws_evlib;
 

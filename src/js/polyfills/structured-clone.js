@@ -30,13 +30,7 @@ globalThis.structuredClone = (value, options = {}) => {
         checkTransferable(transfers[i]);
     }
 
-    let ret;
-
-    try {
-        ret = core.structuredClone(value);
-    } catch (e) {
-        throw new DOMException(e.message, 'DataCloneError');
-    }
+    const ret = core.structuredClone(value);
 
     // Serialization can run user code (getters) that pins a buffer, so check
     // again before detaching anything: either all transfers detach or none.

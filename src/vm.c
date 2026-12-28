@@ -120,6 +120,14 @@ void tjs__sab_dup(void *opaque, void *ptr) {
     atomic_fetch_add(&sab->ref_count, 1);
 }
 
+/* Release the refs that JS_WriteObject2 took on the SABs, and their list. */
+void tjs__sab_tab_free(JSContext *ctx, JSSABTab *sab_tab) {
+    for (size_t i = 0; i < sab_tab->len; i++) {
+        tjs__sab_free(NULL, sab_tab->tab[i]);
+    }
+    js_free(ctx, sab_tab->tab);
+}
+
 static const JSSharedArrayBufferFunctions tjs_sf = {
     .sab_alloc = tjs__sab_alloc,
     .sab_dup = tjs__sab_dup,

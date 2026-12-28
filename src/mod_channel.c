@@ -54,10 +54,10 @@
  *     the original js_free'd here. (There is no API to make JS_WriteObject2 write
  *     into a caller-provided buffer, so the copy is unavoidable.)
  *   - Deserialize with JS_ReadObject2 in the owner ctx; it only reads the buffer.
- *   - SharedArrayBuffer refcounts: tjs__sab_dup each SAB on produce. Whether the
- *     message is delivered or dropped, those produce-time dups are released when
- *     it is freed; the read path takes its own dups that ride with the
- *     reconstructed buffers.
+ *   - SharedArrayBuffer refcounts: JS_WriteObject2 returns a ref on each SAB, which
+ *     the message takes over. Whether the message is delivered or dropped, those
+ *     refs are released when it is freed; the read path takes its own dups that ride
+ *     with the reconstructed buffers.
  */
 
 #include "mem.h"
@@ -70,9 +70,6 @@
 
 typedef struct TJSPort TJSPort;
 typedef struct TJSMailbox TJSMailbox;
-
-#define CLONE_WRITE_FLAGS (JS_WRITE_OBJ_SAB | JS_WRITE_OBJ_REFERENCE | JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_HOST)
-#define CLONE_READ_FLAGS  (JS_READ_OBJ_SAB | JS_READ_OBJ_REFERENCE | JS_READ_OBJ_HOST)
 
 static uv_once_t channel_once = UV_ONCE_INIT;
 
@@ -97,7 +94,7 @@ typedef struct {
 
 typedef struct TJSChannelMsg {
     struct list_head link; /* inbox queue membership */
-    void **sabs;           /* tjs__malloc'd list of SAB pointers dup'd at produce time */
+    void **sabs;           /* tjs__malloc'd list of SAB pointers, with a ref on each */
     int nsabs;
     TJSPortRef *ports; /* tjs__malloc'd list of transferred ports carried inline */
     int nports;
@@ -116,7 +113,7 @@ enum {
 static void port_ref_destroy(TJSPortRef *ref);
 static void port_async_cb(uv_async_t *handle);
 
-/* Release the produce-time SAB dups and forget them, so a subsequent free can't
+/* Release the refs on the SABs and forget them, so a subsequent free can't
  * look at the now-dangling pointers. Idempotent. */
 static void channel_msg_release_sabs(TJSChannelMsg *m) {
     for (int i = 0; i < m->nsabs; i++) {
@@ -130,7 +127,7 @@ static void channel_msg_release_sabs(TJSChannelMsg *m) {
 /* Free a message and everything it still owns. After a successful delivery the
  * caller has already released the SABs (nsabs reset to 0) and adopted the ports
  * (nports reset to 0), so this just frees the backing memory; for a message that
- * is dropped undelivered it also undoes the produce-time SAB dups and reclaims
+ * is dropped undelivered it also releases the refs on the SABs and reclaims
  * the in-transit ports. */
 static void channel_msg_free(TJSChannelMsg *m) {
     channel_msg_release_sabs(m);
@@ -142,11 +139,12 @@ static void channel_msg_free(TJSChannelMsg *m) {
 }
 
 /* Serialize `value` into a message (does not enqueue it, carries no ports).
+ * Runs user code: getters of `value`.
  * Returns NULL and sets a pending exception on failure (caller reports it). */
 static TJSChannelMsg *channel_msg_build(JSContext *ctx, JSValueConst value) {
     size_t len;
     JSSABTab sab_tab;
-    uint8_t *buf = JS_WriteObject2(ctx, &len, value, CLONE_WRITE_FLAGS, &sab_tab);
+    uint8_t *buf = JS_WriteObject2(ctx, &len, value, TJS__CLONE_WRITE_FLAGS, &sab_tab);
     if (!buf) {
         return NULL;
     }
@@ -154,7 +152,7 @@ static TJSChannelMsg *channel_msg_build(JSContext *ctx, JSValueConst value) {
     TJSChannelMsg *m = tjs__mallocz(sizeof(*m) + len);
     if (!m) {
         js_free(ctx, buf);
-        js_free(ctx, sab_tab.tab);
+        tjs__sab_tab_free(ctx, &sab_tab);
         JS_ThrowOutOfMemory(ctx);
         return NULL;
     }
@@ -162,19 +160,18 @@ static TJSChannelMsg *channel_msg_build(JSContext *ctx, JSValueConst value) {
     m->data_len = len;
     js_free(ctx, buf);
 
-    /* Copy the SAB pointer list into the (thread-shared) message and dup each,
-     * so the buffers survive until the message is consumed or dropped. */
+    /* Copy the SAB pointer list into the (thread-shared) message, which takes over
+     * the refs, so the buffers survive until it is consumed or dropped. */
     if (sab_tab.len > 0) {
         m->sabs = tjs__malloc(sizeof(void *) * sab_tab.len);
         if (!m->sabs) {
-            js_free(ctx, sab_tab.tab);
+            tjs__sab_tab_free(ctx, &sab_tab);
             tjs__free(m);
             JS_ThrowOutOfMemory(ctx);
             return NULL;
         }
         for (int i = 0; i < sab_tab.len; i++) {
             m->sabs[i] = sab_tab.tab[i];
-            tjs__sab_dup(NULL, sab_tab.tab[i]);
         }
         m->nsabs = sab_tab.len;
     }
@@ -183,8 +180,8 @@ static TJSChannelMsg *channel_msg_build(JSContext *ctx, JSValueConst value) {
     return m;
 }
 
-/* Duplicate a built message: copy the payload and take a fresh produce-time dup
- * on each SAB. Ports are never duplicated (only one endpoint can receive a
+/* Duplicate a built message: copy the payload and take a ref of its own on each
+ * SAB. Ports are never duplicated (only one endpoint can receive a
  * transferred port), so the copy carries none. Returns NULL on OOM. */
 static TJSChannelMsg *channel_msg_dup(const TJSChannelMsg *src) {
     TJSChannelMsg *m = tjs__mallocz(sizeof(*m) + src->data_len);
@@ -379,7 +376,7 @@ static void port_dispatch_one(JSContext *ctx, TJSPort *p, TJSChannelMsg *m) {
      * references: the deserializer takes its own ref on each, owned thereafter by
      * the reconstructed JS object. sab_tab is only the list of those SABs, so
      * freeing the table array releases the list, not the refs. */
-    JSValue data = JS_ReadObject2(ctx, m->data, m->data_len, CLONE_READ_FLAGS, &sab_tab);
+    JSValue data = JS_ReadObject2(ctx, m->data, m->data_len, TJS__CLONE_READ_FLAGS, &sab_tab);
     js_free(ctx, sab_tab.tab);
 
     JSValue ports;
@@ -537,13 +534,11 @@ static JSClassDef tjs_port_class = {
     .gc_mark = tjs_port_mark,
 };
 
-/* Post a built message to the peer's inbox and wake its owner. If the peer is
+/* Post a built message to `mb`, the peer's inbox, and wake its owner. If the peer is
  * closed the message is dropped (freed) here. A message posted before the peer
  * calls start() has no owner yet: it stays buffered and start()'s initial wake
  * flushes it, so a missing owner is not an error. */
-static void port_post(TJSPort *p, TJSChannelMsg *m) {
-    TJSMailbox *mb = p->tx;
-
+static void port_post(TJSMailbox *mb, TJSChannelMsg *m) {
     /* Guard against a self-referential enqueue: if the message transfers a port
      * whose receive mailbox is the destination itself (the sender shipped its own
      * entangled partner), the message would land in a mailbox it holds a ref to.
@@ -595,10 +590,17 @@ static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, 
         JS_GetLength(ctx, buffers, &nbufs);
     }
 
+    /* A getter can close or transfer this port. As in the HTML standard, the message
+     * goes to the peer it had when postMessage() was called. */
+    TJSMailbox *tx = p->tx;
+    mailbox_ref(tx);
+
+    JSValue ret = JS_EXCEPTION;
+
     /* Serialize first so a clone failure transfers nothing. */
     TJSChannelMsg *m = channel_msg_build(ctx, value);
     if (!m) {
-        return JS_EXCEPTION; /* pending exception set by channel_msg_build */
+        goto out; /* pending exception set by channel_msg_build */
     }
 
     /* Allocate the transfer list before moving any port, so an allocation
@@ -607,7 +609,8 @@ static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, 
         m->ports = tjs__malloc(sizeof(TJSPortRef) * nports);
         if (!m->ports) {
             channel_msg_free(m);
-            return JS_ThrowOutOfMemory(ctx);
+            JS_ThrowOutOfMemory(ctx);
+            goto out;
         }
     }
 
@@ -620,7 +623,8 @@ static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, 
         vals = tjs__malloc(sizeof(JSValue) * nvals);
         if (!vals) {
             channel_msg_free(m);
-            return JS_ThrowOutOfMemory(ctx);
+            JS_ThrowOutOfMemory(ctx);
+            goto out;
         }
         for (int64_t i = 0; i < nports; i++) {
             vals[i] = JS_GetPropertyUint32(ctx, port_handles, (uint32_t) i);
@@ -664,12 +668,16 @@ static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, 
 
     if (pinned) {
         channel_msg_free(m);
-        return JS_ThrowTypeError(ctx, "Cannot transfer an immutable ArrayBuffer");
+        JS_ThrowTypeError(ctx, "Cannot transfer an immutable ArrayBuffer");
+        goto out;
     }
 
-    port_post(p, m);
+    port_post(tx, m);
+    ret = JS_UNDEFINED;
 
-    return JS_UNDEFINED;
+out:
+    mailbox_unref(tx);
+    return ret;
 }
 
 /* port.start(deliverFn) */
@@ -851,7 +859,7 @@ bool tjs__channel_port_post_error(JSContext *ctx, JSValue port_handle, JSValueCo
         return false;
     }
     m->is_error = true;
-    port_post(p, m);
+    port_post(p->tx, m);
     return true;
 }
 
@@ -880,7 +888,7 @@ static void broadcast_dispatch_one(JSContext *ctx, TJSBroadcast *bc, TJSChannelM
     /* JS_READ_OBJ_SAB reconstructs any SharedArrayBuffers the payload references,
      * with the deserializer taking a ref owned by each reconstructed JS object;
      * sab_tab is only their list, so freeing the table array does not touch them. */
-    JSValue data = JS_ReadObject2(ctx, m->data, m->data_len, CLONE_READ_FLAGS, &sab_tab);
+    JSValue data = JS_ReadObject2(ctx, m->data, m->data_len, TJS__CLONE_READ_FLAGS, &sab_tab);
     js_free(ctx, sab_tab.tab);
     bool deser_failed = JS_IsException(data);
     if (deser_failed) {
@@ -1055,8 +1063,8 @@ static JSValue tjs_broadcast_postmessage(JSContext *ctx, JSValue this_val, int a
     }
     uv_mutex_unlock(&bc_lock);
 
-    /* The source message was never enqueued anywhere; free it (undoing the SAB
-     * dups it took at build time). */
+    /* The source message was never enqueued anywhere; free it, with its refs on
+     * the SABs. */
     channel_msg_free(src_msg);
 
     return JS_UNDEFINED;

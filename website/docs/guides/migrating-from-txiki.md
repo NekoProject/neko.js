@@ -127,6 +127,15 @@ To use what is left of a damaged file, read it chunk by chunk and keep those tha
 
 ## structuredClone and postMessage
 
+As in Node.js:
+
+- Enumerable getters of the object itself are read, and the copy has the values they return. Getters of its class are not. What a getter throws is thrown by `structuredClone()` and `postMessage()`. In txiki.js, copying an object with an enumerable getter always fails.
+- `postMessage()` throws a `DataCloneError` for a value that can't be copied, as `structuredClone()` does. In txiki.js it throws a `TypeError`. Check `error.name === 'DataCloneError'`. For a value that is nested too deeply, `structuredClone()` throws a `RangeError`; in txiki.js it throws a `DataCloneError`.
+- Properties with a symbol as their key are not copied. Use a string.
+- The copy of a frozen array is not frozen. In txiki.js, the copy that `structuredClone()` makes can't be changed. Call `Object.freeze()` on the copy if you need that.
+
+The result of `neko.engine.compile()` can't be copied with `structuredClone()`. Use `neko.engine.deserialize(neko.engine.serialize(code))`.
+
 As in Node.js, the copy of a typed array on a resizable `ArrayBuffer` or a growable `SharedArrayBuffer` behaves like the original:
 
 - If you created the array without a length, its length follows the size of the buffer, and so does the length of the copy. In txiki.js, the length of the copy never changes. To keep it that way, pass the length: `new Uint8Array(buffer, 0, buffer.byteLength)`.

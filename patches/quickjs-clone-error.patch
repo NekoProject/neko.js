@@ -4,10 +4,13 @@ the HTML standard describes and V8 implements: the type, `message`, `cause` and
 
 The encoding of all other values is unchanged, and so is BC_VERSION.
 
+What a getter or toString() throws is kept, see quickjs-clone-getters.patch, which declares
+keep_exception.
+
 Upstream has the same limitation (f7a7f074).
 
 diff --git a/quickjs.c b/quickjs.c
-index 8cbc85e..bfc6f2e 100644
+index 8cbc85e..aa1892f 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -38539,6 +38539,7 @@ static void js_object_list_end(JSContext *ctx, JSObjectList *s)
@@ -27,7 +30,7 @@ index 8cbc85e..bfc6f2e 100644
      if (tag >= countof(bc_tag_str))
          return "<bad tag>";
      return bc_tag_str[tag];
-@@ -39123,6 +39126,110 @@ static int JS_WriteRegExp(BCWriterState *s, JSRegExp regexp)
+@@ -39123,6 +39126,116 @@ static int JS_WriteRegExp(BCWriterState *s, JSRegExp regexp)
      return 0;
  }
  
@@ -80,8 +83,10 @@ index 8cbc85e..bfc6f2e 100644
 +    cause = JS_UNDEFINED;
 +
 +    name = JS_ToStringFree(ctx, JS_GetProperty(ctx, obj, JS_ATOM_name));
-+    if (JS_IsException(name))
++    if (JS_IsException(name)) {
++        s->keep_exception = true;
 +        goto done;
++    }
 +    type = 0;
 +    for(i = 0; i < countof(bc_error_types); i++) {
 +        if (js_string_eq(JS_VALUE_GET_STRING(name),
@@ -99,14 +104,18 @@ index 8cbc85e..bfc6f2e 100644
 +        goto done;
 +    if (has_message) {
 +        message = JS_ToStringFree(ctx, message);
-+        if (JS_IsException(message))
++        if (JS_IsException(message)) {
++            s->keep_exception = true;
 +            goto done;
++        }
 +    }
 +    stack = JS_GetProperty(ctx, obj, JS_ATOM_stack);
 +    if (JS_IsString(stack))
 +        stack = JS_ToStringFree(ctx, stack); /* flatten a rope */
-+    if (JS_IsException(stack))
++    if (JS_IsException(stack)) {
++        s->keep_exception = true;
 +        goto done;
++    }
 +
 +    flags = 0;
 +    if (has_message)
@@ -138,7 +147,7 @@ index 8cbc85e..bfc6f2e 100644
  static int JS_WriteMap(BCWriterState *s, struct JSMapState *map_state);
  static int JS_WriteSet(BCWriterState *s, struct JSMapState *map_state);
  
-@@ -39235,6 +39342,9 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+@@ -39235,6 +39348,9 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
                  bc_put_u8(s, BC_TAG_DATE);
                  ret = JS_WriteObjectRec(s, p->u.object_data);
                  break;
@@ -148,7 +157,7 @@ index 8cbc85e..bfc6f2e 100644
              case JS_CLASS_NUMBER:
              case JS_CLASS_STRING:
              case JS_CLASS_BOOLEAN:
-@@ -40419,6 +40529,59 @@ static JSValue JS_ReadObjectValue(BCReaderState *s)
+@@ -40419,6 +40535,59 @@ static JSValue JS_ReadObjectValue(BCReaderState *s)
      return JS_EXCEPTION;
  }
  
@@ -208,7 +217,7 @@ index 8cbc85e..bfc6f2e 100644
  static JSValue JS_ReadMap(BCReaderState *s);
  static JSValue JS_ReadSet(BCReaderState *s);
  
-@@ -40510,6 +40673,9 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
+@@ -40510,6 +40679,9 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
      case BC_TAG_DATE:
          obj = JS_ReadDate(s);
          break;

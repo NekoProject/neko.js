@@ -1,0 +1,379 @@
+Serializing an object fails if it has an enumerable getter. HTML's structured clone reads
+it. Once getters run in the middle of a write, whatever the writer still needs has to
+survive them, which is also broken for the getters of array elements:
+
+- The names of an object and the records of a Map or Set are copied before they are walked.
+- The writer holds a reference to each atom and SharedArrayBuffer it has written, as
+  quickjs-host-object.patch does for objects. JS_WriteObject2() hands those of the
+  SharedArrayBuffers to its caller.
+- What a getter throws is kept, and so is the RangeError for a stack overflow. Without
+  JS_WRITE_OBJ_BYTECODE, every other failure is a DataCloneError.
+
+Not reported upstream yet.
+
+diff --git a/quickjs-libc.c b/quickjs-libc.c
+index 42d7f03..4eb201c 100644
+--- a/quickjs-libc.c
++++ b/quickjs-libc.c
+@@ -4287,6 +4287,7 @@ static JSValue js_worker_postMessage(JSContext *ctx, JSValueConst this_val,
+         msg->sab_tab = malloc(sizeof(msg->sab_tab[0]) * sab_tab.len);
+         if (!msg->sab_tab)
+             goto fail;
++        /* the message takes over the references */
+         memcpy(msg->sab_tab, sab_tab.tab, sizeof(msg->sab_tab[0]) * sab_tab.len);
+     }
+     msg->sab_tab_len = sab_tab.len;
+@@ -4294,11 +4295,6 @@ static JSValue js_worker_postMessage(JSContext *ctx, JSValueConst this_val,
+     js_free(ctx, data);
+     js_free(ctx, sab_tab.tab);
+ 
+-    /* increment the SAB reference counts */
+-    for(i = 0; i < msg->sab_tab_len; i++) {
+-        js_sab_dup(NULL, msg->sab_tab[i]);
+-    }
+-
+     ps = worker->send_pipe;
+     js_mutex_lock(&ps->mutex);
+     /* indicate that data is present */
+@@ -4313,6 +4309,8 @@ static JSValue js_worker_postMessage(JSContext *ctx, JSValueConst this_val,
+         free(msg->sab_tab);
+         free(msg);
+     }
++    for(i = 0; i < sab_tab.len; i++)
++        js_sab_free(NULL, sab_tab.tab[i]);
+     js_free(ctx, data);
+     js_free(ctx, sab_tab.tab);
+     return JS_EXCEPTION;
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..30efdf9 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -38574,6 +38574,7 @@ typedef struct BCWriterState {
+     bool allow_reference;
+     bool allow_source;
+     bool allow_debug;
++    bool keep_exception; /* not a DataCloneError: from a getter, or a stack overflow */
+     uint32_t first_atom;
+     uint32_t *atom_to_idx;
+     int atom_to_idx_size;
+@@ -38689,7 +38690,8 @@ static int bc_atom_to_idx(BCWriterState *s, uint32_t *pres, JSAtom atom)
+         goto fail;
+ 
+     v = s->idx_to_atom_count++;
+-    s->idx_to_atom[v] = atom + s->first_atom;
++    /* the names are written at the end, and a getter can delete the property */
++    s->idx_to_atom[v] = JS_DupAtom(s->ctx, atom + s->first_atom);
+     v += s->first_atom;
+     s->atom_to_idx[atom] = v;
+     *pres = v;
+@@ -39010,8 +39012,10 @@ static int JS_WriteArray(BCWriterState *s, JSValueConst obj)
+     bc_put_leb128(s, len);
+     for(i = 0; i < len; i++) {
+         val = JS_GetPropertyUint32(s->ctx, obj, i);
+-        if (JS_IsException(val))
++        if (JS_IsException(val)) {
++            s->keep_exception = true;
+             goto fail1;
++        }
+         ret = JS_WriteObjectRec(s, val);
+         JS_FreeValue(s->ctx, val);
+         if (ret)
+@@ -39033,38 +39037,60 @@ static int JS_WriteArray(BCWriterState *s, JSValueConst obj)
+ 
+ static int JS_WriteObjectTag(BCWriterState *s, JSValueConst obj)
+ {
++    JSContext *ctx = s->ctx;
+     JSObject *p = JS_VALUE_GET_OBJ(obj);
+-    uint32_t i, prop_count;
+-    JSShape *sh;
+-    JSShapeProperty *pr;
+-    int pass;
+-    JSAtom atom;
++    JSPropertyEnum *tab;
++    JSShapeProperty *prs;
++    JSProperty *pr;
++    JSValue val;
++    uint32_t i, len, prop_count;
++    size_t count_pos, count_end;
++    int ret, flags;
+ 
++    /* structured clones have no symbol keys */
++    flags = JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY;
++    if (s->allow_bytecode)
++        flags |= JS_GPN_SYMBOL_MASK;
++    /* getters can add and delete properties, so walk a copy of the names */
++    if (JS_GetOwnPropertyNamesInternal(ctx, &tab, &len, p, flags))
++        return -1;
+     bc_put_u8(s, BC_TAG_OBJECT);
++    count_pos = s->dbuf.size;
++    bc_put_leb128(s, len);
++    count_end = s->dbuf.size;
+     prop_count = 0;
+-    sh = p->shape;
+-    for(pass = 0; pass < 2; pass++) {
+-        if (pass == 1)
+-            bc_put_leb128(s, prop_count);
+-        for(i = 0, pr = get_shape_prop(sh); i < sh->prop_count; i++, pr++) {
+-            atom = pr->atom;
+-            if (atom != JS_ATOM_NULL && (pr->flags & JS_PROP_ENUMERABLE)) {
+-                if (pr->flags & JS_PROP_TMASK) {
+-                    JS_ThrowTypeError(s->ctx, "only value properties are supported");
+-                    goto fail;
+-                }
+-                if (pass == 0) {
+-                    prop_count++;
+-                } else {
+-                    bc_put_atom(s, atom);
+-                    if (JS_WriteObjectRec(s, p->prop[i].u.value))
+-                        goto fail;
+-                }
++    for(i = 0; i < len; i++) {
++        prs = find_own_property(&pr, p, tab[i].atom);
++        if (!prs)
++            continue; /* deleted by a getter */
++        if (likely((prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL)) {
++            val = js_dup(pr->u.value);
++        } else {
++            val = JS_GetProperty(ctx, obj, tab[i].atom);
++            if (JS_IsException(val)) {
++                s->keep_exception = true;
++                goto fail;
+             }
+         }
++        prop_count++;
++        bc_put_atom(s, tab[i].atom);
++        ret = JS_WriteObjectRec(s, val);
++        JS_FreeValue(ctx, val);
++        if (ret)
++            goto fail;
++    }
++    if (unlikely(prop_count != len)) {
++        /* pad the smaller number to the length of the one it replaces */
++        for(; count_pos < count_end; count_pos++) {
++            s->dbuf.buf[count_pos] = (prop_count & 0x7f) |
++                (count_pos + 1 < count_end ? 0x80 : 0);
++            prop_count >>= 7;
++        }
+     }
++    js_free_prop_enum(ctx, tab, len);
+     return 0;
+  fail:
++    js_free_prop_enum(ctx, tab, len);
+     return -1;
+ }
+ 
+@@ -39109,7 +39135,10 @@ static int JS_WriteSharedArrayBuffer(BCWriterState *s, JSValueConst obj)
+     if (js_resize_array(s->ctx, (void **)&s->sab_tab, sizeof(s->sab_tab[0]),
+                         &s->sab_tab_size, s->sab_tab_len + 1))
+         return -1;
+-    /* keep the SAB pointer so that the user can clone it or free it */
++    /* hold a reference: the object can be gone before the data is read, if
++       a getter returned it */
++    if (s->ctx->rt->sab_funcs.sab_dup)
++        s->ctx->rt->sab_funcs.sab_dup(s->ctx->rt->sab_funcs.sab_opaque, abuf->data);
+     s->sab_tab[s->sab_tab_len++] = abuf->data;
+     return 0;
+ }
+@@ -39131,6 +39160,7 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+     uint32_t tag;
+ 
+     if (js_check_stack_overflow(s->ctx->rt, 0)) {
++        s->keep_exception = true;
+         JS_ThrowStackOverflow(s->ctx);
+         return -1;
+     }
+@@ -39292,6 +39322,57 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+     return -1;
+ }
+ 
++/* free what the writer holds, except for the data */
++static void bc_writer_free(BCWriterState *s)
++{
++    JSContext *ctx = s->ctx;
++    int i;
++
++    js_object_list_end(ctx, &s->object_list);
++    for(i = 0; i < s->idx_to_atom_count; i++)
++        JS_FreeAtom(ctx, s->idx_to_atom[i]);
++    js_free(ctx, s->atom_to_idx);
++    js_free(ctx, s->idx_to_atom);
++}
++
++static void bc_free_sab_tab(BCWriterState *s)
++{
++    JSSharedArrayBufferFunctions *sf = &s->ctx->rt->sab_funcs;
++    int i;
++
++    if (sf->sab_free) {
++        for(i = 0; i < s->sab_tab_len; i++)
++            sf->sab_free(sf->sab_opaque, s->sab_tab[i]);
++    }
++    js_free(s->ctx, s->sab_tab);
++}
++
++/* replace the pending exception with a DataCloneError with the same message */
++static void bc_throw_data_clone_error(JSContext *ctx)
++{
++    JSValue exc, val;
++    const char *msg;
++
++    if (!JS_IsRegisteredClass(ctx->rt, JS_CLASS_DOM_EXCEPTION))
++        return;
++    exc = JS_GetException(ctx);
++    if (JS_IsNull(exc)) {
++        /* there was no memory left for an error object */
++        JS_ThrowDOMException(ctx, "DataCloneError", "out of memory");
++        return;
++    }
++    val = JS_GetProperty(ctx, exc, JS_ATOM_message);
++    JS_FreeValue(ctx, exc);
++    if (JS_IsException(val))
++        return;
++    msg = JS_ToCString(ctx, val);
++    JS_FreeValue(ctx, val);
++    if (!msg)
++        return;
++    JS_ThrowDOMException(ctx, "DataCloneError", "%s", msg);
++    JS_FreeCString(ctx, msg);
++}
++
+ /* create the atom table */
+ static int JS_WriteObjectAtoms(BCWriterState *s)
+ {
+@@ -39367,15 +39448,13 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
+         goto fail;
+     if (JS_WriteObjectAtoms(s))
+         goto fail;
+-    js_object_list_end(ctx, &s->object_list);
+-    js_free(ctx, s->atom_to_idx);
+-    js_free(ctx, s->idx_to_atom);
++    bc_writer_free(s);
+     *psize = s->dbuf.size;
+     if (psab_tab) {
+         psab_tab->tab = s->sab_tab;
+         psab_tab->len = s->sab_tab_len;
+     } else {
+-        js_free(ctx, s->sab_tab);
++        bc_free_sab_tab(s);
+     }
+     // don't include version and checksum fields in checksum
+     d = &s->dbuf;
+@@ -39383,10 +39462,11 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
+     put_u32(&d->buf[1], h);
+     return d->buf;
+  fail:
+-    js_object_list_end(ctx, &s->object_list);
+-    js_free(ctx, s->atom_to_idx);
+-    js_free(ctx, s->idx_to_atom);
++    bc_writer_free(s);
++    bc_free_sab_tab(s);
+     dbuf_free(&s->dbuf);
++    if (!s->allow_bytecode && !s->keep_exception)
++        bc_throw_data_clone_error(ctx);
+     *psize = 0;
+     if (psab_tab) {
+         psab_tab->tab = NULL;
+@@ -39411,6 +39491,7 @@ typedef struct BCReaderState {
+     bool allow_sab;
+     bool allow_bytecode;
+     bool allow_reference;
++    bool keep_exception; /* not a DataCloneError: a stack overflow */
+     /* object references */
+     JSObject **objects;
+     int objects_count;
+@@ -40428,8 +40509,10 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
+     uint8_t tag;
+     JSValue obj = JS_UNDEFINED;
+ 
+-    if (js_check_stack_overflow(ctx->rt, 0))
++    if (js_check_stack_overflow(ctx->rt, 0)) {
++        s->keep_exception = true;
+         return JS_ThrowStackOverflow(ctx);
++    }
+ 
+     if (bc_get_u8(s, &tag))
+         return JS_EXCEPTION;
+@@ -40674,6 +40757,8 @@ JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+         js_free(ctx, s->sab_tab);
+     }
+     bc_reader_free(s);
++    if (JS_IsException(obj) && !s->allow_bytecode && !s->keep_exception)
++        bc_throw_data_clone_error(ctx);
+     return obj;
+ }
+ 
+@@ -54154,23 +54239,38 @@ static JSValue js_map_read(BCReaderState *s, int magic)
+ static int js_map_write(BCWriterState *s, struct JSMapState *map_state,
+                         int magic)
+ {
++    JSContext *ctx = s->ctx;
+     struct list_head *el;
+     JSMapRecord *mr;
++    JSValue *tab;
++    size_t i, len;
++    int ret;
+ 
+     bc_put_leb128(s, map_state ? map_state->record_count : 0);
+-    if (map_state) {
+-        list_for_each(el, &map_state->records) {
+-            mr = list_entry(el, JSMapRecord, link);
+-            if (JS_WriteObjectRec(s, mr->key))
+-                return -1;
+-            // mr->value is always JS_UNDEFINED for sets
+-            if (!(magic & MAGIC_SET))
+-                if (JS_WriteObjectRec(s, mr->value))
+-                    return -1;
+-        }
+-    }
++    if (!map_state || map_state->record_count == 0)
++        return 0;
+ 
+-    return 0;
++    /* getters can change the map, so walk a copy of its records */
++    tab = js_malloc(ctx, sizeof(tab[0]) * 2 * map_state->record_count);
++    if (!tab)
++        return -1;
++    len = 0;
++    list_for_each(el, &map_state->records) {
++        mr = list_entry(el, JSMapRecord, link);
++        if (mr->empty)
++            continue; /* deleted, but an iterator is still there */
++        tab[len++] = js_dup(mr->key);
++        // mr->value is always JS_UNDEFINED for sets
++        if (!(magic & MAGIC_SET))
++            tab[len++] = js_dup(mr->value);
++    }
++    ret = 0;
++    for(i = 0; i < len && !ret; i++)
++        ret = JS_WriteObjectRec(s, tab[i]);
++    for(i = 0; i < len; i++)
++        JS_FreeValue(ctx, tab[i]);
++    js_free(ctx, tab);
++    return ret;
+ }
+ 
+ static JSValue JS_ReadMap(BCReaderState *s)
+diff --git a/quickjs.h b/quickjs.h
+index d0f8a7f..a33e080 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1293,13 +1293,17 @@ JS_EXTERN bool JS_IsJobPending(JSRuntime *rt);
+ JS_EXTERN JSContext *JS_GetPendingJobContext(JSRuntime *rt);
+ JS_EXTERN int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx);
+ 
+-/* Structure to retrieve (de)serialized SharedArrayBuffer objects. */
++/* Structure to retrieve (de)serialized SharedArrayBuffer objects.
++   JS_WriteObject2() gives the caller a reference to each of them, to release
++   with sab_free(). JS_ReadObject2() gives none: its objects have their own. */
+ typedef struct JSSABTab {
+     uint8_t **tab;
+     size_t len;
+ } JSSABTab;
+ 
+-/* Object Writer/Reader (currently only used to handle precompiled code) */
++/* Object Writer/Reader. Without JS_WRITE_OBJ_BYTECODE they make a structured
++   clone: failures are DataCloneErrors, except for stack overflows and what a
++   getter throws. */
+ #define JS_WRITE_OBJ_BYTECODE  (1 << 0) /* allow function/module */
+ #define JS_WRITE_OBJ_BSWAP     (0)      /* byte swapped output (obsolete, handled transparently) */
+ #define JS_WRITE_OBJ_SAB       (1 << 2) /* allow SharedArrayBuffer */

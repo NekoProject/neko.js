@@ -39,8 +39,6 @@ function converted(name, value, change) {
     };
 }
 
-// Errors are only put into arrays here, never into plain objects, Maps or Sets: a
-// getter that changes one of those while it is copied reads freed memory (NJS-392).
 function copy(error, expected) {
     ran = [];
 
@@ -142,6 +140,43 @@ for (const change of [ remove, error => Object.assign(error, { message: 'new', c
     error.cause = getter([ 0 ], 0, 'cause');
     getter(error, 'stack', 'custom');
     copy(error, [ 'name', 'message', 'stack', 0 ]);
+}
+
+// The getter changes the object or the Map that has the error.
+{
+    const parent = { error: new Error('oops'), last: 1 };
+
+    getter(parent.error, 'name', 'TypeError', () => {
+        delete parent.error;
+
+        for (let i = 0; i < 200; i++) {
+            parent[`k${i}`] = { i };
+        }
+    });
+
+    const result = structuredClone(parent);
+
+    assert.eq(Object.keys(result), [ 'error', 'last' ], 'properties from before the change');
+    assert.ok(result.error instanceof TypeError, 'error that was removed from its object');
+    assert.is(result.last, 1, 'property after the error');
+}
+
+{
+    const parent = new Map([ [ 'error', new Error('oops') ], [ 'last', 1 ] ]);
+
+    getter(parent.get('error'), 'name', 'TypeError', () => {
+        parent.clear();
+
+        for (let i = 0; i < 200; i++) {
+            parent.set(`k${i}`, { i });
+        }
+    });
+
+    const result = structuredClone(parent);
+
+    assert.eq([ ...result.keys() ], [ 'error', 'last' ], 'records from before the change');
+    assert.ok(result.get('error') instanceof TypeError, 'error that was removed from its Map');
+    assert.is(result.get('last'), 1, 'record after the error');
 }
 
 // Everything that throws makes the copy fail.
