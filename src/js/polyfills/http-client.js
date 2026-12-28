@@ -42,6 +42,7 @@ class HttpClient {
     #allowInsecure = false;
     #useUrlCredentials = false;
     #client = null;
+    #leaveTimer = 0; // See #leaveResponse()
 
     get onstatus() {
         return this._onstatus ?? null;
@@ -193,6 +194,19 @@ class HttpClient {
         }
     }
 
+    // Like abort(), but calls nothing back. Pending microtasks run after every call from
+    // native code, so abort() runs them before it returns, and this does not.
+    cancel() {
+        const client = this.#client;
+
+        if (client) {
+            this.#client = null;
+            core.clearTimeout(this.#leaveTimer);
+            client.oncomplete = null;
+            client.abort();
+        }
+    }
+
     // The URL has to be a serialized one, for which isHttpUrl() is true.
     open(method, url, body) {
         this.#method = method;
@@ -212,6 +226,7 @@ class HttpClient {
             next();
         }, kLeaveDelay);
 
+        this.#leaveTimer = timer;
         client.ondata = null;
 
         client.oncomplete = error => {

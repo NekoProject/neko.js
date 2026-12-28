@@ -85,7 +85,8 @@ class XMLHttpRequest extends EventTarget {
     #url = '';
     #client = null;
     #hasContentType = false;
-    #starting = false; // send() was called, #client does not have the request yet
+    #sending = false; // From send() until the request has completed
+    #openCount = 0; // Which request this is, also after abort() cleared #client
 
     constructor() {
         super();
@@ -94,16 +95,24 @@ class XMLHttpRequest extends EventTarget {
     #createClient() {
         const client = new HttpClient();
 
-        client.onstatus = status => {
+        // An aborted client still reports what it had already read. That must not
+        // reach the request of the next open().
+        const ifCurrent = callback => (...args) => {
+            if (this.#client === client) {
+                callback(...args);
+            }
+        };
+
+        client.onstatus = ifCurrent(status => {
             this.#status = status;
             this.#statusText = statusTextForCode(status);
-        };
+        });
 
-        client.onurl = url => {
+        client.onurl = ifCurrent(url => {
             this.#responseURL = url;
-        };
+        });
 
-        client.onheader = (name, value) => {
+        client.onheader = ifCurrent((name, value) => {
             try {
                 this.#responseHeaders.append(name, value);
             } catch {
@@ -113,15 +122,20 @@ class XMLHttpRequest extends EventTarget {
             if (name.toLowerCase() === 'content-length') {
                 this.#contentLength = parseInt(value, 10);
             }
-        };
+        });
 
-        client.onheadersend = () => {
+        client.onheadersend = ifCurrent(() => {
             this.#setReadyState(XMLHttpRequest.HEADERS_RECEIVED);
-        };
+        });
 
-        client.ondata = chunk => {
+        client.ondata = ifCurrent(chunk => {
             if (this.#readyState === XMLHttpRequest.HEADERS_RECEIVED) {
                 this.#setReadyState(XMLHttpRequest.LOADING);
+
+                // A listener called abort() or open().
+                if (this.#client !== client) {
+                    return;
+                }
             }
 
             // Accumulate body data
@@ -140,31 +154,32 @@ class XMLHttpRequest extends EventTarget {
                 loaded: this.#responseBody.length,
                 total: lengthComputable ? this.#contentLength : 0
             }));
-        };
+        });
 
-        client.oncomplete = error => {
-            if (error && error === 'ABORTED') {
-                this.#readyState = XMLHttpRequest.UNSENT;
-                this.#status = 0;
-                this.#statusText = '';
-                this.dispatchEvent(new Event('abort'));
-            } else {
-                this.#failed = Boolean(error);
-                this.#setReadyState(XMLHttpRequest.DONE);
+        client.oncomplete = ifCurrent(error => {
+            const openCount = this.#openCount;
 
-                if (error) {
-                    if (error === 'TIMED_OUT') {
-                        this.dispatchEvent(new Event('timeout'));
-                    } else {
-                        this.dispatchEvent(new Event('error'));
-                    }
+            this.#sending = false;
+            this.#failed = Boolean(error);
+            this.#setReadyState(XMLHttpRequest.DONE);
+
+            // A listener called open(): the events below would pass for the next request's.
+            if (this.#openCount !== openCount) {
+                return;
+            }
+
+            if (error) {
+                if (error === 'TIMED_OUT') {
+                    this.dispatchEvent(new Event('timeout'));
                 } else {
-                    this.dispatchEvent(new Event('load'));
+                    this.dispatchEvent(new Event('error'));
                 }
+            } else {
+                this.dispatchEvent(new Event('load'));
             }
 
             this.dispatchEvent(new Event('loadend'));
-        };
+        });
 
         if (this.#timeout > 0) {
             client.timeout = this.#timeout;
@@ -309,12 +324,17 @@ class XMLHttpRequest extends EventTarget {
         // Cleared first: an abort listener may open() the next request.
         this.#client = null;
 
-        if (this.#starting) {
-            this.#starting = false;
-            client.oncomplete('ABORTED');
-        } else {
-            client?.abort();
+        if (this.#sending) {
+            this.#sending = false;
+            this.#readyState = XMLHttpRequest.UNSENT;
+            this.#status = 0;
+            this.#statusText = '';
+            this.dispatchEvent(new Event('abort'));
+            this.dispatchEvent(new Event('loadend'));
         }
+
+        // Last, because it runs pending microtasks, which may use this object.
+        client?.abort();
     }
 
     getAllResponseHeaders() {
@@ -356,6 +376,9 @@ class XMLHttpRequest extends EventTarget {
             parsedUrl.password = password;
         }
 
+        // Not with abort(): microtasks could use this object before the caller goes on to send().
+        this.#client?.cancel();
+
         // Reset state for reuse
         this.#readyState = XMLHttpRequest.UNSENT;
         this.#status = 0;
@@ -368,7 +391,8 @@ class XMLHttpRequest extends EventTarget {
         this.#method = normalizeMethod(method);
         this.#url = parsedUrl.href;
         this.#hasContentType = false;
-        this.#starting = false;
+        this.#sending = false;
+        this.#openCount++;
 
         // Create a fresh HttpClient for each request
         this.#createClient();
@@ -417,16 +441,11 @@ class XMLHttpRequest extends EventTarget {
             }
         }
 
-        this.#starting = true;
+        this.#sending = true;
         this.dispatchEvent(new Event('loadstart'));
 
         if (!isHttpUrl(this.#url)) {
-            queueMicrotask(() => {
-                if (this.#client === client) {
-                    this.#starting = false;
-                    client.oncomplete('UNSUPPORTED_SCHEME');
-                }
-            });
+            queueMicrotask(() => client.oncomplete('UNSUPPORTED_SCHEME'));
         } else if (source instanceof Blob) {
             source.arrayBuffer().then(buffer => this.#start(client, new Uint8Array(buffer)));
         } else {
@@ -437,7 +456,6 @@ class XMLHttpRequest extends EventTarget {
     #start(client, bytes) {
         // Since send(), a listener or the caller may have called abort() or open().
         if (this.#client === client) {
-            this.#starting = false;
             client.open(this.#method, this.#url, bytes);
         }
     }
