@@ -70,6 +70,9 @@ class DecompressionStream {
                 if (result.length > 0) {
                     controller.enqueue(result);
                 }
+            },
+            flush() {
+                decompressor.finish();
             }
         });
 

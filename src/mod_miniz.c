@@ -325,6 +325,7 @@ struct TJSDecompressor {
     int format;
     bool members; /* gzip: go on with the members after the first */
     bool initialized;
+    bool ended; /* not for gzip, whose end is GZIP_STATE_DONE */
     int gzip_state;
     TBuf header_buf;
     TBuf trailer_buf;
@@ -474,9 +475,7 @@ static int tjs_decompressor_gzip(TJSDecompressor *d, const uint8_t *in, size_t i
                     return ret;
                 }
 
-                /* DecompressionStream does not check a trailer that comes in a later
-                 * chunk than the end of the data. */
-                d->gzip_state = d->members || in_size >= GZIP_TRAILER_SIZE ? GZIP_STATE_TRAILER : GZIP_STATE_DONE;
+                d->gzip_state = GZIP_STATE_TRAILER;
                 break;
             }
 
@@ -576,7 +575,12 @@ int tjs__decompressor_decompress(TJSDecompressor *d, const uint8_t *in, size_t i
         return -1;
     }
 
-    return tjs_decompressor_inflate(d, &in, &in_len, out) < 0 ? -1 : 0;
+    int ret = tjs_decompressor_inflate(d, &in, &in_len, out);
+    if (ret > 0) {
+        d->ended = true;
+    }
+
+    return ret < 0 ? -1 : 0;
 }
 
 void tjs__decompressor_destroy(TJSDecompressor *d, JSRuntime *rt) {
@@ -609,7 +613,7 @@ static JSValue tjs_decompressor_process(JSContext *ctx, JSValue this_val, int ar
 
     if (tjs__decompressor_decompress(d, in_data, in_size, &out) < 0) {
         tbuf_free(&out);
-        return JS_ThrowPlainError(ctx, "decompression error");
+        return JS_ThrowTypeError(ctx, "the compressed data is not valid");
     }
 
     if (out.size == 0) {
@@ -624,9 +628,23 @@ static JSValue tjs_decompressor_process(JSContext *ctx, JSValue this_val, int ar
     return result;
 }
 
+static JSValue tjs_decompressor_finish(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSDecompressor *d = JS_GetOpaque2(ctx, this_val, tjs__class_id(ctx, TJS_CLASS_DECOMPRESSOR));
+    if (!d) {
+        return JS_EXCEPTION;
+    }
+
+    if (d->format == FORMAT_GZIP ? d->gzip_state != GZIP_STATE_DONE : !d->ended) {
+        return JS_ThrowTypeError(ctx, "the compressed data is incomplete");
+    }
+
+    return JS_UNDEFINED;
+}
+
 /* clang-format off */
 static const JSCFunctionListEntry tjs_decompressor_proto_funcs[] = {
     TJS_CFUNC_DEF("process", 1, tjs_decompressor_process),
+    TJS_CFUNC_DEF("finish", 0, tjs_decompressor_finish),
 };
 /* clang-format on */
 

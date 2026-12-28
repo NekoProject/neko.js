@@ -11,6 +11,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 
 - [`fetch`, `Request` and `Response`](#fetch-request-and-response)
 - [`URLSearchParams`](#urlsearchparams)
+- [`DecompressionStream`](#decompressionstream)
 - [`WebSocket`](#websocket)
 - [`neko.serve()`](#http-server)
 - [TLS sockets](#tls-sockets)
@@ -101,6 +102,12 @@ These requests go differently:
 - A name or value that can't be converted to a string, such as a symbol, throws an error. txiki.js leaves that parameter out.
 - `entries()`, `keys()` and `values()` return an iterator, as in Node.js. In txiki.js they return an array. To use an index or `length`, or where a function takes an array, make an array of it: `[...params.keys()]`. In `neko:sqlite`, `stmt.all(params.values())` binds `NULL` to every parameter and doesn't throw. Write `stmt.all(...params.values())`.
 - A loop over the parameters sees the changes you make in it. If it deletes the current one, it skips the next. Loop over a copy instead: `for (const [name, value] of [...params])`.
+
+## DecompressionStream
+
+As in Node.js, reading the decompressed data fails with a `TypeError` if the compressed data ends too early. In txiki.js you get the part that was there, without an error. The checksum of `gzip` data is always checked; txiki.js skips it if the end of the data arrives in two chunks.
+
+To use what is left of a damaged file, read it chunk by chunk and keep those that arrive before the error.
 
 ## WebSocket
 
