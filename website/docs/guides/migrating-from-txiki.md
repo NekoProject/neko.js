@@ -331,3 +331,5 @@ npx esbuild index.js --bundle --outfile=bundle.js \
 ## Import maps
 
 An [import map](modules.md#import-maps) matches the specifier as the script wrote it. A mapping for `neko:path` does not apply to `import 'tjs:path'`, and the other way around. Map both names if your code uses both.
+
+Workers use the map of `--import-map` or `app.json` too. In txiki.js, only the main thread does.

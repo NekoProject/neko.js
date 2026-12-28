@@ -143,6 +143,25 @@ const _ = await import('lodash');
 
 `neko.setImportMap()` must be called *before* the affected `import` / `import()` runs — already-resolved modules are not retroactively remapped. Calling it again replaces the previous map.
 
+### Workers
+
+Every Worker uses the map of `--import-map` or `app.json`, and so do the `--preload` modules that run in it.
+
+`neko.setImportMap()` only affects the main thread or the Worker that calls it. To use such a map everywhere, call it in a [`--preload`](../cli.md#global-options) module, which runs on the main thread and in every Worker:
+
+```javascript
+// import-map.js
+neko.setImportMap({
+    imports: {
+        'lodash': './vendor/lodash/index.js',
+    },
+}, import.meta.dirname);
+```
+
+```bash
+neko --preload ./import-map.js run app.js
+```
+
 ### Format
 
 An import map is a JSON object with two optional fields: `imports` and `scopes`. Paths are resolved relative to the import map file (or `app.json` for TPK apps).

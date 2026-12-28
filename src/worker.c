@@ -116,6 +116,7 @@ typedef struct {
     char **extra_ca_certs;
     bool use_system_ca;
     char **preloads;
+    char **import_map;
     TJSMailbox *rx; /* worker's receive side */
     TJSMailbox *tx; /* worker's send side */
     uv_sem_t *sem;
@@ -202,6 +203,21 @@ static JSValue worker_preload_and_eval(JSContext *ctx, int argc, JSValue *argv) 
     return JS_UNDEFINED;
 }
 
+static void worker_init_import_map(JSContext *ctx, char **import_map) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    CHECK_NOT_NULL(qrt);
+
+    JSValue args[2] = { JS_NewString(ctx, import_map[0]), JS_NewString(ctx, import_map[1]) };
+    JSValue init = JS_GetPropertyStr(ctx, qrt->builtins.internal_core, "initImportMap");
+    JSValue ret = JS_Call(ctx, init, JS_UNDEFINED, 2, args);
+    CHECK_EQ(JS_IsException(ret), 0);
+
+    JS_FreeValue(ctx, ret);
+    JS_FreeValue(ctx, init);
+    JS_FreeValue(ctx, args[1]);
+    JS_FreeValue(ctx, args[0]);
+}
+
 /* This is what the worker runs */
 static void worker_entry(void *arg) {
     worker_data_t *wd = arg;
@@ -227,6 +243,10 @@ static void worker_entry(void *arg) {
     /* Inherit the parent's preloads, also for any Worker this one starts. */
     if (wd->preloads) {
         wrt->preloads = tjs__strv_dup(ctx, wd->preloads);
+    }
+
+    if (wd->import_map) {
+        worker_init_import_map(ctx, wd->import_map);
     }
 
     /* Wrap the worker's side of the channel and expose it to the bootstrap. */
@@ -428,6 +448,7 @@ static JSValue tjs_worker_constructor(JSContext *ctx, JSValue new_target, int ar
                                   .extra_ca_certs = qrt->lws.extra_ca_certs,
                                   .use_system_ca = qrt->lws.use_system_ca,
                                   .preloads = qrt->preloads,
+                                  .import_map = qrt->import_map,
                                   .sem = &sem,
                                   .wrt = NULL,
                                   .exit_async = &w->exit_async };

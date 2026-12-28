@@ -129,7 +129,7 @@ const helpRun = `Usage: ${exeName} run [options] FILE
 
 Options:
   --import-map FILE
-        Path to an import map JSON file`;
+        Path to an import map JSON file, for the program and every Worker`;
 
 const helpApp = `Usage: ${exeName} app <subcommand>
 
@@ -329,9 +329,8 @@ if (isBundled) {
                 if (importMapPath) {
                     const resolvedMapPath = path.resolve(importMapPath);
                     const mapData = await tjs.readFile(resolvedMapPath);
-                    const mapObj = JSON.parse(new TextDecoder().decode(mapData));
 
-                    tjs.setImportMap(mapObj, path.dirname(resolvedMapPath));
+                    core.initImportMap(decoder.decode(mapData), path.dirname(resolvedMapPath));
                 }
 
                 // Before the preloads, which may change the current directory.

@@ -45,7 +45,7 @@ neko run app.js
 
 | Option | Description |
 |--------|-------------|
-| `--import-map FILE` | Path to an [import map](guides/modules.md#import-maps) JSON file |
+| `--import-map FILE` | Path to an [import map](guides/modules.md#import-maps) JSON file, for the program and every Worker |
 
 If the file ends in `.wasm`, `neko run` acts as a [WASI](#running-wasi-modules) runner instead of evaluating JavaScript.
 

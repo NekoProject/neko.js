@@ -126,10 +126,7 @@ export async function runTpk(exef, exeSize) {
     tjs.env.TJS_HOME = cacheDir;
 
     if (manifest.imports || manifest.scopes) {
-        tjs.setImportMap({
-            imports: manifest.imports ?? {},
-            scopes: manifest.scopes ?? {},
-        }, cacheDir);
+        core.initImportMap(JSON.stringify({ imports: manifest.imports, scopes: manifest.scopes }), cacheDir);
     }
 
     core.entryName = mainFile;

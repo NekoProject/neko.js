@@ -264,6 +264,17 @@ static JSValue tjs__set_preloads(JSContext *ctx, JSValue this_val, int argc, JSV
     return qrt->preloads ? JS_UNDEFINED : JS_EXCEPTION;
 }
 
+static JSValue tjs__set_initial_import_map(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    CHECK_NOT_NULL(qrt);
+
+    CHECK_EQ(qrt->import_map, NULL);
+
+    qrt->import_map = tjs__strv_from_js(ctx, argv[0]);
+
+    return qrt->import_map ? JS_UNDEFINED : JS_EXCEPTION;
+}
+
 /* Fail with an error that can't be thrown to the caller, such as that of an event
  * listener. */
 static JSValue tjs__js_report_uncaught(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -414,6 +425,11 @@ static void tjs__bootstrap_core(JSContext *ctx, JSValue ns) {
                               ns,
                               "setPreloads",
                               JS_NewCFunction(ctx, tjs__set_preloads, "setPreloads", 1),
+                              JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx,
+                              ns,
+                              "setInitialImportMap",
+                              JS_NewCFunction(ctx, tjs__set_initial_import_map, "setInitialImportMap", 1),
                               JS_PROP_C_W_E);
     JS_DefinePropertyValueStr(ctx,
                               ns,
@@ -997,6 +1013,7 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     tjs__mod_tls_cleanup(qrt);
 
     tjs__strv_free(qrt->ctx, qrt->preloads);
+    tjs__strv_free(qrt->ctx, qrt->import_map);
 
     /* Destroy the JS engine. */
     JS_FreeValue(qrt->ctx, qrt->uncaught_error);

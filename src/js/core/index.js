@@ -213,6 +213,13 @@ function setImportMap(mapObj, baseDir) {
     core.setImportMapResolver(resolver);
 }
 
+// The map the program is started with. Unlike the map of setImportMap(), Workers get it too:
+// worker_entry() in worker.c calls this with the same arguments.
+core.initImportMap = (json, baseDir) => {
+    setImportMap(JSON.parse(json), baseDir);
+    core.setInitialImportMap([ json, baseDir ]);
+};
+
 Object.defineProperty(tjs, 'setImportMap', {
     enumerable: true,
     configurable: false,

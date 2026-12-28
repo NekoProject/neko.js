@@ -236,6 +236,9 @@ struct TJSRuntime {
     } builtins;
     /* Absolute paths of the --preload modules, NULL-terminated. Inherited by Workers. */
     char **preloads;
+    /* The import map the program was started with (--import-map or app.json): its JSON text and
+     * the absolute directory of its relative paths, NULL-terminated. Inherited by Workers. */
+    char **import_map;
     struct list_head pending_rejections;
     /* Self-pins of all active native handles (TJSHandlePin), so teardown can
      * drop them and let the final GC collect and close the handles. */

@@ -1387,8 +1387,11 @@ declare global {
         /**
         * Install an [import map](https://github.com/WICG/import-maps) that
         * remaps bare specifiers (e.g. `"lodash"`) and prefixes (e.g.
-        * `"lodash/"`) to file paths or URLs. Equivalent to running with
-        * `--import-map`, but driven from JavaScript.
+        * `"lodash/"`) to file paths or URLs. Like `--import-map`, but driven
+        * from JavaScript, and only for the main thread or the Worker that calls
+        * it. Workers it starts use the map of `--import-map` or `app.json`, if
+        * there is one. To use a map in all of them, call `setImportMap()` in a
+        * `--preload` module.
         *
         * Must be called before the affected `import` / dynamic `import()` runs
         * — modules already loaded into the runtime are not retroactively
