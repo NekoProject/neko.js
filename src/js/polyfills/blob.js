@@ -108,7 +108,7 @@ class Blob {
         this.#endings = `${options.endings === undefined ? 'transparent' : options.endings}`;
         const type = options.type === undefined ? '' : String(options.type);
 
-        this.#type = /^[\x20-\x7E]*$/.test(type) ? type : '';
+        this.#type = /^[\x20-\x7E]*$/.test(type) ? type.toLowerCase() : '';
     }
 
     /**
