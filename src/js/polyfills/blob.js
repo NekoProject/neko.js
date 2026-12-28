@@ -30,6 +30,23 @@ async function * toIterator (parts) {
     }
 }
 
+/**
+ * `[Clamp] long long` in Web IDL: the nearest integer, and the even one of two
+ * that are equally near. It isn't clamped here, slice() limits it to the size.
+ */
+function toClampedInteger (value) {
+    const number = +value;
+
+    if (Number.isNaN(number)) {
+        return 0;
+    }
+
+    const floor = Math.floor(number);
+    const fraction = number - floor;
+
+    return fraction > 0.5 || (fraction === 0.5 && floor % 2 !== 0) ? floor + 1 : floor;
+}
+
 class Blob {
     /** @type {Array.<(Blob|Uint8Array)>} */
     #parts = [];
@@ -203,6 +220,9 @@ class Blob {
      */
     slice (start = 0, end = this.size, type = '') {
         const { size } = this;
+
+        start = toClampedInteger(start);
+        end = toClampedInteger(end);
 
         let relativeStart = start < 0 ? Math.max(size + start, 0) : Math.min(start, size);
         let relativeEnd = end < 0 ? Math.max(size + end, 0) : Math.min(end, size);
