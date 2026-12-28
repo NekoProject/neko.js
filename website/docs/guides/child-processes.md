@@ -224,6 +224,9 @@ Use `exec` for wrapper scripts that set up state and then become another program
 To react to signals delivered to the neko.js process itself (rather than signalling a child), register a listener with `neko.addSignalListener(sig, listener)` and remove it with `neko.removeSignalListener(sig, listener)`:
 
 ```js
+// Stands in for the work of the program, and keeps it running.
+setInterval(() => console.log('working...'), 1000);
+
 function onInterrupt() {
     console.log('caught SIGINT, cleaning up...');
     neko.removeSignalListener('SIGINT', onInterrupt);
@@ -233,7 +236,7 @@ function onInterrupt() {
 neko.addSignalListener('SIGINT', onInterrupt);
 ```
 
-A registered signal listener keeps the event loop alive, so the program will not exit on its own while one is active.
+As in Node.js, a signal listener does not keep the program running. Without the timer, this program would end right away instead of waiting for the signal.
 
 ## See also
 
