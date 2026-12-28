@@ -24,6 +24,7 @@ const funcWrappers = new WeakMap();
 
 // Module-private invokers, captured from inside each class so Instance can
 // reach the corresponding `#private` method without exposing it.
+let isModule;
 let getNativeModule;
 let bindMemory;
 let bindGlobal;
@@ -194,6 +195,7 @@ class Module {
     }
 
     static {
+        isModule = v => typeof v === 'object' && v !== null && #module in v;
         getNativeModule = m => m.#module;
     }
 
@@ -674,6 +676,10 @@ class WebAssembly {
     }
 
     async instantiate(src, importObject) {
+        if (isModule(src)) {
+            return new Instance(src, importObject);
+        }
+
         const module = await this.compile(src);
         const instance = new Instance(module, importObject);
 
