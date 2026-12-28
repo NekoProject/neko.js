@@ -832,7 +832,46 @@ struct lws_context *tjs__lws_get_context(JSContext *ctx) {
     return qrt->lws.ctx;
 }
 
+/* "::1", "[::1]" or "[::1]:8080". Without brackets there is no port: "::1:8080" is an
+ * address of its own. */
+static bool tjs__parse_no_proxy_ipv6(const char *entry, struct in6_addr *addr, int *port) {
+    *port = 0;
+
+    if (entry[0] != '[') {
+        return uv_inet_pton(AF_INET6, entry, addr) == 0;
+    }
+
+    const char *end = strchr(entry, ']');
+    char ip[INET6_ADDRSTRLEN];
+
+    if (!end || (size_t) (end - entry) > sizeof(ip)) {
+        return false;
+    }
+
+    lws_strncpy(ip, entry + 1, (size_t) (end - entry));
+
+    if (end[1] == ':') {
+        *port = atoi(end + 2);
+    } else if (end[1]) {
+        return false;
+    }
+
+    return uv_inet_pton(AF_INET6, ip, addr) == 0;
+}
+
+/* hostname comes from tjs__lws_parse_url(): an IPv6 address has no brackets. */
 static bool tjs__hostname_matches_no_proxy(const char *hostname, int port, const char *entry) {
+    struct in6_addr addr;
+
+    if (uv_inet_pton(AF_INET6, hostname, &addr) == 0) {
+        struct in6_addr entry_addr;
+        int entry_port;
+
+        /* As bytes, because an address can be written in several ways. */
+        return tjs__parse_no_proxy_ipv6(entry, &entry_addr, &entry_port) && (entry_port <= 0 || entry_port == port) &&
+               !memcmp(&addr, &entry_addr, sizeof(addr));
+    }
+
     /* Check for port-specific entry: "host:port". */
     const char *colon = strrchr(entry, ':');
     int entry_port = 0;

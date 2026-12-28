@@ -70,6 +70,8 @@ no_proxy=localhost,127.0.0.1,.internal.corp neko run app.js
 | Exact hostname | `example.com` | Matches only `example.com` |
 | Domain suffix | `.example.com` | Matches `foo.example.com` and `example.com` |
 | Port-specific | `example.com:8080` | Matches only when the target port is 8080 |
+| IPv6 address | `::1` or `[::1]` | Matches the address, however it is written |
+| IPv6 address and port | `[::1]:8080` | Matches only when the target port is 8080. The brackets are required: `::1:8080` is another address |
 | Wildcard | `*` | Bypasses the proxy for all requests |
 
 Multiple entries are separated by commas. Whitespace around entries is trimmed.
