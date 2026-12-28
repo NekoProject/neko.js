@@ -254,6 +254,8 @@ A `bigint` parameter that doesn't fit in 64 bits throws a `TypeError`; txiki.js 
 
 `writeFile()` and the `writable` of a file handle reject if only a part of the data fits, for example because the disk is full. In txiki.js they can succeed with an incomplete file.
 
+As in Node.js, `neko.open()` rejects with a `TypeError` for the flag `x` without `w` or `a`. txiki.js opens the file if it exists. To create a new file, use `wx`; to open one that exists, leave out the `x`.
+
 ## Child processes
 
 `write()` on the `stdin` of a child process rejects if the child has already exited. In txiki.js, the first write that fails resolves, and only the later ones reject. If you don't wait for the write, the error is an unhandled rejection and ends the program with exit code 1. To ignore it, write `writer.write(data).catch(() => {})`.

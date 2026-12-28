@@ -568,7 +568,7 @@ declare global {
         *
         *   - r: open for reading
         *   - w: open for writing, truncating the file if it exists
-        *   - x: open with exclusive creation, will fail if the file exists
+        *   - x: only together with w or a, as in wx: create the file, will fail if it exists
         *   - a: open for writing, appending at the end if the file exists
         *   - +: open for updating (reading and writing)
         *

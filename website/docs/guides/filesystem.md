@@ -61,10 +61,10 @@ await f.close();
 | `r`  | Open for reading. |
 | `w`  | Open for writing, truncating the file if it exists. |
 | `a`  | Open for writing, appending at the end if the file exists. |
-| `x`  | Open with exclusive creation; fails if the file already exists. |
+| `x`  | Only together with `w` or `a`: create the file, and fail if it already exists. |
 | `+`  | Open for updating (both reading and writing). |
 
-The base flags combine with `+` and `x` in the usual way — for example `r+` (read/write, file must exist), `w+` (read/write, truncate), `a+` (read/append), and `wx` (create, fail if present). The optional third argument to `neko.open()` is the `mode` applied when the file is created (defaults to `0o666`).
+The base flags combine with `+` and `x` in the usual way — for example `r+` (read/write, file must exist), `w+` (read/write, truncate), `a+` (read/append), and `wx` (create, fail if present). `x` alone or with `r` is a `TypeError`, because only `w` and `a` create files. The optional third argument to `neko.open()` is the `mode` applied when the file is created (defaults to `0o666`).
 
 ### Reading and writing through a handle
 

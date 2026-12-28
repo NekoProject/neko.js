@@ -1016,6 +1016,12 @@ static JSValue tjs_fs_open(JSContext *ctx, JSValue this_val, int argc, JSValue *
     flags = js__uv_open_flags(strflags, len);
     JS_FreeCString(ctx, strflags);
 
+    /* POSIX leaves O_EXCL without O_CREAT undefined. */
+    if ((flags & O_EXCL) && !(flags & O_CREAT)) {
+        JS_FreeCString(ctx, path);
+        return JS_ThrowTypeError(ctx, "flag 'x' must be combined with 'w' or 'a'");
+    }
+
     mode = 0666;
     if (!JS_IsUndefined(argv[2]) && JS_ToInt32(ctx, &mode, argv[2])) {
         JS_FreeCString(ctx, path);
