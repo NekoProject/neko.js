@@ -15,21 +15,12 @@
  * @module neko:assert
  */
 declare module 'neko:assert'{
-    export interface IAssertionResult<T> {
-        pass: boolean;
-        actual: unknown;
-        expected: T;
-        description: string;
-        operator: string;
-        at?: string;
-    }
-
     export interface ComparatorAssertionFunction {
-        <T>(actual: unknown, expected: T, description?: string): IAssertionResult<T>;
+        <T>(actual: unknown, expected: T, description?: string): void;
     }
 
     export interface BooleanAssertionFunction {
-        (actual: unknown, description?: string): IAssertionResult<boolean>;
+        (actual: unknown, description?: string): void;
     }
 
     /**
@@ -49,12 +40,12 @@ declare module 'neko:assert'{
             fn: Function,
             expected: ExpectedException,
             description?: string
-            ): IAssertionResult<ExpectedException>;
-            (fn: Function, description?: string): IAssertionResult<string>;
+        ): void;
+        (fn: Function, description?: string): void;
     };
 
     export interface MessageAssertionFunction {
-        (message?: string): IAssertionResult<string>;
+        (message?: string): never;
     }
 
     export interface IAssert {
@@ -105,13 +96,7 @@ declare module 'neko:assert'{
         doesNotThrow: ErrorAssertionFunction;
     }
 
-    function factory(options?: IAssertOptions): IAssert;
-
     export const Assert: IAssert;
-
-    export interface IAssertOptions {
-        onResult: (result: IAssertionResult<unknown>) => void;
-    }
 
     export default Assert;
 }
