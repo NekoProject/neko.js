@@ -13,17 +13,21 @@ function blobTextSync(blob) {
         return undefined;
     }
 
+    // Inner blobs share it, because a character can be split between two of them.
     const decoder = new TextDecoder();
     const partsStr = [];
 
-    for (const part of getBlobParts(blob)) {
-        if (part instanceof Blob) {
-            partsStr.push(blobTextSync(part));
-        } else {
-            partsStr.push(decoder.decode(part, { stream: true }));
+    const decodeParts = blob => {
+        for (const part of getBlobParts(blob)) {
+            if (part instanceof Blob) {
+                decodeParts(part);
+            } else {
+                partsStr.push(decoder.decode(part, { stream: true }));
+            }
         }
-    }
+    };
 
+    decodeParts(blob);
     partsStr.push(decoder.decode());
 
     return partsStr.join('');
