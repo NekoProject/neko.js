@@ -400,7 +400,9 @@ static int tjs_decompressor_inflate(TJSDecompressor *d, const uint8_t **in, size
             *in_size = d->stream.avail_in;
             return 1;
         }
-    } while (d->stream.avail_in > 0 || d->stream.avail_out == 0);
+        /* Having read all input is not enough to stop: the last matches, and the end of the
+         * data, can be left in miniz when its window is full. */
+    } while (ret != MZ_BUF_ERROR);
 
     return 0;
 }
