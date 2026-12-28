@@ -59,7 +59,7 @@ function getOrLoadSourceMap(filename) {
                 return null;
             }
 
-            mapJson = atob(url.slice(commaIndex + 1));
+            mapJson = decoder.decode(Uint8Array.fromBase64(url.slice(commaIndex + 1)));
         } else {
             // External sourcemap file, resolve relative to source.
             const mapPath = url.startsWith('/') ? url : path.join(path.dirname(filename), url);
