@@ -64,9 +64,8 @@ class Worker extends EventTarget {
         }
 
         if (url && url.protocol === 'blob:') {
-            const blob = getObjectURL(specifier);
-
-            source = blobTextSync(blob);
+            specifier = url.href;
+            source = blobTextSync(getObjectURL(specifier));
         } else if (!/^(?:file|https?):\/\//i.test(specifier)) {
             specifier = path.resolve(String(specifier));
         }
