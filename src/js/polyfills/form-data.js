@@ -145,7 +145,8 @@ if (typeof Blob !== 'undefined' && (typeof FormData === 'undefined' || !FormData
      */
     * entries () {
       for (var i = 0; i < this._data.length; i++) {
-        yield this._data[i]
+        // The caller may change the pair it gets.
+        yield this._data[i].slice()
       }
     }
 

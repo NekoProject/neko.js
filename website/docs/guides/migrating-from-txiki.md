@@ -11,6 +11,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 
 - [`fetch`, `Request` and `Response`](#fetch-request-and-response)
 - [`Blob` and `File`](#blob-and-file)
+- [`FormData`](#formdata)
 - [`URLSearchParams`](#urlsearchparams)
 - [`DecompressionStream`](#decompressionstream)
 - [`WebSocket`](#websocket)
@@ -101,6 +102,10 @@ These requests go differently:
 As in Node.js, `type` is in lowercase, with its parameters: `response.blob()` gives a `Blob` of type `text/plain;charset=utf-8` for a `Content-Type` of `text/plain;charset=UTF-8`. txiki.js keeps the capitals. Compare it with a string in lowercase.
 
 This includes the `boundary` of a form, so `new Response(await request.blob()).formData()` doesn't find the fields if the boundary has capitals. Call `request.formData()`, or pass the `Content-Type` of the request to the new `Response`.
+
+## FormData
+
+As in Node.js, a loop over the form gets a copy of each pair, so `pair[1] = 'new'` doesn't change the form. In txiki.js it does. Call `form.set(name, 'new')`.
 
 ## URLSearchParams
 
