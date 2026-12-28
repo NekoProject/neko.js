@@ -23,6 +23,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [Events](#events)
 - [Timers](#timers)
 - [Top-level `await`](#top-level-await)
+- [`import.meta.url`](#importmetaurl)
 - [HTTP imports](#http-imports)
 - [Workers](#workers)
 - [SQLite](#sqlite)
@@ -214,6 +215,12 @@ As in Node.js, `setTimeout()` and `setInterval()` wait for 1 ms if the delay is 
 As in Node.js, a program exits with 13 and a warning if it ends while a top-level `await` is still waiting, because the rest of it never ran. txiki.js exits with 0. If such an `await` is there on purpose, call `neko.exit()` instead.
 
 The `load` event fires once the program has run to its end; txiki.js already fires it at the first top-level `await`, and also when the program fails.
+
+## import.meta.url
+
+As in Node.js, spaces, `#`, `?`, `%`, letters outside ASCII and some other characters of the path are escaped. For `/my app/main.js`, the URL is `file:///my%20app/main.js`; in txiki.js it is `file:///my app/main.js`. On Windows, it is `file:///C:/app/main.js` instead of `file://C:\app\main.js`.
+
+Code that removes `file://` from the URL gets the escaped path, and doesn't find the file. Use `import.meta.path` or `import.meta.dirname`.
 
 ## HTTP imports
 

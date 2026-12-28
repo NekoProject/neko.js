@@ -306,9 +306,44 @@ static int tjs__module_realpath(char *buf, size_t size, const char *module_name)
     return r;
 }
 
+/* Escapes the same characters as pathToFileURL() in Node.js. The result is js_malloc'd. */
+static char *tjs__path_to_file_url(JSContext *ctx, const char *path) {
+    static const char scheme[] = "file://";
+    static const char hex[] = "0123456789ABCDEF";
+    static const char unescaped[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!$&'()*+,-./:;=@_";
+
+    char *url = js_malloc(ctx, strlen(scheme) + 1 + strlen(path) * 3 + 1);
+    if (!url) {
+        return NULL;
+    }
+
+    strcpy(url, scheme);
+    char *q = url + strlen(scheme);
+
+    /* C:\x.js becomes file:///C:/x.js. For \\host\x.js, the result is file:////host/x.js,
+     * because tjs__file_url_to_path() refuses URLs with a host. */
+    if (path[0] != TJS__PATHSEP) {
+        *q++ = '/';
+    }
+
+    for (; *path; path++) {
+        unsigned char c = *path == TJS__PATHSEP ? TJS__PATHSEP_POSIX : *path;
+        if (strchr(unescaped, c)) {
+            *q++ = c;
+        } else {
+            *q++ = '%';
+            *q++ = hex[c >> 4];
+            *q++ = hex[c & 15];
+        }
+    }
+    *q = '\0';
+
+    return url;
+}
+
 int js_module_set_import_meta(JSContext *ctx, JSValue func_val, bool use_realpath, bool is_main) {
     JSModuleDef *m;
-    char buf[TJS_PATH_MAX + 16] = { 0 };
+    char module_path[TJS_PATH_MAX] = { 0 };
     int r;
     JSValue meta_obj, url;
     JSAtom module_name_atom;
@@ -333,8 +368,7 @@ int js_module_set_import_meta(JSContext *ctx, JSValue func_val, bool use_realpat
         because the corresponding module source code is not
         necessarily present */
     if (use_realpath) {
-        tjs__pstrcpy(buf, sizeof(buf), "file://");
-        r = tjs__module_realpath(buf + 7, sizeof(buf) - 7, module_name);
+        r = tjs__module_realpath(module_path, sizeof(module_path), module_name);
         if (r != 0) {
             JS_ThrowTypeError(ctx, "realpath failure");
             JS_FreeCString(ctx, module_name);
@@ -344,11 +378,17 @@ int js_module_set_import_meta(JSContext *ctx, JSValue func_val, bool use_realpat
         // When using realpath we have the opportunity to extract the dirname
         // and basename and add them to the meta. Since the path is now absolute
         // all we need to do is split on the last path separator.
-        const char *start = buf + 7; /* skip file:// */
-        const char *p = strrchr(start, TJS__PATHSEP);
-        strncpy(module_dirname, start, p - start);
+        const char *p = strrchr(module_path, TJS__PATHSEP);
+        strncpy(module_dirname, module_path, p - module_path);
         strcpy(module_basename, p + 1);
-        url = JS_NewString(ctx, buf);
+
+        char *file_url = tjs__path_to_file_url(ctx, module_path);
+        if (!file_url) {
+            JS_FreeCString(ctx, module_name);
+            return -1;
+        }
+        url = JS_NewString(ctx, file_url);
+        js_free(ctx, file_url);
     } else {
         /* the URL of an HTTP module can be longer than a path */
         url = JS_NewString(ctx, module_name);
@@ -366,7 +406,7 @@ int js_module_set_import_meta(JSContext *ctx, JSValue func_val, bool use_realpat
     if (use_realpath) {
         JS_DefinePropertyValueStr(ctx, meta_obj, "dirname", JS_NewString(ctx, module_dirname), JS_PROP_C_W_E);
         JS_DefinePropertyValueStr(ctx, meta_obj, "basename", JS_NewString(ctx, module_basename), JS_PROP_C_W_E);
-        JS_DefinePropertyValueStr(ctx, meta_obj, "path", JS_NewString(ctx, buf + 7), JS_PROP_C_W_E);
+        JS_DefinePropertyValueStr(ctx, meta_obj, "path", JS_NewString(ctx, module_path), JS_PROP_C_W_E);
     }
     JS_FreeValue(ctx, meta_obj);
     return 0;
@@ -526,7 +566,7 @@ char *tjs__file_url_to_path(JSContext *ctx, const char *url) {
 
     path = url + 7;
 #if defined(_WIN32)
-    /* import.meta.url on Windows has the form file://C:\x\y.js, with no host. */
+    /* `file://${path}` gives file://C:\x\y.js on Windows, which has no host. */
     if (!tjs__is_drive_letter(path))
 #endif
     {

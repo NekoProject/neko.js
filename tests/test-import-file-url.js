@@ -7,7 +7,7 @@ const ns = await import(url.href);
 assert.eq(ns.x, 42, 'module imported via file URL');
 assert.eq(ns.meta.path, path.join(import.meta.dirname, 'helpers', 'file-url-mod.js'), 'import.meta.path is a native path');
 assert.eq(ns.meta.dirname, path.join(import.meta.dirname, 'helpers'), 'import.meta.dirname is a native path');
-assert.eq(ns.meta.url, `file://${ns.meta.path}`, 'import.meta.url keeps its usual shape');
+assert.eq(ns.meta.url, url.href, 'import.meta.url is the URL of the module');
 
 const ns2 = await import(`${url.href}?query=1#fragment`);
 
