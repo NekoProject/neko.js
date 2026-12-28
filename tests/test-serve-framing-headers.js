@@ -7,7 +7,7 @@ import { rawHttp1 } from './helpers/raw-http1.js';
 // from elsewhere, which had another length or was sent in chunks.
 
 const { signal, done } = deadline(5000);
-const headers = { 'x-kept': 'yes', 'connection': 'close', 'keep-alive': 'timeout=9', 'transfer-encoding': 'chunked' };
+const headers = { 'x-kept': 'yes', 'connection': 'keep-alive', 'keep-alive': 'timeout=9', 'transfer-encoding': 'chunked' };
 const bodies = { '/whole': 'hello world', '/none': null };
 
 await using server = neko.serve({

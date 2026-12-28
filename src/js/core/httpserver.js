@@ -8,6 +8,9 @@ const HttpServer = core.HttpServer;
 // with those of a response it passes on, the client would look for the end in the wrong place.
 const kFramingHeaders = new Set([ 'transfer-encoding', 'connection', 'content-length', 'keep-alive' ]);
 
+// But it may have an HTTP/1.x connection closed after the response, with this in the Connection header.
+const kCloseOption = /(?:^|,)[ \t]*close[ \t]*(?:,|$)/i;
+
 // Headers about an HTTP/1.1 connection. Over HTTP/2 and HTTP/3 clients refuse a response that has one
 // (RFC 9113 §8.2.2, RFC 9114 §4.2). The list is the one of Node's http2.
 const kConnectionHeaders = new Set([
@@ -301,6 +304,7 @@ class Server {
             const isBodiless = method === 'HEAD' || status === 204 || status === 304;
             // They stand for a response that may have a body, and tell the length of that.
             const isForAnother = isBodiless && status !== 204;
+            const closeAfter = !isMux && kCloseOption.test(response.headers.get('connection') ?? '');
             const responseHeaders = [];
 
             response.headers.forEach((value, name) => {
@@ -316,7 +320,7 @@ class Server {
                 // Streaming: send headers first, then stream body chunks.
                 if (isBodiless) {
                     // Nobody gets the body, which may be endless.
-                    this.#handle.sendResponse(requestId, status, responseHeaders, null, false);
+                    this.#handle.sendResponse(requestId, status, responseHeaders, null, false, closeAfter);
                     await response.body.cancel();
 
                     return;
@@ -329,7 +333,7 @@ class Server {
                 // sendHeaders and the map insert run in one turn, so a close either
                 // makes sendHeaders fail or finds the reader in the map.
                 try {
-                    headersSent = this.#handle.sendHeaders(requestId, status, responseHeaders);
+                    headersSent = this.#handle.sendHeaders(requestId, status, responseHeaders, closeAfter);
                 } finally {
                     if (!headersSent) {
                         Server.#cancelReader(reader);
@@ -354,7 +358,7 @@ class Server {
                 // length (RFC 9110 §8.6).
                 const addLength = !!body?.byteLength || !isBodiless;
 
-                this.#handle.sendResponse(requestId, status, responseHeaders, body, addLength);
+                this.#handle.sendResponse(requestId, status, responseHeaders, body, addLength, closeAfter);
             }
         } catch (error) {
             // Nobody else hears of it.

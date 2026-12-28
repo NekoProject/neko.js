@@ -72,7 +72,12 @@ The body of the `Response` can be a `ReadableStream`. If it fails after the head
 
 A response to `HEAD`, a `204` and a `304` have no body. If the handler gives one, it's not sent, and a stream is cancelled.
 
-The server decides how the response is sent, so the `Connection`, `Keep-Alive`, `Transfer-Encoding` and `Content-Length` of the handler are ignored. Only a response to `HEAD` and a `304` keep the handler's `Content-Length`. Over HTTP/2 and HTTP/3, headers like `Upgrade` are left out too, which are not allowed there.
+The server decides how the response is sent, so the `Connection`, `Keep-Alive`, `Transfer-Encoding` and `Content-Length` of the handler are ignored, with two exceptions:
+
+- `Connection: close` has an HTTP/1.1 connection closed after the response, for example when the program is about to restart.
+- A response to `HEAD` and a `304` keep the `Content-Length`.
+
+Over HTTP/2 and HTTP/3, headers like `Upgrade` are left out too, which are not allowed there.
 
 ## WebSockets
 

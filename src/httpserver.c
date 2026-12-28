@@ -106,6 +106,8 @@ typedef struct TJSHttpRequest {
 
     /* Response state. */
     bool h10_keep_alive; /* an HTTP/1.0 client asked to keep the connection */
+    bool close_after;    /* the handler wants the HTTP/1.x connection closed after the response */
+    bool written;        /* all of the response is out, or waits in lws's own buffer */
     bool responded;      /* the head of the response is queued, or out */
     bool failed;         /* tjs_http_response_failed() has run for this request */
     bool streaming;
@@ -1160,12 +1162,22 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                 return 0;
             }
 
-            int r = tjs_http_write_next(s->ctx, req);
-            if (r <= 0) {
-                return r;
+            if (!req->written) {
+                int r = tjs_http_write_next(s->ctx, req);
+                if (r <= 0) {
+                    return r;
+                }
+                req->written = true;
             }
 
-            int must_close = lws_http_transaction_completed(wsi);
+            if (req->close_after && lws_partial_buffered(wsi)) {
+                /* lws gives the client 5 s for this once we close. */
+                lws_callback_on_writable(wsi);
+                return 0;
+            }
+
+            /* lws_http_transaction_completed() would wait for the rest of an upload. */
+            int must_close = req->close_after || lws_http_transaction_completed(wsi);
             tjs_http_req_remove(s, req);
             return must_close ? -1 : 0;
         }
@@ -1803,9 +1815,16 @@ static const char *tjs_http_add_headers(TJSHttpServer *s,
     }
 
     /* An HTTP/1.0 client takes it that the connection closes unless told
-     * otherwise, and may wait for that. */
-    if (!streaming && req->h10_keep_alive &&
-        lws_add_http_header_by_token(wsi, WSI_TOKEN_CONNECTION, (const unsigned char *) "keep-alive", 10, p, end)) {
+     * otherwise, and may wait for that. A streaming response to one has the
+     * header already. */
+    const char *connection = req->close_after ? "close" : req->h10_keep_alive ? "keep-alive" : NULL;
+    if (connection && !(streaming && req->http_version == TJS_HTTP_1_0) &&
+        lws_add_http_header_by_token(wsi,
+                                     WSI_TOKEN_CONNECTION,
+                                     (const unsigned char *) connection,
+                                     (int) strlen(connection),
+                                     p,
+                                     end)) {
         return "connection";
     }
 
@@ -1987,11 +2006,12 @@ static void tjs_http_queue_write(TJSHttpRequest *req, TJSHttpPendingWrite *pw) {
 }
 
 /*
- * HttpServer.prototype.sendResponse(requestId, status, headersArray, bodyBuffer, addLength)
+ * HttpServer.prototype.sendResponse(requestId, status, headersArray, bodyBuffer, addLength, closeAfter)
  *
  * headersArray: [[name, value], ...]
  * bodyBuffer: ArrayBuffer, TypedArray, or null
  * addLength: boolean, whether to add a content-length if headersArray has none
+ * closeAfter: boolean, whether to close the connection after it (HTTP/1.x only)
  */
 static JSValue tjs_httpserver_send_response(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSHttpServer *s = tjs_httpserver_get(ctx, this_val);
@@ -2015,6 +2035,8 @@ static JSValue tjs_httpserver_send_response(JSContext *ctx, JSValue this_val, in
     if (!JS_IsNull(argv[3]) && tjs_http_get_bytes(ctx, argv[3], &body, &body_len)) {
         return JS_EXCEPTION;
     }
+
+    req->close_after = JS_ToBool(ctx, argv[5]);
 
     int64_t content_length = JS_ToBool(ctx, argv[4]) ? (int64_t) body_len : -1;
     size_t head_len;
@@ -2051,7 +2073,7 @@ static JSValue tjs_httpserver_send_response(JSContext *ctx, JSValue this_val, in
 }
 
 /*
- * HttpServer.prototype.sendHeaders(requestId, status, headersArray)
+ * HttpServer.prototype.sendHeaders(requestId, status, headersArray, closeAfter)
  *
  * Send only the HTTP headers for a streaming response (no Content-Length).
  */
@@ -2072,6 +2094,8 @@ static JSValue tjs_httpserver_send_headers(JSContext *ctx, JSValue this_val, int
     if (!req || req->responded || req->failed || s->closed) {
         return JS_FALSE;
     }
+
+    req->close_after = JS_ToBool(ctx, argv[3]);
 
     size_t head_len;
     uint8_t *head = tjs_http_compose_head(ctx, s, req, status, argv[2], true, -1, &head_len);
@@ -2348,8 +2372,8 @@ static const JSCFunctionListEntry tjs_wsconn_proto_funcs[] = {
 static const JSCFunctionListEntry tjs_httpserver_proto_funcs[] = {
     JS_CGETSET_DEF("port", tjs_httpserver_port_get, NULL),
     TJS_CFUNC_DEF("close", 0, tjs_httpserver_close),
-    TJS_CFUNC_DEF("sendResponse", 5, tjs_httpserver_send_response),
-    TJS_CFUNC_DEF("sendHeaders", 3, tjs_httpserver_send_headers),
+    TJS_CFUNC_DEF("sendResponse", 6, tjs_httpserver_send_response),
+    TJS_CFUNC_DEF("sendHeaders", 4, tjs_httpserver_send_headers),
     TJS_CFUNC_DEF("sendBody", 3, tjs_httpserver_send_body),
     TJS_CFUNC_DEF("failResponse", 1, tjs_httpserver_fail_response),
     TJS_CFUNC_DEF("acceptUpgrade", 4, tjs_httpserver_accept_upgrade),
