@@ -9,10 +9,10 @@ neko.js ships a small standard library of modules that build on the core runtime
 
 ```js
 import assert from 'neko:assert';
-import { parse } from 'neko:path';
+import path from 'neko:path';
 import { Database } from 'neko:sqlite';
 
-assert.eq(1 + 1, 2);
+assert.eq(path.basename('/home/user/file.txt'), 'file.txt');
 ```
 
 ## Modules
