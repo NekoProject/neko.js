@@ -458,7 +458,13 @@ static JSValue tjs_sock_recvmsg(JSContext *ctx, JSValue this_val, int argc, JSVa
     msg.msg_iov = &iov;
     msg.msg_iovlen = 1;
     int ret = recvmsg(s->sock, &msg, 0);
-    RET_THROW_ERRNO(ctx, ret >= 0);
+    if (ret < 0) {
+        /* Freeing first could change errno. */
+        JSValue err = THROW_STRERROR();
+        js_free(ctx, msg.msg_control);
+        js_free(ctx, iov.iov_base);
+        return err;
+    }
     JSValue retval = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, retval, "addr", JS_NewUint8ArrayCopy(ctx, (uint8_t *) &ss, msg.msg_namelen));
     if (msg.msg_control) {
