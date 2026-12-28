@@ -16,6 +16,7 @@
 #define TJS_SOCK_CLASS_NAME "PosixSocket"
 
 typedef struct {
+    TJSHandlePin pin; /* keep the JS object alive while polling */
     int sock;
     bool closed;
     bool poll_init;
@@ -34,6 +35,8 @@ typedef struct {
         return THROW_STRERROR();                                                                                       \
     }
 
+static void tjs_sock_detach(TJSHandlePin *pin);
+
 static JSValue tjs_sock_new_from_fd(JSContext *ctx, int fd) {
     JSValue obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_SOCK));
     if (JS_IsException(obj)) {
@@ -46,6 +49,8 @@ static JSValue tjs_sock_new_from_fd(JSContext *ctx, int fd) {
         JS_FreeValue(ctx, obj);
         return JS_ThrowOutOfMemory(ctx);
     }
+    tjs_sock->pin.obj = JS_UNDEFINED;
+    tjs_sock->pin.detach = tjs_sock_detach;
     tjs_sock->sock = fd;
     tjs_sock->closed = false;
     tjs_sock->poll_init = false;
@@ -93,6 +98,7 @@ static void tjs_uv_socket_mark(JSRuntime *rt, JSValue val, JS_MarkFunc *mark_fun
             JS_MarkValue(rt, u->callback, mark_func);
         }
         JS_MarkValue(rt, u->this, mark_func);
+        /* u->pin is intentionally NOT marked: it is a GC-invisible self-reference. */
     }
 }
 
@@ -124,9 +130,18 @@ static void close_sock(tjs_sock_t *s) {
     }
 }
 
+/* Begin closing the handle at teardown (see TJSHandlePin.detach), so it is
+ * closed without relying on the GC to collect and finalize the wrapper. */
+static void tjs_sock_detach(TJSHandlePin *pin) {
+    close_sock(list_entry(pin, tjs_sock_t, pin));
+}
+
 static void tjs_sock_finalizer(JSRuntime *rt, JSValue val) {
     tjs_sock_t *u = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_SOCK));
     if (u) {
+        /* A polling socket holds a ref to itself, so it can't be finalized until
+         * the pin is released (when the poll stops, on close or at teardown). */
+        CHECK(JS_IsUndefined(u->pin.obj));
         close_sock(u);
         JS_FreeValueRT(rt, u->this);
         u->finalized = true;
@@ -255,6 +270,7 @@ static JSValue tjs_sock_close(JSContext *ctx, JSValue this_val, int argc, JSValu
         return JS_ThrowPlainError(ctx, "cannot close socket during poll callback");
     }
     close_sock(s);
+    tjs__handle_unpin(ctx, &s->pin);
     return JS_UNDEFINED;
 }
 
@@ -600,6 +616,10 @@ static void tjs_sock_uv_poll_cb(uv_poll_t *handle, int status, int events) {
     }
     JS_FreeValue(ctx, ret);
     qrt->callback_depth--;
+    /* After an error libuv has stopped the poll by itself, unless the callback started it again. */
+    if (!uv_is_active((uv_handle_t *) handle)) {
+        tjs__handle_unpin(ctx, &s->pin);
+    }
     /* Runs JS that may close the socket: s must not be used after it. */
     tjs__drain_microtasks(ctx);
     tjs__check_rejections(ctx);
@@ -629,8 +649,9 @@ static JSValue tjs_sock_poll(JSContext *ctx, JSValue this_val, int argc, JSValue
     if (ret < 0) {
         JS_FreeValue(ctx, s->callback);
         s->callback = JS_UNDEFINED;
-        tjs_throw_errno(ctx, ret);
+        return tjs_throw_errno(ctx, ret);
     }
+    tjs__handle_pin(ctx, &s->pin, this_val);
     return JS_UNDEFINED;
 }
 
@@ -645,8 +666,9 @@ static JSValue tjs_sock_poll_stop(JSContext *ctx, JSValue this_val, int argc, JS
     }
     int ret = uv_poll_stop(&s->poll);
     if (ret < 0) {
-        tjs_throw_errno(ctx, ret);
+        return tjs_throw_errno(ctx, ret);
     }
+    tjs__handle_unpin(ctx, &s->pin);
     return JS_UNDEFINED;
 }
 

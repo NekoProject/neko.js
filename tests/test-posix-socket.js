@@ -147,6 +147,8 @@ async function testPollFinalizerClose(){
 		const sock = new PosixSocket(PosixSocket.defines.AF_INET, PosixSocket.defines.SOCK_DGRAM, 0);
 		sock.bind(PosixSocket.createSockaddrIn('127.0.0.1', 0));
 		sock.poll({ read: () => {} });
+		// Until then the poll keeps the socket alive, see test-posix-socket-poll-gc.js.
+		sock.stopPoll();
 	}
 
 	make();
