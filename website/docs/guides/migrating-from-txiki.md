@@ -141,6 +141,12 @@ As in Node.js, the copy of a typed array on a resizable `ArrayBuffer` or a growa
 - If you created the array without a length, its length follows the size of the buffer, and so does the length of the copy. In txiki.js, the length of the copy never changes. To keep it that way, pass the length: `new Uint8Array(buffer, 0, buffer.byteLength)`.
 - If the buffer has become too small for the array, `structuredClone()` and `postMessage()` throw an error. In txiki.js, the copy can be an empty array, or the other side gets a `messageerror` event. Create a new array for the current size of the buffer, and copy that one.
 
+Arrays are copied as in Node.js too:
+
+- Holes stay holes: `0 in structuredClone([, 1])` is `false`, and `forEach()` and `map()` skip them. In txiki.js they become elements with the value `undefined`. To get those, use `Array.from(copy)`.
+- Properties that are not elements are copied, such as the `index` and `groups` of a match. txiki.js leaves them out. If the value of one can't be copied, such as a function, `structuredClone()` and `postMessage()` throw an error. To copy only the elements, pass `[...list]`.
+- Every match of `matchAll()` has the whole text as its `input`, and each of them gets a copy. For a long text, send only what you need, such as `matches.map(match => match[0])`.
+
 ## localStorage and sessionStorage
 
 As in Node.js, the stored items are properties: `in` and `Object.keys()` find them, and `delete localStorage.token` removes the item. In txiki.js, `delete` does nothing.
