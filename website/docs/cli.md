@@ -21,6 +21,7 @@ These options apply before the subcommand:
 |--------|-------------|
 | `-v`, `--version` | Print the version (`v<version>`) and exit |
 | `-h`, `--help` | Print help and exit |
+| `-e EXPRESSION`, `--eval EXPRESSION` | Evaluate a JavaScript expression, like [`neko eval`](#neko-eval). What follows is not run as a subcommand, but the expression can read it from `neko.args` |
 | `--memory-limit LIMIT` | Set the memory limit (in bytes) for the JavaScript runtime |
 | `--stack-size SIZE` | Maximum JavaScript stack size, in bytes (default: 1024 KB) |
 | `--wasm-stack-size SIZE` | WebAssembly stack size, in bytes (default: 512 KB) |
@@ -67,6 +68,12 @@ Evaluate a JavaScript expression passed on the command line:
 
 ```bash
 neko eval "console.log(1 + 1)"
+```
+
+As in Node.js, `-e` does the same:
+
+```bash
+neko -e "console.log(1 + 1)"
 ```
 
 ### `neko serve`

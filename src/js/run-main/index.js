@@ -74,6 +74,9 @@ Options:
   -h, --help
         Print help
 
+  -e, --eval EXPRESSION
+        Evaluate a JavaScript expression, like the eval subcommand
+
   --memory-limit LIMIT
         Set the memory limit for the JavaScript runtime
 
@@ -123,7 +126,8 @@ Options:
 
 Any other --option flags are passed through to esbuild.`;
 
-const helpEval = `Usage: ${exeName} eval EXPRESSION`;
+const helpEval = `Usage: ${exeName} eval EXPRESSION
+       ${exeName} -e EXPRESSION`;
 
 const helpRun = `Usage: ${exeName} run [options] FILE
 
@@ -225,6 +229,8 @@ if (isBundled) {
             version: 'v'
         },
         boolean: [ 'h', 'v' ],
+        // Without it, a missing option looks like an empty expression.
+        default: { eval: null },
         string: [ 'e', 'tls-ca', 'preload' ],
         stopEarly: true,
         unknown: option => {
@@ -266,7 +272,10 @@ if (isBundled) {
             core.setPreloads(preloads);
         }
 
-        const [ command, ...subargv ] = options._;
+        // As in Node.js, the last -e counts, and what follows it is not a subcommand.
+        const [ command, ...subargv ] = options.eval === null
+            ? options._
+            : [ 'eval', [ options.eval ].flat().at(-1) ];
 
         if (!command) {
             await runPreloads(preloads);
