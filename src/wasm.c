@@ -1257,13 +1257,7 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
     }
 
     if (JS_IsException(ret)) {
-        /* Save the JS exception so tjs__wasm_throw can re-throw it */
-        TJSWasmState *state = tjs__wasm_state(ctx);
-        CHECK(!state->has_pending_exception);
-        state->pending_exception = JS_GetException(ctx);
-        state->has_pending_exception = true;
-        wasm_runtime_set_exception(wasm_runtime_get_module_inst(exec_env), "imported function threw an exception");
-        return;
+        goto exception;
     }
 
     /* Convert return value back to WASM */
@@ -1272,24 +1266,30 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
         switch (ret_kind) {
             case WASM_I32: {
                 int32_t i32;
-                JS_ToInt32(ctx, &i32, ret);
+                if (JS_ToInt32(ctx, &i32, ret)) {
+                    goto exception;
+                }
                 args[0] = (uint64_t) (uint32_t) i32;
                 break;
             }
             case WASM_I64: {
                 int64_t i64;
-                if (JS_ToBigInt64(ctx, &i64, ret)) {
-                    JS_FreeValue(ctx, JS_GetException(ctx));
+                /* JS gets a small i64 as a Number, so it can return one. */
+                if (JS_IsNumber(ret)) {
                     int32_t i32;
                     JS_ToInt32(ctx, &i32, ret);
                     i64 = i32;
+                } else if (JS_ToBigInt64(ctx, &i64, ret)) {
+                    goto exception;
                 }
                 args[0] = (uint64_t) i64;
                 break;
             }
             case WASM_F32: {
                 double f64;
-                JS_ToFloat64(ctx, &f64, ret);
+                if (JS_ToFloat64(ctx, &f64, ret)) {
+                    goto exception;
+                }
                 union {
                     uint32_t i;
                     float f;
@@ -1300,7 +1300,9 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
             }
             case WASM_F64: {
                 double f64;
-                JS_ToFloat64(ctx, &f64, ret);
+                if (JS_ToFloat64(ctx, &f64, ret)) {
+                    goto exception;
+                }
                 union {
                     uint64_t i;
                     double f;
@@ -1316,6 +1318,16 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
     }
 
     JS_FreeValue(ctx, ret);
+    return;
+
+exception:
+    JS_FreeValue(ctx, ret);
+    /* Save the JS exception so tjs__wasm_throw can re-throw it */
+    TJSWasmState *state = tjs__wasm_state(ctx);
+    CHECK(!state->has_pending_exception);
+    state->pending_exception = JS_GetException(ctx);
+    state->has_pending_exception = true;
+    wasm_runtime_set_exception(wasm_runtime_get_module_inst(exec_env), "imported function threw an exception");
 }
 
 /* Convert a non-negative integer fd from JS into a raw host handle for WAMR.
