@@ -99,6 +99,7 @@ typedef struct {
     lws_usec_t start_us; /* request start */
     lws_sorted_usec_list_t retry_sul;
     unsigned long timeout;
+    lws_usec_t timer_us; /* when the request timer goes off, 0 if it is not armed */
     int ssl_flags;
     JSValue url;
     const char *encoding; /* of the response body, if it is one we decode */
@@ -213,14 +214,15 @@ static void httpclient_arm_timer(TJSHttpClient *h, struct lws *wsi) {
     bool tick = httpclient_needs_tick(h);
 
     if (h->timeout == 0 && !tick) {
+        h->timer_us = 0;
         lws_set_timer_usecs(wsi, LWS_SET_TIMER_USEC_CANCEL);
         return;
     }
 
+    lws_usec_t now = lws_now_usecs();
     lws_usec_t delay = TJS_HTTPCLIENT_REPLY_TICK_US;
 
     if (h->timeout != 0) {
-        lws_usec_t now = lws_now_usecs();
         lws_usec_t deadline = httpclient_deadline(h);
 
         /* Already past due (or due this instant): lws treats 0 as "cancel", so
@@ -232,7 +234,29 @@ static void httpclient_arm_timer(TJSHttpClient *h, struct lws *wsi) {
         }
     }
 
+    h->timer_us = now + delay;
     lws_set_timer_usecs(wsi, delay);
+}
+
+/* The user timeout changed: have the request timer go off in time for it. It is
+ * never put off here, or setting the timeout again and again would put it off
+ * for good: lws's own timers would not be kept off, and a timeout that is due
+ * already would not be reported. When the timer goes off too early, its callback
+ * arms it again. */
+static void httpclient_timeout_changed(TJSHttpClient *h) {
+    /* It has no wsi before the request, nor between two attempts of it:
+     * connecting arms the timer. */
+    if (!h->stream_wsi || h->completed || h->timeout == 0) {
+        return;
+    }
+
+    lws_usec_t soonest = lws_now_usecs() + 1;
+    lws_usec_t deadline = httpclient_deadline(h);
+    lws_usec_t due = deadline > soonest ? deadline : soonest;
+
+    if (h->timer_us == 0 || due < h->timer_us) {
+        httpclient_arm_timer(h, h->stream_wsi);
+    }
 }
 
 /* True for an h2/h3 stream, which runs on a network wsi of its own; false for
@@ -1286,7 +1310,7 @@ static JSValue tjs_httpclient_timeout_get(JSContext *ctx, JSValue this_val) {
     if (!h) {
         return JS_EXCEPTION;
     }
-    return JS_NewInt32(ctx, h->timeout);
+    return JS_NewUint32(ctx, h->timeout);
 }
 
 static JSValue tjs_httpclient_timeout_set(JSContext *ctx, JSValue this_val, JSValue value) {
@@ -1295,12 +1319,14 @@ static JSValue tjs_httpclient_timeout_set(JSContext *ctx, JSValue this_val, JSVa
         return JS_EXCEPTION;
     }
 
-    int32_t timeout;
-    if (JS_ToInt32(ctx, &timeout, value)) {
+    uint32_t timeout;
+    if (JS_ToUint32(ctx, &timeout, value)) {
         return JS_EXCEPTION;
     }
 
     h->timeout = timeout;
+
+    httpclient_timeout_changed(h);
 
     return JS_UNDEFINED;
 }

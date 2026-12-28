@@ -1,7 +1,7 @@
 // fetch() and XHR wait for the response headers with no implicit limit: only
 // the user's AbortSignal / XHR timeout ends the wait, as in browsers. lws's own
 // reply timer (15 s) must not cut it. A raw TCP server is used so the test
-// doesn't depend on tjs.serve's own handler limits. The three cases run
+// doesn't depend on tjs.serve's own handler limits. The cases run
 // concurrently to keep the file under the runner's 30 s test timeout, each
 // against its own server so they don't queue on one pooled h1 connection.
 import assert from 'tjs:assert';
@@ -130,13 +130,32 @@ async function timedOutXhr(url) {
     assert.ok(elapsed < 5000, `the XHR timeout ended the wait in ~1 s (${Math.round(elapsed)} ms)`);
 }
 
-const servers = await Promise.all([ startServer(), startServer(), startServer() ]);
+// Setting the timeout again and again must not let lws's reply timer through.
+async function postponedXhr(url) {
+    const t0 = performance.now();
+    const { promise, resolve } = Promise.withResolvers();
+    const xhr = new XMLHttpRequest();
+
+    xhr.onload = xhr.onerror = xhr.ontimeout = e => resolve(e.type);
+    xhr.open('GET', url);
+    xhr.send();
+
+    const timer = setInterval(() => {
+        xhr.timeout = performance.now() - t0 + 10000;
+    }, 1000);
+
+    assert.eq(await promise, 'load', 'XHR whose timeout is put off every second');
+    clearInterval(timer);
+}
+
+const servers = await Promise.all(Array.from({ length: 4 }, startServer));
 
 try {
     await Promise.all([
         slowFetch(servers[0].url),
         abortedFetch(servers[1].url),
         timedOutXhr(servers[2].url),
+        postponedXhr(servers[3].url),
     ]);
 } finally {
     await Promise.all(servers.map(s => s.close()));
