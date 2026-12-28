@@ -22,6 +22,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [SQLite](#sqlite)
 - [Files](#files)
 - [`neko:readline`](#readline)
+- [FFI](#ffi)
 - [Assertions](#assertions)
 - [The command line](#command-line)
 
@@ -181,6 +182,19 @@ A `bigint` parameter that doesn't fit in 64 bits throws a `TypeError`; txiki.js 
 As in Node.js, `Ctrl-C` closes a [`neko:readline`](/docs/api/neko-readline) interface on a terminal, and a waiting `question()` rejects with an `AbortError`. In txiki.js it only clears the line, so it can't be used to leave the program. Pass `onInterrupt` to decide yourself what it does.
 
 `Ctrl-D` on an empty line ends the input: every later `readline()` and `question()` returns `null`. In txiki.js the next one waits for input again.
+
+## FFI
+
+These throw an error. txiki.js accepts them, and C gets other data than you wrote:
+
+- **An array length in a C header** that is not a plain number, such as `char name[NAME_MAX]` or `int cells[4 * 4]`. Write out the number.
+- **The last declaration in a C header** without a semicolon. In txiki.js, the function is missing from `symbols`.
+- **A value that does not fit its type** in `defineEnum()`, or a run of elements that is too long for its `lengthOf` field. For an enum with a flag like `0x80000000`, pass `'u32'` as the second argument.
+- **A string in a struct that a `JSCallback` returns**: its memory is freed before C can read it. Return a [pointer to memory that you keep](ffi.md#callbacks).
+
+`null` and `undefined` are NULL for a `'string'` argument; txiki.js passes the text `"null"` or `"undefined"`.
+
+A `JSCallback` only runs [on the thread that created it](ffi.md#callbacks). In txiki.js, C can call the one of a Worker from the main thread, which can crash the program.
 
 ## Assertions
 
