@@ -34,7 +34,10 @@ if (typeof Blob !== 'undefined' && (typeof FormData === 'undefined' || !FormData
       : 'blob'
 
       if (value.name !== filename || Object.prototype.toString.call(value) === '[object Blob]') {
-        value = new File([value], filename, { type: value.type })
+        value = new File([value], filename, {
+          type: value.type,
+          lastModified: value instanceof File ? value.lastModified : undefined
+        })
       }
       return [String(name), value]
     }
