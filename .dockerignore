@@ -1,0 +1,4 @@
+# The .git files of a linked worktree point outside of the build context, which makes
+# git fail in the copied submodules, where CMake applies patches/. The root needs this
+# too: with only its .git left, `git apply` would skip the patches and still succeed.
+**/.git
