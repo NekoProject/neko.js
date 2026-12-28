@@ -98,22 +98,24 @@ static JSValue tjs_new_url(JSContext *ctx, ada_url url) {
 }
 
 static JSValue tjs_url_constructor(JSContext *ctx, JSValue new_target, int argc, JSValue *argv) {
-    const char *input = JS_ToCString(ctx, argv[0]);
+    size_t input_len;
+    const char *input = JS_ToCStringLen(ctx, &input_len, argv[0]);
     if (!input) {
         return JS_EXCEPTION;
     }
 
     ada_url url;
     if (argc > 1 && !JS_IsUndefined(argv[1])) {
-        const char *base = JS_ToCString(ctx, argv[1]);
+        size_t base_len;
+        const char *base = JS_ToCStringLen(ctx, &base_len, argv[1]);
         if (!base) {
             JS_FreeCString(ctx, input);
             return JS_EXCEPTION;
         }
-        url = ada_parse_with_base(input, strlen(input), base, strlen(base));
+        url = ada_parse_with_base(input, input_len, base, base_len);
         JS_FreeCString(ctx, base);
     } else {
-        url = ada_parse(input, strlen(input));
+        url = ada_parse(input, input_len);
     }
 
     JS_FreeCString(ctx, input);
@@ -162,10 +164,11 @@ static void tjs_url_sync_search_params(JSContext *ctx, TJSURL *u) {
         TJSURL *u = tjs_url_get(ctx, this_val);                                                                        \
         if (!u)                                                                                                        \
             return JS_EXCEPTION;                                                                                       \
-        const char *str = JS_ToCString(ctx, val);                                                                      \
+        size_t str_len;                                                                                                \
+        const char *str = JS_ToCStringLen(ctx, &str_len, val);                                                         \
         if (!str)                                                                                                      \
             return JS_EXCEPTION;                                                                                       \
-        ada_set_##name(u->url, str, strlen(str));                                                                      \
+        ada_set_##name(u->url, str, str_len);                                                                          \
         JS_FreeCString(ctx, str);                                                                                      \
         return JS_UNDEFINED;                                                                                           \
     }
@@ -175,10 +178,11 @@ static void tjs_url_sync_search_params(JSContext *ctx, TJSURL *u) {
         TJSURL *u = tjs_url_get(ctx, this_val);                                                                        \
         if (!u)                                                                                                        \
             return JS_EXCEPTION;                                                                                       \
-        const char *str = JS_ToCString(ctx, val);                                                                      \
+        size_t str_len;                                                                                                \
+        const char *str = JS_ToCStringLen(ctx, &str_len, val);                                                         \
         if (!str)                                                                                                      \
             return JS_EXCEPTION;                                                                                       \
-        ada_set_##name(u->url, str, strlen(str));                                                                      \
+        ada_set_##name(u->url, str, str_len);                                                                          \
         JS_FreeCString(ctx, str);                                                                                      \
         return JS_UNDEFINED;                                                                                           \
     }
@@ -218,11 +222,12 @@ static JSValue tjs_url_set_href(JSContext *ctx, JSValue this_val, JSValue val) {
     if (!u) {
         return JS_EXCEPTION;
     }
-    const char *str = JS_ToCString(ctx, val);
+    size_t str_len;
+    const char *str = JS_ToCStringLen(ctx, &str_len, val);
     if (!str) {
         return JS_EXCEPTION;
     }
-    bool ok = ada_set_href(u->url, str, strlen(str));
+    bool ok = ada_set_href(u->url, str, str_len);
     JS_FreeCString(ctx, str);
     if (!ok) {
         return JS_ThrowTypeError(ctx, "Invalid URL");
@@ -244,11 +249,12 @@ static JSValue tjs_url_set_search(JSContext *ctx, JSValue this_val, JSValue val)
     if (!u) {
         return JS_EXCEPTION;
     }
-    const char *str = JS_ToCString(ctx, val);
+    size_t str_len;
+    const char *str = JS_ToCStringLen(ctx, &str_len, val);
     if (!str) {
         return JS_EXCEPTION;
     }
-    ada_set_search(u->url, str, strlen(str));
+    ada_set_search(u->url, str, str_len);
     JS_FreeCString(ctx, str);
     tjs_url_sync_search_params(ctx, u);
     return JS_UNDEFINED;
@@ -289,22 +295,24 @@ static JSValue tjs_url_toJSON(JSContext *ctx, JSValue this_val, int argc, JSValu
 }
 
 static JSValue tjs_url_canParse(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *input = JS_ToCString(ctx, argv[0]);
+    size_t input_len;
+    const char *input = JS_ToCStringLen(ctx, &input_len, argv[0]);
     if (!input) {
         return JS_EXCEPTION;
     }
 
     bool result;
     if (argc > 1 && !JS_IsUndefined(argv[1])) {
-        const char *base = JS_ToCString(ctx, argv[1]);
+        size_t base_len;
+        const char *base = JS_ToCStringLen(ctx, &base_len, argv[1]);
         if (!base) {
             JS_FreeCString(ctx, input);
             return JS_EXCEPTION;
         }
-        result = ada_can_parse_with_base(input, strlen(input), base, strlen(base));
+        result = ada_can_parse_with_base(input, input_len, base, base_len);
         JS_FreeCString(ctx, base);
     } else {
-        result = ada_can_parse(input, strlen(input));
+        result = ada_can_parse(input, input_len);
     }
 
     JS_FreeCString(ctx, input);
@@ -312,22 +320,24 @@ static JSValue tjs_url_canParse(JSContext *ctx, JSValue this_val, int argc, JSVa
 }
 
 static JSValue tjs_url_parse_static(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *input = JS_ToCString(ctx, argv[0]);
+    size_t input_len;
+    const char *input = JS_ToCStringLen(ctx, &input_len, argv[0]);
     if (!input) {
         return JS_EXCEPTION;
     }
 
     ada_url url;
     if (argc > 1 && !JS_IsUndefined(argv[1])) {
-        const char *base = JS_ToCString(ctx, argv[1]);
+        size_t base_len;
+        const char *base = JS_ToCStringLen(ctx, &base_len, argv[1]);
         if (!base) {
             JS_FreeCString(ctx, input);
             return JS_EXCEPTION;
         }
-        url = ada_parse_with_base(input, strlen(input), base, strlen(base));
+        url = ada_parse_with_base(input, input_len, base, base_len);
         JS_FreeCString(ctx, base);
     } else {
-        url = ada_parse(input, strlen(input));
+        url = ada_parse(input, input_len);
     }
 
     JS_FreeCString(ctx, input);
@@ -479,10 +489,12 @@ static JSValue tjs_urlsearchparams_constructor(JSContext *ctx, JSValue new_targe
                 JSValue pair = JS_GetPropertyInt64(ctx, argv[0], i);
                 JSValue key_val = JS_GetPropertyInt64(ctx, pair, 0);
                 JSValue val_val = JS_GetPropertyInt64(ctx, pair, 1);
-                const char *key = JS_ToCString(ctx, key_val);
-                const char *val = JS_ToCString(ctx, val_val);
+                size_t key_len;
+                const char *key = JS_ToCStringLen(ctx, &key_len, key_val);
+                size_t val_len;
+                const char *val = JS_ToCStringLen(ctx, &val_len, val_val);
                 if (key && val) {
-                    ada_search_params_append(sp->params, key, strlen(key), val, strlen(val));
+                    ada_search_params_append(sp->params, key, key_len, val, val_len);
                 }
                 if (key) {
                     JS_FreeCString(ctx, key);
@@ -543,10 +555,12 @@ static JSValue tjs_urlsearchparams_constructor(JSContext *ctx, JSValue new_targe
 
             for (uint32_t i = 0; i < prop_count; i++) {
                 JSValue val = JS_GetProperty(ctx, argv[0], props[i].atom);
-                const char *key = JS_AtomToCString(ctx, props[i].atom);
-                const char *val_str = JS_ToCString(ctx, val);
+                size_t key_len;
+                const char *key = JS_AtomToCStringLen(ctx, &key_len, props[i].atom);
+                size_t val_str_len;
+                const char *val_str = JS_ToCStringLen(ctx, &val_str_len, val);
                 if (key && val_str) {
-                    ada_search_params_append(sp->params, key, strlen(key), val_str, strlen(val_str));
+                    ada_search_params_append(sp->params, key, key_len, val_str, val_str_len);
                 }
                 if (key) {
                     JS_FreeCString(ctx, key);
@@ -598,17 +612,19 @@ static JSValue tjs_urlsearchparams_append(JSContext *ctx, JSValue this_val, int 
         return JS_EXCEPTION;
     }
 
-    const char *key = JS_ToCString(ctx, argv[0]);
+    size_t key_len;
+    const char *key = JS_ToCStringLen(ctx, &key_len, argv[0]);
     if (!key) {
         return JS_EXCEPTION;
     }
-    const char *val = JS_ToCString(ctx, argv[1]);
+    size_t val_len;
+    const char *val = JS_ToCStringLen(ctx, &val_len, argv[1]);
     if (!val) {
         JS_FreeCString(ctx, key);
         return JS_EXCEPTION;
     }
 
-    ada_search_params_append(sp->params, key, strlen(key), val, strlen(val));
+    ada_search_params_append(sp->params, key, key_len, val, val_len);
     JS_FreeCString(ctx, key);
     JS_FreeCString(ctx, val);
     tjs_urlsearchparams_sync_to_url(ctx, this_val);
@@ -621,21 +637,23 @@ static JSValue tjs_urlsearchparams_delete(JSContext *ctx, JSValue this_val, int 
         return JS_EXCEPTION;
     }
 
-    const char *key = JS_ToCString(ctx, argv[0]);
+    size_t key_len;
+    const char *key = JS_ToCStringLen(ctx, &key_len, argv[0]);
     if (!key) {
         return JS_EXCEPTION;
     }
 
     if (argc > 1 && !JS_IsUndefined(argv[1])) {
-        const char *val = JS_ToCString(ctx, argv[1]);
+        size_t val_len;
+        const char *val = JS_ToCStringLen(ctx, &val_len, argv[1]);
         if (!val) {
             JS_FreeCString(ctx, key);
             return JS_EXCEPTION;
         }
-        ada_search_params_remove_value(sp->params, key, strlen(key), val, strlen(val));
+        ada_search_params_remove_value(sp->params, key, key_len, val, val_len);
         JS_FreeCString(ctx, val);
     } else {
-        ada_search_params_remove(sp->params, key, strlen(key));
+        ada_search_params_remove(sp->params, key, key_len);
     }
 
     JS_FreeCString(ctx, key);
@@ -649,17 +667,18 @@ static JSValue tjs_urlsearchparams_get_method(JSContext *ctx, JSValue this_val, 
         return JS_EXCEPTION;
     }
 
-    const char *key = JS_ToCString(ctx, argv[0]);
+    size_t key_len;
+    const char *key = JS_ToCStringLen(ctx, &key_len, argv[0]);
     if (!key) {
         return JS_EXCEPTION;
     }
 
-    if (!ada_search_params_has(sp->params, key, strlen(key))) {
+    if (!ada_search_params_has(sp->params, key, key_len)) {
         JS_FreeCString(ctx, key);
         return JS_NULL;
     }
 
-    ada_string val = ada_search_params_get(sp->params, key, strlen(key));
+    ada_string val = ada_search_params_get(sp->params, key, key_len);
     JS_FreeCString(ctx, key);
     return JS_NewStringLen(ctx, val.data, val.length);
 }
@@ -670,12 +689,13 @@ static JSValue tjs_urlsearchparams_getAll(JSContext *ctx, JSValue this_val, int 
         return JS_EXCEPTION;
     }
 
-    const char *key = JS_ToCString(ctx, argv[0]);
+    size_t key_len;
+    const char *key = JS_ToCStringLen(ctx, &key_len, argv[0]);
     if (!key) {
         return JS_EXCEPTION;
     }
 
-    ada_strings strs = ada_search_params_get_all(sp->params, key, strlen(key));
+    ada_strings strs = ada_search_params_get_all(sp->params, key, key_len);
     JS_FreeCString(ctx, key);
 
     size_t len = ada_strings_size(strs);
@@ -694,22 +714,24 @@ static JSValue tjs_urlsearchparams_has(JSContext *ctx, JSValue this_val, int arg
         return JS_EXCEPTION;
     }
 
-    const char *key = JS_ToCString(ctx, argv[0]);
+    size_t key_len;
+    const char *key = JS_ToCStringLen(ctx, &key_len, argv[0]);
     if (!key) {
         return JS_EXCEPTION;
     }
 
     bool result;
     if (argc > 1 && !JS_IsUndefined(argv[1])) {
-        const char *val = JS_ToCString(ctx, argv[1]);
+        size_t val_len;
+        const char *val = JS_ToCStringLen(ctx, &val_len, argv[1]);
         if (!val) {
             JS_FreeCString(ctx, key);
             return JS_EXCEPTION;
         }
-        result = ada_search_params_has_value(sp->params, key, strlen(key), val, strlen(val));
+        result = ada_search_params_has_value(sp->params, key, key_len, val, val_len);
         JS_FreeCString(ctx, val);
     } else {
-        result = ada_search_params_has(sp->params, key, strlen(key));
+        result = ada_search_params_has(sp->params, key, key_len);
     }
 
     JS_FreeCString(ctx, key);
@@ -722,17 +744,19 @@ static JSValue tjs_urlsearchparams_set(JSContext *ctx, JSValue this_val, int arg
         return JS_EXCEPTION;
     }
 
-    const char *key = JS_ToCString(ctx, argv[0]);
+    size_t key_len;
+    const char *key = JS_ToCStringLen(ctx, &key_len, argv[0]);
     if (!key) {
         return JS_EXCEPTION;
     }
-    const char *val = JS_ToCString(ctx, argv[1]);
+    size_t val_len;
+    const char *val = JS_ToCStringLen(ctx, &val_len, argv[1]);
     if (!val) {
         JS_FreeCString(ctx, key);
         return JS_EXCEPTION;
     }
 
-    ada_search_params_set(sp->params, key, strlen(key), val, strlen(val));
+    ada_search_params_set(sp->params, key, key_len, val, val_len);
     JS_FreeCString(ctx, key);
     JS_FreeCString(ctx, val);
     tjs_urlsearchparams_sync_to_url(ctx, this_val);
