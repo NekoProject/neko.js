@@ -678,13 +678,24 @@ declare global {
         */
         function readLink(path: string): Promise<string>;
 
+        // TypeScript before 5.7 rejects `Uint8Array<ArrayBuffer>`. slice() returns
+        // that type since 5.7, and a plain `Uint8Array` before.
+        /**
+        * A `Uint8Array` whose `buffer` is an `ArrayBuffer`, never a
+        * `SharedArrayBuffer`. TypeScript only accepts this kind for `Response`,
+        * `Blob` and other Web APIs.
+        *
+        * @category Filesystem
+        */
+        type NonSharedUint8Array = ReturnType<Uint8Array['slice']>;
+
         /**
         * Reads the entire contents of a file.
         *
         * @category Filesystem
         * @param path File path.
         */
-        function readFile(path: string): Promise<Uint8Array>;
+        function readFile(path: string): Promise<NonSharedUint8Array>;
 
         /**
         * @category Filesystem
@@ -865,7 +876,7 @@ declare global {
         */
         interface ProcessReadableStream extends ReadableStream<Uint8Array> {
             arrayBuffer(): Promise<ArrayBuffer>;
-            bytes(): Promise<Uint8Array>;
+            bytes(): Promise<NonSharedUint8Array>;
             text(): Promise<string>;
         }
 

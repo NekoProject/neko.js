@@ -119,6 +119,7 @@ const sidebars: SidebarsConfig = {
         'api/global.neko.Interface.RemoveOptions',
         'api/global.neko.Interface.SymlinkOptions',
         'api/global.neko.Interface.FileWatcher',
+        'api/global.neko.TypeAlias.NonSharedUint8Array',
         'api/global.neko.TypeAlias.WatchEventHandler',
       ],
     },
