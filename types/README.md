@@ -2,12 +2,15 @@
 
 To use the typings in your TS project, install it via `npm i @neko.js/types --save-dev`
 
-Then either add `node_modules/@neko.js/types` to the `typeRoots` in your `tsconfig.json`:
+Then either add `@neko.js/types` to `types` in your `tsconfig.json`, next to the packages it already lists:
 ```json
-"typeRoots": [
-	"node_modules/@neko.js/types",
-	"node_modules/@types"
-]
+{
+	"compilerOptions": {
+		"types": ["@neko.js/types"]
+	}
+}
 ```
+
+If your `tsconfig.json` also sets `typeRoots`, remove it or add `node_modules` to it. Otherwise TypeScript only looks in the directories listed there and reports TS2688.
 
 Or alternatively add `import type from '@neko.js/types';` somewhere in your code.
