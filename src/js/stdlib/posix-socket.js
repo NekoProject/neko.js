@@ -29,7 +29,7 @@ if (posixSocketInt) {
 
         static defines = Object.freeze(posixSocketInt.defines);
         static createFromFD(fd) {
-            return new PosixSocket(posixSocketInt.posix_socket_from_fd(fd));
+            return new PosixSocket(posixSocketInt.socket_from_fd(fd));
         }
 
         bind(...args) {
