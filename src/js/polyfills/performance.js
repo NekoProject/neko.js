@@ -2,7 +2,7 @@
 // Derived from: https://github.com/blackswanny/performance-polyfill
 
 let entries = [];
-const marksIndex = Object.create(null);
+let marksIndex = Object.create(null);
 
 
 function mark(name) {
@@ -68,6 +68,7 @@ function getEntriesByName(name) {
 function clearMarks(name) {
     if (typeof name === 'undefined') {
         entries = entries.filter(entry => entry.entryType !== 'mark');
+        marksIndex = Object.create(null);
     } else {
         entries = entries.filter(entry => entry.entryType !== 'mark' || entry.name !== name);
         delete marksIndex[name];
