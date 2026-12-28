@@ -349,9 +349,12 @@ static JSValue tjs_sock_read(JSContext *ctx, JSValue this_val, int argc, JSValue
     if (s->closed) {
         return JS_ThrowPlainError(ctx, "Socket closed");
     }
-    size_t count;
-    TJS_CHECK_ARG_RET(ctx, !JS_ToUint32(ctx, (unsigned *) &count, argv[0]), 0, "positive integer");
+    uint32_t count;
+    TJS_CHECK_ARG_RET(ctx, !JS_ToUint32(ctx, &count, argv[0]) && count > 0, 0, "positive integer");
     uint8_t *buf = js_malloc(ctx, count);
+    if (!buf) {
+        return JS_EXCEPTION;
+    }
     int ret = read(s->sock, buf, count);
     if (ret < 0) {
         js_free(ctx, buf);
@@ -400,11 +403,14 @@ static JSValue tjs_sock_recv(JSContext *ctx, JSValue this_val, int argc, JSValue
     if (s->closed) {
         return JS_ThrowPlainError(ctx, "Socket closed");
     }
-    size_t count;
+    uint32_t count;
     int flags;
-    TJS_CHECK_ARG_RET(ctx, !JS_ToUint32(ctx, (unsigned *) &count, argv[0]), 0, "positive integer");
+    TJS_CHECK_ARG_RET(ctx, !JS_ToUint32(ctx, &count, argv[0]) && count > 0, 0, "positive integer");
     TJS_CHECK_ARG_RET(ctx, !JS_ToUint32(ctx, (unsigned *) &flags, argv[1]), 1, "positive integer");
     uint8_t *buf = js_malloc(ctx, count);
+    if (!buf) {
+        return JS_EXCEPTION;
+    }
     int ret = recv(s->sock, buf, count, flags);
     if (ret < 0) {
         js_free(ctx, buf);
@@ -414,7 +420,9 @@ static JSValue tjs_sock_recv(JSContext *ctx, JSValue this_val, int argc, JSValue
         js_free(ctx, buf);
         return JS_NULL;
     }
-    return TJS_NewUint8Array(ctx, buf, ret);
+    /* With MSG_TRUNC, Linux returns the length of the whole datagram, which can exceed the buffer. */
+    size_t len = (size_t) ret > count ? count : ret;
+    return TJS_NewUint8Array(ctx, buf, len);
 }
 
 static JSValue tjs_sock_recvmsg(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
