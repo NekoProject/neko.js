@@ -245,8 +245,8 @@ declare global {
         * @category Networking
         */
         interface Addr {
-            /** Numeric address family (`AF_INET` for IPv4, `AF_INET6` for IPv6). */
-            family: number;
+            /** Address family of `ip`: `4` for IPv4, `6` for IPv6. */
+            family: 4 | 6;
             /** The resolved IP address as a string. */
             ip: string;
         }
@@ -256,9 +256,9 @@ declare global {
         */
         interface LookupOptions {
             /**
-             * Resolve only the given family results.
+             * Resolve only addresses of this family: `4` for IPv4, `6` for IPv6, `0` for either (default).
              */
-            family?: number;
+            family?: 0 | 4 | 6;
 
             /**
              * If set to `true` returns all the results, it just returns the first one otherwise (default).

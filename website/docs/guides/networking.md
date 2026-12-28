@@ -385,7 +385,7 @@ for (const a of all) {
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `family` | `number` | Resolve only this address family, given as a numeric `AF_*` constant (the same value reported in `Addr.family`). To simply force IPv4 or IPv6 when connecting, prefer the socket-level `dnsQueryType: 'ipv4' \| 'ipv6'` option instead. |
+| `family` | `0 \| 4 \| 6` | Resolve only this address family: `4` for IPv4, `6` for IPv6, or `0` (default) for either. `Addr.family` in the result is always `4` or `6`. To simply force IPv4 or IPv6 when connecting, prefer the socket-level `dnsQueryType: 'ipv4' \| 'ipv6'` option instead. |
 | `all` | `boolean` | Return all results as an array instead of the first match |
 
 See [`neko.lookup`](/docs/api/global.neko.Function.lookup) for details.
