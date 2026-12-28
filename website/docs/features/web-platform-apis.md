@@ -177,7 +177,6 @@ The following are **not** currently supported:
 - **Table imports** — a `Table` cannot be supplied through the import object. Table *exports* work.
 - **Reference types in imported functions** — `externref` / `funcref` as parameters or results of JS-backed imported functions.
 - **Multi-value returns from imported functions** — multi-value returns from *exported* functions work.
-- **Re-instantiating a `Module` with different imports** — imports are resolved at the module level, so passing a new import object to a second `new WebAssembly.Instance(module, ...)` reuses the first set. Use `WebAssembly.instantiate(bytes, importObject)` to get independent instances.
 
 To run WASI modules, see [`neko:wasi`](../api/neko-wasi.md).
 
