@@ -24,6 +24,10 @@ export function hmacSign(algorithm, key, data) {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
+    if (key.algorithm.name !== 'HMAC') {
+        return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
+    }
+
     if (!key.usages.includes('sign')) {
         return Promise.reject(new DOMException('Key does not support the "sign" operation', 'InvalidAccessError'));
     }
@@ -43,6 +47,10 @@ export function hmacSign(algorithm, key, data) {
 export function hmacVerify(algorithm, key, signature, data) {
     if (!(key instanceof CryptoKey)) {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
+    }
+
+    if (key.algorithm.name !== 'HMAC') {
+        return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
     if (!key.usages.includes('verify')) {

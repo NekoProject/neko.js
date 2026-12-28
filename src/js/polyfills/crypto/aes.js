@@ -53,6 +53,10 @@ export function aesEncrypt(algorithm, key, data, requiredUsage = 'encrypt') {
         return Promise.reject(new DOMException(`Unrecognized algorithm name: ${algoName}`, 'NotSupportedError'));
     }
 
+    if (key.algorithm.name !== algoName) {
+        return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
+    }
+
     let bytes;
 
     try {
@@ -149,6 +153,10 @@ export function aesDecrypt(algorithm, key, data, requiredUsage = 'decrypt') {
 
     if (!(algoName in cipherTypes)) {
         return Promise.reject(new DOMException(`Unrecognized algorithm name: ${algoName}`, 'NotSupportedError'));
+    }
+
+    if (key.algorithm.name !== algoName) {
+        return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
     let bytes;
