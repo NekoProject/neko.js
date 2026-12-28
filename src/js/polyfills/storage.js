@@ -4,8 +4,14 @@ import path from 'tjs:internal/path';
 
 const sqlite3 = core.sqlite3;
 
+let storedKeys;
+
 class Storage {
     #map = new Map();
+
+    static {
+        storedKeys = storage => storage.#map.keys();
+    }
 
     getItem(key) {
         const stringKey = String(key);
@@ -48,22 +54,79 @@ class Storage {
     }
 }
 
+// Stored items show up as properties, the way Node.js does it. Two kinds of property are not items:
+// - The members of the prototype hide items with the same name, which only getItem() can read.
+// - Symbols are ordinary properties of the target and are not stored.
+function isItemName(target, prop) {
+    return typeof prop === 'string' && !(prop in target);
+}
+
 const storageProxyHandler = {
-    set: function (target, prop, value) {
+    set(target, prop, value) {
+        if (typeof prop === 'symbol') {
+            return Reflect.set(target, prop, value);
+        }
+
         target.setItem(prop, value);
 
         return true;
     },
-    get: function (target, prop) {
-        if (prop in Storage.prototype) {
-            if (typeof target[prop] === 'function') {
-                return (...args) => target[prop].apply(target, args);
-            }
-
-            return target[prop];
+    get(target, prop) {
+        if (isItemName(target, prop)) {
+            return target.getItem(prop) ?? undefined;
         }
 
-        return target.getItem(prop);
+        const value = target[prop];
+
+        // The methods of Storage need the target for its private fields. Those of Object.prototype,
+        // such as hasOwnProperty(), need the proxy to see the items.
+        if (typeof prop === 'string' && typeof value === 'function' && !(prop in Object.prototype)) {
+            return (...args) => value.apply(target, args);
+        }
+
+        return value;
+    },
+    has(target, prop) {
+        return prop in target || (typeof prop === 'string' && target.getItem(prop) !== null);
+    },
+    deleteProperty(target, prop) {
+        if (typeof prop === 'symbol') {
+            return Reflect.deleteProperty(target, prop);
+        }
+
+        target.removeItem(prop);
+
+        return true;
+    },
+    ownKeys(target) {
+        return [ ...storedKeys(target), ...Reflect.ownKeys(target) ];
+    },
+    getOwnPropertyDescriptor(target, prop) {
+        if (!isItemName(target, prop)) {
+            return Reflect.getOwnPropertyDescriptor(target, prop);
+        }
+
+        const value = target.getItem(prop);
+
+        return value === null ? undefined : { value, writable: true, enumerable: true, configurable: true };
+    },
+    defineProperty(target, prop, descriptor) {
+        if (typeof prop === 'symbol') {
+            return Reflect.defineProperty(target, prop, descriptor);
+        }
+
+        // A proxy can't claim that a property its target lacks is not configurable.
+        if (!('value' in descriptor) || descriptor.configurable === false) {
+            return false;
+        }
+
+        target.setItem(prop, descriptor.value);
+
+        return true;
+    },
+    // Once the target is not extensible, the proxy could no longer report any items.
+    preventExtensions() {
+        return false;
     }
 };
 

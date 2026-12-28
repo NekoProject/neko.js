@@ -15,6 +15,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [`URLSearchParams`](#urlsearchparams)
 - [`DecompressionStream`](#decompressionstream)
 - [`structuredClone()` and `postMessage()`](#structuredclone-and-postmessage)
+- [`localStorage` and `sessionStorage`](#localstorage-and-sessionstorage)
 - [`WebSocket`](#websocket)
 - [`neko.serve()`](#http-server)
 - [TLS sockets](#tls-sockets)
@@ -130,6 +131,14 @@ As in Node.js, the copy of a typed array on a resizable `ArrayBuffer` or a growa
 
 - If you created the array without a length, its length follows the size of the buffer, and so does the length of the copy. In txiki.js, the length of the copy never changes. To keep it that way, pass the length: `new Uint8Array(buffer, 0, buffer.byteLength)`.
 - If the buffer has become too small for the array, `structuredClone()` and `postMessage()` throw an error. In txiki.js, the copy can be an empty array, or the other side gets a `messageerror` event. Create a new array for the current size of the buffer, and copy that one.
+
+## localStorage and sessionStorage
+
+As in Node.js, the stored items are properties: `in` and `Object.keys()` find them, and `delete localStorage.token` removes the item. In txiki.js, `delete` does nothing.
+
+- A property without an item is `undefined`. In txiki.js it is `null`, so a check like `localStorage.token === null` is never true any more. Write `localStorage.getItem('token') === null`.
+- A value assigned to a symbol, as in `localStorage[Symbol('id')] = 1`, is not stored, so the next process doesn't have it. Use a string as the key. What txiki.js stored that way is under the text of the symbol: `localStorage.getItem('Symbol(id)')`.
+- `Object.freeze()`, `Object.seal()` and `Object.preventExtensions()` throw a `TypeError`. So does `Object.defineProperty()` with a getter or setter, without a `value`, or with `configurable: false`. txiki.js accepts these calls, but they don't protect or store anything.
 
 ## WebSocket
 

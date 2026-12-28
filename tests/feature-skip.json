@@ -11,6 +11,7 @@
     "test-native-error-class.js",
     "test-repl-history-*.js",
     "test-storage-nul.js",
+    "test-storage-properties-persist.js",
     "test-storage-readonly-db.js",
     "test-storage.js"
   ],
