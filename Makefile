@@ -187,7 +187,7 @@ distclean:
 	@rm -rf src/bundles/js/
 
 format:
-	clang-format -i src/*.{c,h}
+	clang-format -i src/*.c src/*.h
 
 lint:
 	pnpm run lint
