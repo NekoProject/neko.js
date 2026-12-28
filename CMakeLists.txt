@@ -45,9 +45,11 @@ configure_file(
 
 macro(xoption OPTION_NAME OPTION_TEXT OPTION_DEFAULT)
     option(${OPTION_NAME} ${OPTION_TEXT} ${OPTION_DEFAULT})
-    if(DEFINED ENV{${OPTION_NAME}})
-        # Allow setting the option through an environment variable
-        set(${OPTION_NAME} $ENV{${OPTION_NAME}})
+    if(NOT "$ENV{${OPTION_NAME}}" STREQUAL "")
+        # Allow setting the option through an environment variable. It goes into
+        # the cache because the build configures again by itself when a CMake file
+        # changes, and the variable is usually gone by then.
+        set(${OPTION_NAME} "$ENV{${OPTION_NAME}}" CACHE BOOL "${OPTION_TEXT}" FORCE)
     endif()
     if(${OPTION_NAME})
         add_definitions(-D${OPTION_NAME})

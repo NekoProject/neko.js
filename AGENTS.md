@@ -70,7 +70,7 @@ After modifying C files, just run `make`.
 
 ### Build Options
 
-Options are read when CMake configures, and `make` only configures when `build/` has no CMake cache. To change an option (including `make debug`), run `make distclean` first or configure a separate directory with `cmake -B build-<name>`.
+Options are read when CMake configures, and `make` only configures when `build/` has no CMake cache. The cache keeps them for later builds, so the variables are only needed the first time. To change an option (including `make debug`), run `make distclean` first or configure a separate directory with `cmake -B build-<name>`.
 
 ```bash
 BUILDTYPE=Debug make          # Debug build
