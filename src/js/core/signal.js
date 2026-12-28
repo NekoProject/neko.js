@@ -25,8 +25,12 @@ export function addSignalListener(sig, listener) {
 
     if (!sd.sh) {
         sd.sh = core.signal(signum, () => {
-            for (const listener of sd.listeners) {
-                listener();
+            // Iterating over the set itself would also visit what listeners add on the way,
+            // again and again if one removes and adds itself.
+            for (const listener of [ ...sd.listeners ]) {
+                if (sd.listeners.has(listener)) {
+                    listener();
+                }
             }
         });
     }
