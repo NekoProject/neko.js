@@ -102,6 +102,10 @@ These requests go differently:
 
 `XMLHttpRequest` follows the same rules for redirects and compressed responses. It also ignores the body of a `GET` or `HEAD`, and `open()` throws a `SyntaxError` for a relative URL.
 
+After an error, a timeout or `abort()`, nothing of the response is left in an `XMLHttpRequest`: `status` is 0, and the text, the headers and `responseURL` are empty. In txiki.js you can still read what had arrived. To use a part of the response, copy `responseText` in a `progress` listener.
+
+If the response has no body, `responseText` is `''`. In txiki.js it is `null`. `JSON.parse()` accepts `null` but throws for `''`, so check for an empty text before you parse it.
+
 ## Blob and File
 
 As in Node.js, `type` is in lowercase, with its parameters: `response.blob()` gives a `Blob` of type `text/plain;charset=utf-8` for a `Content-Type` of `text/plain;charset=UTF-8`. txiki.js keeps the capitals. Compare it with a string in lowercase.

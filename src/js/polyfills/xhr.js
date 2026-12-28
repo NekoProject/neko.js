@@ -162,6 +162,11 @@ class XMLHttpRequest extends EventTarget {
 
             this.#sending = false;
             this.#failed = Boolean(error);
+
+            if (error) {
+                this.#resetResponse();
+            }
+
             this.#setReadyState(XMLHttpRequest.DONE);
 
             // A listener called open(): the events below would pass for the next request's.
@@ -189,6 +194,17 @@ class XMLHttpRequest extends EventTarget {
         client.setUseUrlCredentials(true);
 
         this.#client = client;
+    }
+
+    #resetResponse() {
+        this.#status = 0;
+        this.#statusText = '';
+        this.#responseURL = '';
+        this.#responseHeaders = new Headers();
+        this.#responseBody = new Uint8Array(0);
+        this.#responseBlob = null;
+        this.#responseJson = undefined;
+        this.#contentLength = -1;
     }
 
     #setReadyState(state) {
@@ -255,7 +271,11 @@ class XMLHttpRequest extends EventTarget {
     }
 
     get response() {
-        // Unlike the other types, an empty body gives a Blob too.
+        // Unlike the other types, an empty body gives a string and a Blob too.
+        if (this.#responseType === '' || this.#responseType === 'text') {
+            return this.#decodeText();
+        }
+
         if (this.#responseType === 'blob') {
             return this.#getBlob();
         }
@@ -265,9 +285,6 @@ class XMLHttpRequest extends EventTarget {
         }
 
         switch (this.#responseType) {
-            case '':
-            case 'text':
-                return this.#decodeText();
             case 'arraybuffer':
                 return this.#responseBody.buffer.slice(
                     this.#responseBody.byteOffset,
@@ -282,10 +299,6 @@ class XMLHttpRequest extends EventTarget {
     }
 
     get responseText() {
-        if (this.#responseBody.length === 0) {
-            return null;
-        }
-
         return this.#decodeText();
     }
 
@@ -343,8 +356,7 @@ class XMLHttpRequest extends EventTarget {
         if (this.#sending) {
             this.#sending = false;
             this.#readyState = XMLHttpRequest.UNSENT;
-            this.#status = 0;
-            this.#statusText = '';
+            this.#resetResponse();
             this.dispatchEvent(new Event('abort'));
             this.dispatchEvent(new Event('loadend'));
         }
@@ -397,14 +409,7 @@ class XMLHttpRequest extends EventTarget {
 
         // Reset state for reuse
         this.#readyState = XMLHttpRequest.UNSENT;
-        this.#status = 0;
-        this.#statusText = '';
-        this.#responseURL = '';
-        this.#responseHeaders = new Headers();
-        this.#responseBody = new Uint8Array(0);
-        this.#responseBlob = null;
-        this.#responseJson = undefined;
-        this.#contentLength = -1;
+        this.#resetResponse();
         this.#method = normalizeMethod(method);
         this.#url = parsedUrl.href;
         this.#hasContentType = false;

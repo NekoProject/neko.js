@@ -19,13 +19,13 @@ const server = await createScriptedH1Server(async conn => {
 });
 
 const cases = [
-    { event: 'readystatechange', state: 2, body: null },
-    { event: 'readystatechange', state: 3, body: null },
-    { event: 'progress', state: 3, body: 'one' },
+    { event: 'readystatechange', state: 2 },
+    { event: 'readystatechange', state: 3 },
+    { event: 'progress', state: 3 },
 ];
 
 try {
-    for (const { event, state, body } of cases) {
+    for (const { event, state } of cases) {
         const { promise, resolve } = Promise.withResolvers();
         const xhr = new XMLHttpRequest();
         const events = [];
@@ -51,7 +51,7 @@ try {
         await gone.at(-1);
 
         assert.eq(events, [ 'abort', 'loadend' ], `${event} ${state}: events`);
-        assert.eq(xhr.responseText, body, `${event} ${state}: responseText`);
+        assert.eq(xhr.responseText, '', `${event} ${state}: responseText`);
         assert.eq(xhr.readyState, xhr.UNSENT, `${event} ${state}: readyState`);
     }
 } finally {

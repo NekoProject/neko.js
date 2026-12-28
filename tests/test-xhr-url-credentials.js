@@ -58,7 +58,7 @@ async function send(url, { credentials = [], method = 'GET', body, authorization
 const basic = text => `Basic ${btoa(text)}`;
 
 try {
-    assert.eq(await send(`http://${host}@${unusedHost}/`), '0 null', 'the host is behind the @');
+    assert.eq(await send(`http://${host}@${unusedHost}/`), '0 ', 'the host is behind the @');
     assert.deepEqual(requests, [], 'no request to what is before it');
 
     assert.eq(await send(`http://user:password@${host}/a`), '200 in');
