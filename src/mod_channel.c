@@ -71,6 +71,9 @@
 typedef struct TJSPort TJSPort;
 typedef struct TJSMailbox TJSMailbox;
 
+#define CLONE_WRITE_FLAGS (JS_WRITE_OBJ_SAB | JS_WRITE_OBJ_REFERENCE | JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_HOST)
+#define CLONE_READ_FLAGS  (JS_READ_OBJ_SAB | JS_READ_OBJ_REFERENCE | JS_READ_OBJ_HOST)
+
 static uv_once_t channel_once = UV_ONCE_INIT;
 
 /* The BroadcastChannel registry: every open BroadcastChannel across all threads,
@@ -142,9 +145,8 @@ static void channel_msg_free(TJSChannelMsg *m) {
  * Returns NULL and sets a pending exception on failure (caller reports it). */
 static TJSChannelMsg *channel_msg_build(JSContext *ctx, JSValueConst value) {
     size_t len;
-    int flags = JS_WRITE_OBJ_SAB | JS_WRITE_OBJ_REFERENCE | JS_WRITE_OBJ_STRIP_SOURCE;
     JSSABTab sab_tab;
-    uint8_t *buf = JS_WriteObject2(ctx, &len, value, flags, &sab_tab);
+    uint8_t *buf = JS_WriteObject2(ctx, &len, value, CLONE_WRITE_FLAGS, &sab_tab);
     if (!buf) {
         return NULL;
     }
@@ -367,12 +369,17 @@ static JSValue port_build_ports(JSContext *ctx, TJSChannelMsg *m) {
 }
 
 static void port_dispatch_one(JSContext *ctx, TJSPort *p, TJSChannelMsg *m) {
+    /* Reading runs JS for some objects, such as a Blob. The message is dropped. */
+    if (!tjs__can_run_callback(TJS_GetRuntime(ctx))) {
+        return;
+    }
+
     JSSABTab sab_tab = { .tab = NULL, .len = 0 };
     /* JS_READ_OBJ_SAB is required to reconstruct any SharedArrayBuffers the payload
      * references: the deserializer takes its own ref on each, owned thereafter by
      * the reconstructed JS object. sab_tab is only the list of those SABs, so
      * freeing the table array releases the list, not the refs. */
-    JSValue data = JS_ReadObject2(ctx, m->data, m->data_len, JS_READ_OBJ_SAB | JS_READ_OBJ_REFERENCE, &sab_tab);
+    JSValue data = JS_ReadObject2(ctx, m->data, m->data_len, CLONE_READ_FLAGS, &sab_tab);
     js_free(ctx, sab_tab.tab);
 
     JSValue ports;
@@ -864,11 +871,16 @@ static TJSBroadcast *tjs_broadcast_get(JSContext *ctx, JSValue obj) {
 }
 
 static void broadcast_dispatch_one(JSContext *ctx, TJSBroadcast *bc, TJSChannelMsg *m) {
+    /* Reading runs JS for some objects, such as a Blob. The message is dropped. */
+    if (!tjs__can_run_callback(TJS_GetRuntime(ctx))) {
+        return;
+    }
+
     JSSABTab sab_tab = { .tab = NULL, .len = 0 };
     /* JS_READ_OBJ_SAB reconstructs any SharedArrayBuffers the payload references,
      * with the deserializer taking a ref owned by each reconstructed JS object;
      * sab_tab is only their list, so freeing the table array does not touch them. */
-    JSValue data = JS_ReadObject2(ctx, m->data, m->data_len, JS_READ_OBJ_SAB | JS_READ_OBJ_REFERENCE, &sab_tab);
+    JSValue data = JS_ReadObject2(ctx, m->data, m->data_len, CLONE_READ_FLAGS, &sab_tab);
     js_free(ctx, sab_tab.tab);
     bool deser_failed = JS_IsException(data);
     if (deser_failed) {

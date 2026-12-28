@@ -227,6 +227,8 @@ struct TJSRuntime {
         JSValue internal_core;
         JSValue internal_message_pipe;
         JSValue error_event_ctor;
+        JSValue clone_write_func;
+        JSValue clone_read_func;
         JSAtom symbol_iterator;
     } builtins;
     /* Absolute paths of the --preload modules, NULL-terminated. Inherited by Workers. */
@@ -304,6 +306,7 @@ void tjs__channel_port_flush(JSRuntime *rt, JSValue port_handle);
 void tjs__channel_port_unref(JSRuntime *rt, JSValue port_handle);
 bool tjs__channel_port_post_error(JSContext *ctx, JSValue port_handle, JSValueConst error_obj);
 
+void tjs__mod_clone_init(JSContext *ctx, JSValue ns);
 void tjs__mod_dns_init(JSContext *ctx, JSValue ns);
 void tjs__mod_engine_init(JSContext *ctx, JSValue ns);
 void tjs__mod_error_init(JSContext *ctx, JSValue ns);

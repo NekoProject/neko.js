@@ -1,11 +1,35 @@
+import core from 'tjs:internal/core';
+
+import { registerCloneable } from './cloneable.js';
+
 // 64 KiB (same size chrome slice theirs blob into Uint8array's)
 const POOL_SIZE = 65536;
 const { isView } = ArrayBuffer;
+
+// For structured clone, which must not run user code: see cloneable.js.
+const { apply, construct, getOwnPropertyDescriptor, getPrototypeOf } = Reflect;
+const SavedUint8Array = Uint8Array;
+const typedArrayPrototype = getPrototypeOf(Uint8Array.prototype);
+const getBuffer = getOwnPropertyDescriptor(typedArrayPrototype, 'buffer').get;
+const getViewLength = getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength').get;
+const getBufferLength = getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
+
+const kRestore = Symbol('kRestore');
 
 // Internal helper for trusted polyfills (e.g. Worker) that need to read raw
 // parts. Module-private — installed by the class static block so it can reach
 // the #parts private field. User code cannot reach this.
 let getBlobParts;
+
+// What makes a Blob a File. It is kept here so that restoreBlob() can make a File without
+// its constructor, whose super() calls whatever a program made the prototype of File.
+let getFileInfo;
+let setFileInfo;
+
+let writeBlob;
+
+/** Make a Blob from the data of writeBlob(), or a File if that is `newTarget`. */
+const restoreBlob = (data, newTarget) => construct(Blob, [ kRestore, data ], newTarget);
 
 /**
  * @param {(Blob | Uint8Array)[]} parts
@@ -53,6 +77,8 @@ class Blob {
     #type = '';
     #size = 0;
     #endings = 'transparent';
+    /** @type {{ name: string, lastModified: number } | undefined} */
+    #file;
 
     /**
      * The Blob() constructor returns a new Blob object. The content
@@ -63,6 +89,17 @@ class Blob {
      * @param {{ type?: string, endings?: string }} [options]
      */
     constructor (blobParts = [], options = {}) {
+        core.markCloneable(this);
+
+        if (blobParts === kRestore) {
+            this.#parts = options.parts;
+            this.#size = options.size;
+            this.#type = options.type;
+            this.#file = options.file;
+
+            return;
+        }
+
         if (typeof blobParts !== 'object' || blobParts === null) {
             throw new TypeError('Failed to construct \'Blob\': The provided value cannot be converted to a sequence.');
         }
@@ -276,10 +313,42 @@ class Blob {
 
     static {
         getBlobParts = blob => blob.#parts;
+        getFileInfo = object => (#file in object ? object.#file : undefined);
+
+        setFileInfo = (blob, info) => {
+            blob.#file = info;
+        };
+
+        writeBlob = object => {
+            if (!(#parts in object)) {
+                return undefined;
+            }
+
+            const parts = object.#parts;
+
+            // All of a buffer is written, also for a view on a small part of it.
+            for (let i = 0; i < parts.length; i++) {
+                const part = parts[i];
+
+                if (!isView(part)) {
+                    continue;
+                }
+
+                const buffer = apply(getBuffer, part, []);
+
+                if (apply(getViewLength, part, []) !== apply(getBufferLength, buffer, [])) {
+                    parts[i] = new SavedUint8Array(part);
+                }
+            }
+
+            return { parts, size: object.#size, type: object.#type, file: object.#file };
+        };
     }
 }
 
-export { getBlobParts };
+registerCloneable(writeBlob, data => restoreBlob(data, Blob));
+
+export { getBlobParts, getFileInfo, setFileInfo, writeBlob, restoreBlob };
 
 Object.defineProperties(Blob.prototype, {
     size: { enumerable: true },

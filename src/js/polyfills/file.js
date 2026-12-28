@@ -1,10 +1,10 @@
+import { getFileInfo, restoreBlob, setFileInfo, writeBlob } from './blob.js';
+import { registerCloneable } from './cloneable.js';
+
 const { now } = Date;
 const { isNaN } = Number;
 
 class File extends Blob {
-    #lastModified = 0;
-    #name = '';
-
     /**
      * @param {*[]} fileBits
      * @param {string} fileName
@@ -24,25 +24,26 @@ class File extends Blob {
             ? now()
             : Number(options.lastModified);
 
-        if (!isNaN(lastModified)) {
-            this.#lastModified = lastModified;
-        }
-
-        this.#name = String(fileName);
+        setFileInfo(this, {
+            name: String(fileName),
+            lastModified: isNaN(lastModified) ? 0 : lastModified,
+        });
     }
 
     get name () {
-        return this.#name;
+        return getFileInfo(this).name;
     }
 
     get lastModified () {
-        return this.#lastModified;
+        return getFileInfo(this).lastModified;
     }
 
     get [Symbol.toStringTag] () {
         return 'File';
     }
 }
+
+registerCloneable(object => getFileInfo(object) && writeBlob(object), data => restoreBlob(data, File));
 
 Object.defineProperty(globalThis, 'File', {
     enumerable: true,

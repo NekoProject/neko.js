@@ -33,7 +33,7 @@ globalThis.structuredClone = (value, options = {}) => {
     let ret;
 
     try {
-        ret = core.deserialize(core.serialize(value));
+        ret = core.structuredClone(value);
     } catch (e) {
         throw new DOMException(e.message, 'DataCloneError');
     }

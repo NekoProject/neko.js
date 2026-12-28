@@ -103,6 +103,8 @@ As in Node.js, `type` is in lowercase, with its parameters: `response.blob()` gi
 
 This includes the `boundary` of a form, so `new Response(await request.blob()).formData()` doesn't find the fields if the boundary has capitals. Call `request.formData()`, or pass the `Content-Type` of the request to the new `Response`.
 
+As in Node.js, `structuredClone()` and `postMessage()` copy a `Blob` or `File` itself, without the properties your program added to it and without the fields of a subclass. In txiki.js the copy is a plain object that has only those. Send them next to the `Blob`: `postMessage({ blob, id: blob.id })`.
+
 ## FormData
 
 As in Node.js, a loop over the form gets a copy of each pair, so `pair[1] = 'new'` doesn't change the form. In txiki.js it does. Call `form.set(name, 'new')`.

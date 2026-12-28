@@ -1,0 +1,301 @@
+Let the host serialize objects that it implements itself, such as a Blob. Their
+state is in private fields, so JS_WriteObject() saw an empty object.
+
+The host marks such an object with JS_SetHostObject(). With JS_WRITE_OBJ_HOST, the
+writer asks it for another value to write in place of the object, and with
+JS_READ_OBJ_HOST the reader asks it to make an object from that value. All other
+values are encoded as before, and so BC_VERSION is unchanged.
+
+The numbers of BC_TAG_OBJECT_REFERENCE went wrong in two cases, which a message with
+several host objects runs into. They were bugs before:
+
+- The writer only kept the addresses of the objects it had written. A temporary one,
+  from a getter or now from the host, was freed, and the next one at the same address
+  was taken for it. Both lists hold references now.
+- The reader did not count regular expressions.
+
+Upstream has no such interface, and has both bugs (f7a7f074).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..cf5ee30 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -391,6 +391,9 @@ struct JSRuntime {
+     JSHostPromiseRejectionTracker *host_promise_rejection_tracker;
+     void *host_promise_rejection_tracker_opaque;
+ 
++    JSHostObjectFunc *host_object_write;
++    JSHostObjectFunc *host_object_read;
++
+     struct list_head job_list; /* list of JSJobEntry.link */
+ 
+     bool module_normalize_has_attr;
+@@ -1137,6 +1140,7 @@ struct JSObject {
+     uint8_t is_uncatchable_error : 1; /* if true, error is not catchable */
+     uint8_t tmp_mark : 1; /* used in JS_WriteObjectRec() */
+     uint8_t is_HTMLDDA : 1; /* specific annex B IsHtmlDDA behavior */
++    uint8_t is_host_object : 1; /* see JS_SetHostObject() */
+     uint16_t class_id; /* see JS_CLASS_x */
+     /* byte offsets: 16/24 */
+     JSShape *shape; /* prototype and property names + flag */
+@@ -6154,6 +6158,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
+     p->is_uncatchable_error = 0;
+     p->tmp_mark = 0;
+     p->is_HTMLDDA = 0;
++    p->is_host_object = 0;
+     p->is_prototype = 0;
+     p->first_weak_ref = NULL;
+     p->u.opaque = NULL;
+@@ -38483,8 +38488,8 @@ static int js_object_list_resize_hash(JSContext *ctx, JSObjectList *s,
+     return 0;
+ }
+ 
+-/* the reference count of 'obj' is not modified. Return 0 if OK, -1 if
+-   memory error */
++/* the list holds a reference to 'obj', so that no other object gets its address
++   while the list exists. Return 0 if OK, -1 if memory error */
+ static int js_object_list_add(JSContext *ctx, JSObjectList *s, JSObject *obj)
+ {
+     JSObjectListEntry *e;
+@@ -38503,7 +38508,7 @@ static int js_object_list_add(JSContext *ctx, JSObjectList *s, JSObject *obj)
+     }
+     e = &s->object_tab[s->object_count++];
+     h = js_object_list_get_hash(obj, s->hash_size);
+-    e->obj = obj;
++    e->obj = JS_VALUE_GET_OBJ(js_dup(JS_MKPTR(JS_TAG_OBJECT, obj)));
+     e->hash_next = s->hash_table[h];
+     s->hash_table[h] = s->object_count - 1;
+     return 0;
+@@ -38531,6 +38536,10 @@ static int js_object_list_find(JSContext *ctx, JSObjectList *s, JSObject *obj)
+ 
+ static void js_object_list_end(JSContext *ctx, JSObjectList *s)
+ {
++    int i;
++
++    for(i = 0; i < s->object_count; i++)
++        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, s->object_tab[i].obj));
+     js_free(ctx, s->object_tab);
+     js_free(ctx, s->hash_table);
+ }
+@@ -38569,6 +38578,7 @@ typedef enum BCTagEnum {
+ typedef struct BCWriterState {
+     JSContext *ctx;
+     DynBuf dbuf;
++    bool allow_host;
+     bool allow_bytecode;
+     bool allow_sab;
+     bool allow_reference;
+@@ -39097,6 +39107,37 @@ static int JS_WriteArrayBuffer(BCWriterState *s, JSValueConst obj)
+     return 0;
+ }
+ 
++/* Not in upstream, so not next to its tags. */
++#define BC_TAG_HOST_OBJECT 0x83 /* followed by the value that the host wrote */
++
++void JS_SetHostObject(JSValueConst obj)
++{
++    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)
++        JS_VALUE_GET_OBJ(obj)->is_host_object = true;
++}
++
++void JS_SetHostObjectFuncs(JSRuntime *rt, JSHostObjectFunc *write,
++                           JSHostObjectFunc *read)
++{
++    rt->host_object_write = write;
++    rt->host_object_read = read;
++}
++
++static int JS_WriteHostObject(BCWriterState *s, JSValueConst obj)
++{
++    JSContext *ctx = s->ctx;
++    JSValue val;
++    int ret;
++
++    val = ctx->rt->host_object_write(ctx, obj);
++    if (JS_IsException(val))
++        return -1;
++    bc_put_u8(s, BC_TAG_HOST_OBJECT);
++    ret = JS_WriteObjectRec(s, val);
++    JS_FreeValue(ctx, val);
++    return ret;
++}
++
+ static int JS_WriteSharedArrayBuffer(BCWriterState *s, JSValueConst obj)
+ {
+     JSObject *p = JS_VALUE_GET_OBJ(obj);
+@@ -39212,6 +39253,11 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+                 }
+                 p->tmp_mark = 1;
+             }
++            if (p->is_host_object && s->allow_host) {
++                if (JS_WriteHostObject(s, obj))
++                    goto fail;
++                break;
++            }
+             switch(p->class_id) {
+             case JS_CLASS_ARRAY:
+                 ret = JS_WriteArray(s, obj);
+@@ -39350,6 +39396,8 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
+ 
+     memset(s, 0, sizeof(*s));
+     s->ctx = ctx;
++    s->allow_host = ((flags & JS_WRITE_OBJ_HOST) != 0);
++    assert(!s->allow_host || (flags & JS_WRITE_OBJ_REFERENCE));
+     s->allow_bytecode = ((flags & JS_WRITE_OBJ_BYTECODE) != 0);
+     s->allow_sab = ((flags & JS_WRITE_OBJ_SAB) != 0);
+     s->allow_reference = ((flags & JS_WRITE_OBJ_REFERENCE) != 0);
+@@ -39422,6 +39470,7 @@ typedef struct BCReaderState {
+     /* used for JS_DUMP_READ_OBJECT */
+     const uint8_t *ptr_last;
+     int level;
++    bool allow_host;
+ } BCReaderState;
+ 
+ #ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
+@@ -39757,6 +39806,9 @@ static int BC_add_object_ref1(BCReaderState *s, JSObject *p)
+                             sizeof(s->objects[0]),
+                             &s->objects_size, s->objects_count + 1))
+             return -1;
++        /* held until the end; NULL if the object is made later */
++        if (p)
++            js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
+         s->objects[s->objects_count++] = p;
+     }
+     return 0;
+@@ -39764,6 +39816,8 @@ static int BC_add_object_ref1(BCReaderState *s, JSObject *p)
+ 
+ static int BC_add_object_ref(BCReaderState *s, JSValue obj)
+ {
++    if (JS_IsException(obj))
++        return -1;
+     return BC_add_object_ref1(s, JS_VALUE_GET_OBJ(obj));
+ }
+ 
+@@ -40252,7 +40306,7 @@ static JSValue JS_ReadTypedArray(BCReaderState *s)
+     if (JS_IsException(obj))
+         goto fail;
+     if (s->allow_reference) {
+-        s->objects[idx] = JS_VALUE_GET_OBJ(obj);
++        s->objects[idx] = JS_VALUE_GET_OBJ(js_dup(obj));
+     }
+     JS_FreeValue(ctx, array_buffer);
+     return obj;
+@@ -40344,9 +40398,32 @@ static JSValue JS_ReadSharedArrayBuffer(BCReaderState *s)
+     return JS_EXCEPTION;
+ }
+ 
++static JSValue JS_ReadHostObject(BCReaderState *s)
++{
++    JSContext *ctx = s->ctx;
++    JSValue val, obj;
++    uint32_t idx;
++
++    /* the writer counted the object before what is in the value */
++    idx = s->objects_count;
++    if (BC_add_object_ref1(s, NULL))
++        return JS_EXCEPTION;
++    val = JS_ReadObjectRec(s);
++    if (JS_IsException(val))
++        return JS_EXCEPTION;
++    obj = ctx->rt->host_object_read(ctx, val);
++    JS_FreeValue(ctx, val);
++    if (JS_IsException(obj))
++        return JS_EXCEPTION;
++    assert(JS_IsObject(obj));
++    s->objects[idx] = JS_VALUE_GET_OBJ(js_dup(obj));
++    return obj;
++}
++
+ static JSValue JS_ReadRegExp(BCReaderState *s)
+ {
+     JSContext *ctx = s->ctx;
++    JSValue obj;
+     JSString *pattern;
+     JSString *bc;
+ 
+@@ -40367,9 +40444,14 @@ static JSValue JS_ReadRegExp(BCReaderState *s)
+         return JS_ThrowInternalError(ctx, "bad regexp bytecode");
+     }
+ 
+-    return js_regexp_constructor_internal(ctx, JS_UNDEFINED,
+-                                          JS_MKPTR(JS_TAG_STRING, pattern),
+-                                          JS_MKPTR(JS_TAG_STRING, bc));
++    obj = js_regexp_constructor_internal(ctx, JS_UNDEFINED,
++                                         JS_MKPTR(JS_TAG_STRING, pattern),
++                                         JS_MKPTR(JS_TAG_STRING, bc));
++    if (BC_add_object_ref(s, obj)) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
++    return obj;
+ }
+ 
+ static JSValue JS_ReadDate(BCReaderState *s)
+@@ -40531,6 +40613,11 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
+             obj = js_dup(JS_MKPTR(JS_TAG_OBJECT, s->objects[val]));
+         }
+         break;
++    case BC_TAG_HOST_OBJECT:
++        if (!s->allow_host)
++            goto invalid_tag;
++        obj = JS_ReadHostObject(s);
++        break;
+     case BC_TAG_MAP:
+         obj = JS_ReadMap(s);
+         break;
+@@ -40638,6 +40725,10 @@ static void bc_reader_free(BCReaderState *s)
+         }
+         js_free(s->ctx, s->idx_to_atom);
+     }
++    for(i = 0; i < s->objects_count; i++) {
++        if (s->objects[i])
++            JS_FreeValue(s->ctx, JS_MKPTR(JS_TAG_OBJECT, s->objects[i]));
++    }
+     js_free(s->ctx, s->objects);
+ }
+ 
+@@ -40655,6 +40746,8 @@ JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+     s->buf_start = buf;
+     s->buf_end = buf + buf_len;
+     s->ptr = buf;
++    s->allow_host = ((flags & JS_READ_OBJ_HOST) != 0);
++    assert(!s->allow_host || (flags & JS_READ_OBJ_REFERENCE));
+     s->allow_bytecode = ((flags & JS_READ_OBJ_BYTECODE) != 0);
+     s->allow_sab = ((flags & JS_READ_OBJ_SAB) != 0);
+     s->allow_reference = ((flags & JS_READ_OBJ_REFERENCE) != 0);
+diff --git a/quickjs.h b/quickjs.h
+index d0f8a7f..f593e89 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1141,6 +1141,15 @@ typedef struct {
+ } JSSharedArrayBufferFunctions;
+ JS_EXTERN void JS_SetSharedArrayBufferFunctions(JSRuntime *rt, const JSSharedArrayBufferFunctions *sf);
+ 
++/* let the host serialize 'obj', if JS_WRITE_OBJ_HOST is used */
++JS_EXTERN void JS_SetHostObject(JSValueConst obj);
++/* 'write' returns the value to write in place of a host object. It must not run
++   user code: the objects that are being written must not change. 'read' returns a
++   new object made from that value, or an exception like 'write'. */
++typedef JSValue JSHostObjectFunc(JSContext *ctx, JSValueConst val);
++JS_EXTERN void JS_SetHostObjectFuncs(JSRuntime *rt, JSHostObjectFunc *write,
++                                     JSHostObjectFunc *read);
++
+ typedef enum JSPromiseStateEnum {
+     // argument to JS_PromiseState() was not in fact a promise
+     JS_PROMISE_NOT_A_PROMISE = -1,
+@@ -1306,6 +1315,7 @@ typedef struct JSSABTab {
+ #define JS_WRITE_OBJ_REFERENCE (1 << 3) /* allow object references to encode arbitrary object graph */
+ #define JS_WRITE_OBJ_STRIP_SOURCE  (1 << 4) /* do not write source code information */
+ #define JS_WRITE_OBJ_STRIP_DEBUG   (1 << 5) /* do not write debug information */
++#define JS_WRITE_OBJ_HOST      (1 << 6) /* allow host objects, needs JS_WRITE_OBJ_REFERENCE */
+ JS_EXTERN uint8_t *JS_WriteObject(JSContext *ctx, size_t *psize, JSValueConst obj, int flags);
+ JS_EXTERN uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
+                                    int flags, JSSABTab *psab_tab);
+@@ -1320,6 +1330,7 @@ JS_EXTERN uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst o
+    writer in the same process (e.g. another Worker on the same runtime). */
+ #define JS_READ_OBJ_SAB       (1 << 2) /* allow SharedArrayBuffer */
+ #define JS_READ_OBJ_REFERENCE (1 << 3) /* allow object references */
++#define JS_READ_OBJ_HOST      (1 << 4) /* allow host objects, needs JS_READ_OBJ_REFERENCE */
+ JS_EXTERN JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags);
+ JS_EXTERN JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+                                  int flags, JSSABTab *psab_tab);

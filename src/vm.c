@@ -340,6 +340,7 @@ static JSValue tjs__set_import_map_resolver(JSContext *ctx, JSValue this_val, in
 
 static void tjs__bootstrap_core(JSContext *ctx, JSValue ns) {
     tjs__mod_channel_init(ctx, ns);
+    tjs__mod_clone_init(ctx, ns);
     tjs__mod_dns_init(ctx, ns);
     tjs__mod_engine_init(ctx, ns);
     tjs__mod_error_init(ctx, ns);
@@ -748,6 +749,8 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
     qrt->builtins.import_map_resolver = JS_UNDEFINED;
     qrt->builtins.internal_message_pipe = JS_UNDEFINED;
     qrt->builtins.internal_core = core;
+    qrt->builtins.clone_write_func = JS_UNDEFINED;
+    qrt->builtins.clone_read_func = JS_UNDEFINED;
 
     JSValue symbol_ctor = JS_GetPropertyStr(ctx, global_obj, "Symbol");
     JSValue symbol_iterator = JS_GetPropertyStr(ctx, symbol_ctor, "iterator");
@@ -919,6 +922,10 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     qrt->builtins.promise_event_ctor = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.error_event_ctor);
     qrt->builtins.error_event_ctor = JS_UNDEFINED;
+    JS_FreeValue(qrt->ctx, qrt->builtins.clone_write_func);
+    qrt->builtins.clone_write_func = JS_UNDEFINED;
+    JS_FreeValue(qrt->ctx, qrt->builtins.clone_read_func);
+    qrt->builtins.clone_read_func = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.import_map_resolver);
     qrt->builtins.import_map_resolver = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.internal_core);
