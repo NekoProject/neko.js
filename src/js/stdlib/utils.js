@@ -397,7 +397,7 @@ function formatArray(ctx, value, recurseTimes, visibleKeys, keys) {
     }
 
     keys.forEach(function(key) {
-        if (!key.match(/^\d+$/)) {
+        if (typeof key === 'symbol' || !key.match(/^\d+$/)) {
             output.push(formatProperty(ctx, value, recurseTimes, visibleKeys,
                 key, true));
         }
