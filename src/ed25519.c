@@ -19,6 +19,8 @@
  *  - crypto_sign_seed_keypair(), the standard seed-based variant of
  *    crypto_sign_keypair (same as libsodium provides).
  *  - crypto_hash() thin wrapper around mbedtls_sha512().
+ *  - The checks in crypto_sign_ed25519_open() that RFC 8032 and Web Crypto
+ *    require: S below L, a canonical public key, no point of small order.
  */
 
 #include "ed25519.h"
@@ -379,6 +381,34 @@ static int unpackneg(gf r[4], const u8 p[32]) {
     return 0;
 }
 
+static int scalar_is_canonical(const u8 s[32]) {
+    int i;
+    for (i = 31; i >= 0; --i) {
+        if (s[i] != L[i]) {
+            return s[i] < L[i];
+        }
+    }
+    return 0;
+}
+
+static int point_is_canonical(const u8 p[32]) {
+    gf y;
+    u8 t[32];
+    unpack25519(y, p);
+    pack25519(t, y);
+    t[31] |= p[31] & 128;
+    return crypto_verify_32(t, p) == 0;
+}
+
+static int has_small_order(gf p[4]) {
+    gf q[4];
+    int i;
+    FOR(i, 4) set25519(q[i], p[i]);
+    FOR(i, 3) add(q, q);
+    /* x is also 0 for the point of order 2, but 8 times a point is never that one. */
+    return neq25519(q[0], gf0) == 0;
+}
+
 int crypto_sign_ed25519_open(u8 *m, u64 *mlen, const u8 *sm, u64 n, const u8 *pk) {
     int i;
     u8 t[32], h[64];
@@ -389,7 +419,12 @@ int crypto_sign_ed25519_open(u8 *m, u64 *mlen, const u8 *sm, u64 n, const u8 *pk
         return -1;
     }
 
-    if (unpackneg(q, pk)) {
+    /* S + L would be a second valid signature of the same message. */
+    if (!scalar_is_canonical(sm + 32)) {
+        return -1;
+    }
+
+    if (!point_is_canonical(pk) || unpackneg(q, pk) || has_small_order(q)) {
         return -1;
     }
 
@@ -404,7 +439,8 @@ int crypto_sign_ed25519_open(u8 *m, u64 *mlen, const u8 *sm, u64 n, const u8 *pk
     pack(t, p);
 
     n -= 64;
-    if (crypto_verify_32(sm, t)) {
+    /* When the encodings match, p is the point R of the signature. */
+    if (crypto_verify_32(sm, t) || has_small_order(p)) {
         FOR(i, n) m[i] = 0;
         return -1;
     }
