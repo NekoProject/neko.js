@@ -46,6 +46,7 @@ declare module 'tjs:utils' {
 
 declare module 'tjs:uuid' {
     export * from 'neko:uuid';
+    export { default } from 'neko:uuid';
 }
 
 declare module 'tjs:wasi' {

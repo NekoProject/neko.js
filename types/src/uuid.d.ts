@@ -111,4 +111,27 @@ declare module 'neko:uuid'{
 
     /** Get the version number of a UUID string. */
     export function version(uuid: string): number;
+
+    /**
+     * Default export: an object with every named export as a property. Both
+     * `import uuid from 'neko:uuid'` (then `uuid.v7()`) and
+     * `import { v7 } from 'neko:uuid'` are supported.
+     */
+    const _default: {
+        v1: typeof v1;
+        v3: typeof v3;
+        v4: typeof v4;
+        v5: typeof v5;
+        v6: typeof v6;
+        v7: typeof v7;
+        v1ToV6: typeof v1ToV6;
+        v6ToV1: typeof v6ToV1;
+        NIL: typeof NIL;
+        MAX: typeof MAX;
+        parse: typeof parse;
+        stringify: typeof stringify;
+        validate: typeof validate;
+        version: typeof version;
+    };
+    export default _default;
 }
