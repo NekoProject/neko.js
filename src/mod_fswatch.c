@@ -123,7 +123,7 @@ static JSValue tjs_fswatch_path_get(JSContext *ctx, JSValue this_val) {
         if (!dbuf) {
             return JS_EXCEPTION;
         }
-        uv_fs_event_getpath(&fw->handle, dbuf, &size);
+        r = uv_fs_event_getpath(&fw->handle, dbuf, &size);
         if (r != 0) {
             js_free(ctx, dbuf);
             return tjs_throw_errno(ctx, r);
