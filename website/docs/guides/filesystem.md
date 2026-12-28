@@ -139,7 +139,9 @@ for await (const entry of await neko.readDir('.')) {
 
 Each `DirEnt` carries the entry `name` plus type predicates: `isFile`, `isDirectory`, `isSymbolicLink`, `isBlockDevice`, `isCharacterDevice`, `isFIFO`, and `isSocket`.
 
-`DirHandle` is also `AsyncDisposable`. A `for await` loop closes the iterator when it finishes, but if you break out early or keep the handle around, use `await using` to guarantee cleanup:
+A `DirHandle` goes through the directory once: after the last entry, another loop over it gets nothing. Call `neko.readDir()` again to read the directory again.
+
+A `for await` loop does not close the handle. `DirHandle` is `AsyncDisposable`, so use `await using` to close it, also when you break out early:
 
 ```js
 await using dir = await neko.readDir('/etc');

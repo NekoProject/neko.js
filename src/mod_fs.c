@@ -214,6 +214,16 @@ static TJSDirEnt *tjs_dirent_get(JSContext *ctx, JSValue obj) {
     return JS_GetOpaque2(ctx, obj, tjs__class_id(ctx, TJS_CLASS_DIRENT));
 }
 
+static JSValue tjs_new_dir_result(JSContext *ctx, bool done) {
+    JSValue obj = JS_NewObjectProto(ctx, JS_NULL);
+    if (JS_IsException(obj)) {
+        return obj;
+    }
+
+    JS_DefinePropertyValueStr(ctx, obj, "done", JS_NewBool(ctx, done), JS_PROP_C_W_E);
+    return obj;
+}
+
 static JSValue tjs_new_stat(JSContext *ctx, uv_stat_t *st) {
     JSValue obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_STAT));
     if (JS_IsException(obj)) {
@@ -415,8 +425,7 @@ static void uv__fs_req_cb(uv_fs_t *req) {
         case UV_FS_READDIR:
             d = tjs_dir_get(ctx, fr->obj);
             d->done = fr->req.result == 0;
-            arg = JS_NewObjectProto(ctx, JS_NULL);
-            JS_DefinePropertyValueStr(ctx, arg, "done", JS_NewBool(ctx, d->done), JS_PROP_C_W_E);
+            arg = tjs_new_dir_result(ctx, d->done);
             if (fr->req.result != 0) {
                 JSValue item = tjs_new_dirent(ctx, &fr->dirent);
                 JS_DefinePropertyValueStr(ctx, arg, "value", item, JS_PROP_C_W_E);
@@ -769,7 +778,13 @@ static JSValue tjs_dir_next(JSContext *ctx, JSValue this_val, int argc, JSValue 
     }
 
     if (d->done) {
-        return JS_UNDEFINED;
+        JSValue result = tjs_new_dir_result(ctx, true);
+        if (JS_IsException(result)) {
+            return result;
+        }
+        JSValue p = JS_NewSettledPromise(ctx, false, result);
+        JS_FreeValue(ctx, result);
+        return p;
     }
 
     if (d->reading) {

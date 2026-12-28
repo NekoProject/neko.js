@@ -614,6 +614,9 @@ declare global {
         * }
         * ```
         *
+        * A handle goes through the directory once: after the last entry, another
+        * loop over it gets nothing. The loop does not close the handle.
+        *
         * @category Filesystem
         */
         interface DirHandle extends AsyncIterableIterator<DirEnt>, AsyncDisposable {
