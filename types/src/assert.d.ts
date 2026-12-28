@@ -96,7 +96,7 @@ declare module 'neko:assert'{
         doesNotThrow: ErrorAssertionFunction;
     }
 
-    export const Assert: IAssert;
+    const Assert: IAssert;
 
     export default Assert;
 }
