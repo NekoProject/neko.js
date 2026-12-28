@@ -1,0 +1,96 @@
+Let JS_WriteObject() and JS_ReadObject() handle DataViews, and keep typed arrays
+that track the length of a resizable buffer that way. Refuse views that are out
+of bounds when writing: some were silently read as empty arrays, others failed
+only in the reader.
+
+The encoding of all other values is unchanged, and so is BC_VERSION.
+
+Upstream has the same limitation (f7a7f074).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..e57cc1b 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1452,6 +1452,10 @@ static JSValue js_typed_array_constructor_ta(JSContext *ctx,
+ static bool is_typed_array(JSClassID class_id);
+ static bool typed_array_is_immutable(JSObject *p);
+ static bool typed_array_is_oob(JSObject *p);
++static bool dataview_is_oob(JSObject *p);
++static JSValue js_dataview_constructor(JSContext *ctx,
++                                       JSValueConst new_target,
++                                       int argc, JSValueConst *argv);
+ static uint32_t typed_array_length(JSObject *p);
+ static int typed_array_init(JSContext *ctx, JSValue obj, JSValue buffer,
+                             uint64_t offset, uint64_t len, bool track_rab);
+@@ -39068,14 +39072,33 @@ static int JS_WriteObjectTag(BCWriterState *s, JSValueConst obj)
+     return -1;
+ }
+ 
++/* Typed arrays and DataViews. The length of a view that tracks the length of
++   its buffer is written as UINT32_MAX, which no other view can have. */
+ static int JS_WriteTypedArray(BCWriterState *s, JSValueConst obj)
+ {
+     JSObject *p = JS_VALUE_GET_OBJ(obj);
+     JSTypedArray *ta = p->u.typed_array;
++    bool is_dataview = (p->class_id == JS_CLASS_DATAVIEW);
++    uint32_t len;
+ 
++    /* must be checked here: if the buffer was written before a getter detached
++       or shrank it, only a reference to it follows */
++    if (is_dataview ? dataview_is_oob(p) : typed_array_is_oob(p)) {
++        if (ta->buffer->u.array_buffer->detached)
++            JS_ThrowTypeErrorDetachedArrayBuffer(s->ctx);
++        else
++            JS_ThrowTypeErrorArrayBufferOOB(s->ctx);
++        return -1;
++    }
++    if (ta->track_rab)
++        len = UINT32_MAX;
++    else if (is_dataview)
++        len = ta->length;
++    else
++        len = p->u.array.count;
+     bc_put_u8(s, BC_TAG_TYPED_ARRAY);
+     bc_put_u8(s, p->class_id - JS_CLASS_UINT8C_ARRAY);
+-    bc_put_leb128(s, p->u.array.count);
++    bc_put_leb128(s, len);
+     bc_put_leb128(s, ta->offset);
+     if (JS_WriteObjectRec(s, JS_MKPTR(JS_TAG_OBJECT, ta->buffer)))
+         return -1;
+@@ -39250,6 +39273,9 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+                 bc_put_u8(s, BC_TAG_SET);
+                 ret = JS_WriteSet(s, p->u.map_state);
+                 break;
++            case JS_CLASS_DATAVIEW:
++                ret = JS_WriteTypedArray(s, obj);
++                break;
+             default:
+                 if (is_typed_array(p->class_id)) {
+                     ret = JS_WriteTypedArray(s, obj);
+@@ -40225,7 +40251,7 @@ static JSValue JS_ReadTypedArray(BCReaderState *s)
+ 
+     if (bc_get_u8(s, &array_tag))
+         return JS_EXCEPTION;
+-    if (array_tag >= JS_TYPED_ARRAY_COUNT)
++    if (array_tag > JS_CLASS_DATAVIEW - JS_CLASS_UINT8C_ARRAY)
+         return JS_ThrowTypeError(ctx, "invalid typed array");
+     if (bc_get_leb128(s, &len))
+         return JS_EXCEPTION;
+@@ -40245,10 +40271,13 @@ static JSValue JS_ReadTypedArray(BCReaderState *s)
+     }
+     args[0] = array_buffer;
+     args[1] = js_int64(offset);
+-    args[2] = js_int64(len);
+-    obj = js_typed_array_constructor(ctx, JS_UNDEFINED,
+-                                     3, args,
+-                                     JS_CLASS_UINT8C_ARRAY + array_tag);
++    args[2] = len == UINT32_MAX ? JS_UNDEFINED : js_int64(len);
++    if (JS_CLASS_UINT8C_ARRAY + array_tag == JS_CLASS_DATAVIEW)
++        obj = js_dataview_constructor(ctx, JS_UNDEFINED, 3, args);
++    else
++        obj = js_typed_array_constructor(ctx, JS_UNDEFINED,
++                                         3, args,
++                                         JS_CLASS_UINT8C_ARRAY + array_tag);
+     if (JS_IsException(obj))
+         goto fail;
+     if (s->allow_reference) {

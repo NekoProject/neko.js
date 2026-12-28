@@ -14,6 +14,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [`FormData`](#formdata)
 - [`URLSearchParams`](#urlsearchparams)
 - [`DecompressionStream`](#decompressionstream)
+- [`structuredClone()` and `postMessage()`](#structuredclone-and-postmessage)
 - [`WebSocket`](#websocket)
 - [`neko.serve()`](#http-server)
 - [TLS sockets](#tls-sockets)
@@ -122,6 +123,13 @@ As in Node.js, a loop over the form gets a copy of each pair, so `pair[1] = 'new
 As in Node.js, reading the decompressed data fails with a `TypeError` if the compressed data ends too early. In txiki.js you get the part that was there, without an error. The checksum of `gzip` data is always checked; txiki.js skips it if the end of the data arrives in two chunks.
 
 To use what is left of a damaged file, read it chunk by chunk and keep those that arrive before the error.
+
+## structuredClone and postMessage
+
+As in Node.js, the copy of a typed array on a resizable `ArrayBuffer` or a growable `SharedArrayBuffer` behaves like the original:
+
+- If you created the array without a length, its length follows the size of the buffer, and so does the length of the copy. In txiki.js, the length of the copy never changes. To keep it that way, pass the length: `new Uint8Array(buffer, 0, buffer.byteLength)`.
+- If the buffer has become too small for the array, `structuredClone()` and `postMessage()` throw an error. In txiki.js, the copy can be an empty array, or the other side gets a `messageerror` event. Create a new array for the current size of the buffer, and copy that one.
 
 ## WebSocket
 
