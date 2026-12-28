@@ -74,9 +74,11 @@ class XMLHttpRequest extends EventTarget {
     #responseURL = '';
     #responseHeaders = new Headers();
     #responseBody = new Uint8Array(0);
+    #responseBlob = null;
+    #failed = false; // Whether the request that is DONE had an error or a timeout
     #contentLength = -1;
     #responseType = '';
-    #overrideCharset = null;
+    #overrideMimeType = null;
     #timeout = 0;
     #withCredentials = false;
     #method = '';
@@ -147,6 +149,7 @@ class XMLHttpRequest extends EventTarget {
                 this.#statusText = '';
                 this.dispatchEvent(new Event('abort'));
             } else {
+                this.#failed = Boolean(error);
                 this.#setReadyState(XMLHttpRequest.DONE);
 
                 if (error) {
@@ -184,7 +187,7 @@ class XMLHttpRequest extends EventTarget {
     // charset wins, otherwise the response's own Content-Type is used, and an
     // unknown/unsupported label falls back to UTF-8.
     #decodeText() {
-        const label = this.#overrideCharset ??
+        const label = getCharset(this.#overrideMimeType ?? '') ??
             getCharset(this.getResponseHeader('content-type') ?? '');
 
         if (label) {
@@ -198,11 +201,30 @@ class XMLHttpRequest extends EventTarget {
         return new TextDecoder().decode(this.#responseBody);
     }
 
+    #getBlob() {
+        if (this.#readyState !== XMLHttpRequest.DONE || this.#failed) {
+            return null;
+        }
+
+        // https://xhr.spec.whatwg.org/#final-mime-type, but not normalized, like the type
+        // of response.blob().
+        this.#responseBlob ??= new Blob([ this.#responseBody ], {
+            type: (this.#overrideMimeType ?? this.getResponseHeader('content-type')) || 'text/xml'
+        });
+
+        return this.#responseBlob;
+    }
+
     get readyState() {
         return this.#readyState;
     }
 
     get response() {
+        // Unlike the other types, an empty body gives a Blob too.
+        if (this.#responseType === 'blob') {
+            return this.#getBlob();
+        }
+
         if (this.#responseBody.length === 0) {
             return null;
         }
@@ -341,6 +363,7 @@ class XMLHttpRequest extends EventTarget {
         this.#responseURL = '';
         this.#responseHeaders = new Headers();
         this.#responseBody = new Uint8Array(0);
+        this.#responseBlob = null;
         this.#contentLength = -1;
         this.#method = normalizeMethod(method);
         this.#url = parsedUrl.href;
@@ -362,10 +385,7 @@ class XMLHttpRequest extends EventTarget {
             );
         }
 
-        // The only thing we consume from the override is its charset, which
-        // then takes precedence over the response's Content-Type when decoding
-        // a text response (see #decodeText).
-        this.#overrideCharset = getCharset(String(mimeType));
+        this.#overrideMimeType = String(mimeType);
     }
 
     send(body) {
