@@ -52,7 +52,10 @@ static JSValue tjs_gc_setThreshold(JSContext *ctx, JSValue this_val, int argc, J
 }
 
 static JSValue tjs_gc_getThreshold(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    return JS_NewNumber(ctx, JS_GetGCThreshold(JS_GetRuntime(ctx)));
+    size_t threshold = JS_GetGCThreshold(JS_GetRuntime(ctx));
+
+    /* As a double, SIZE_MAX rounds to 2^64, which setThreshold would take for 0. */
+    return threshold == SIZE_MAX ? JS_NewInt32(ctx, -1) : JS_NewNumber(ctx, threshold);
 }
 
 static JSValue tjs_setMemoryLimit(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {

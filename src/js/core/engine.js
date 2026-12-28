@@ -33,7 +33,8 @@ Object.defineProperty(engine, 'evalBytecode', {
 // Interface for the garbage collection
 const gcState = {
     enabled: true,
-    threshold: core.gc.getThreshold()
+    // Only used while disabled: the engine changes its own threshold after each automatic collection.
+    threshold: undefined
 };
 
 Object.defineProperty(engine, 'gc', {
@@ -44,13 +45,14 @@ Object.defineProperty(engine, 'gc', {
         run: () => core.gc.run(),
 
         set enabled(value) {
-            if (value) {
+            if (value && !gcState.enabled) {
                 core.gc.setThreshold(gcState.threshold);
-            } else {
+            } else if (!value && gcState.enabled) {
+                gcState.threshold = core.gc.getThreshold();
                 core.gc.setThreshold(-1);
             }
 
-            gcState.enabled=value;
+            gcState.enabled = value;
         },
         get enabled() {
             return gcState.enabled;
@@ -59,18 +61,12 @@ Object.defineProperty(engine, 'gc', {
         set threshold(value) {
             if (gcState.enabled) {
                 core.gc.setThreshold(value);
+            } else {
+                gcState.threshold = value;
             }
-
-            gcState.threshold = value;
         },
         get threshold() {
-            const tmp = core.gc.getThreshold();
-
-            if (tmp !== -1) {
-                gcState.threshold = tmp;
-            }
-
-            return gcState.threshold;
+            return gcState.enabled ? core.gc.getThreshold() : gcState.threshold;
         },
     }
 });
