@@ -2218,30 +2218,39 @@ static JSValue tjs_wasm_buildinstance(JSContext *ctx, JSValue this_val, int argc
     return obj;
 }
 
-static JSValue tjs_wasm_parsemodule(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    size_t size;
-    uint8_t *buf = JS_GetArrayBuffer(ctx, &size, argv[0]);
+/* Get the bytes of an ArrayBuffer or a typed array, valid until JS runs again. A buffer
+ * that is detached or too short for its view has none, which isn't an error: it's then
+ * up to the caller to reject 0 bytes, as for an empty buffer. Returns -1 with an
+ * exception pending for anything else. DataViews are refused as in Node.js. */
+static int tjs__wasm_get_bytes(JSContext *ctx, JSValue val, const uint8_t **data, size_t *len) {
+    bool is_view = JS_GetTypedArrayType(val) >= 0;
+    size_t offset = 0;
+    size_t view_len = 0;
+    size_t size = 0;
 
-    if (!buf) {
-        /* Reset the exception. */
+    JSValue abuf = is_view ? JS_GetTypedArrayBuffer(ctx, val, &offset, &view_len, NULL) : JS_DupValue(ctx, val);
+    const uint8_t *buf = JS_IsException(abuf) ? NULL : JS_GetArrayBuffer(ctx, &size, abuf);
+    JS_FreeValue(ctx, abuf);
+
+    if (JS_HasException(ctx)) {
         JS_FreeValue(ctx, JS_GetException(ctx));
+        if (!is_view && !JS_IsArrayBuffer(val)) {
+            JS_ThrowTypeError(ctx, "the bytes of a module must be an ArrayBuffer or a typed array");
+            return -1;
+        }
+    }
 
-        /* Check if it's a typed array. */
-        size_t aoffset, asize;
-        JSValue abuf = JS_GetTypedArrayBuffer(ctx, argv[0], &aoffset, &asize, NULL);
-        if (JS_IsException(abuf)) {
-            return abuf;
-        }
-        buf = JS_GetArrayBuffer(ctx, &size, abuf);
-        JS_FreeValue(ctx, abuf);
-        if (!buf) {
-            // It's possible the buffer is NULL and there is no exception, in case of
-            // an array buffer of size 0.
-            JS_FreeValue(ctx, JS_GetException(ctx));
-            return JS_ThrowTypeError(ctx, "invalid buffer");
-        }
-        buf += aoffset;
-        size = asize;
+    /* An empty buffer may have no memory either. */
+    *data = buf ? buf + offset : NULL;
+    *len = is_view ? view_len : size;
+    return 0;
+}
+
+static JSValue tjs_wasm_parsemodule(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    const uint8_t *buf;
+    size_t size;
+    if (tjs__wasm_get_bytes(ctx, argv[0], &buf, &size)) {
+        return JS_EXCEPTION;
     }
 
     if (size == 0) {
@@ -2973,11 +2982,10 @@ static JSValue tjs_wasm_runwasistart(JSContext *ctx, JSValue this_val, int argc,
 }
 
 static JSValue tjs_wasm_validate(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    const uint8_t *buf;
     size_t buf_len;
-    uint8_t *buf = JS_GetUint8Array(ctx, &buf_len, argv[0]);
-    if (!buf) {
-        JS_FreeValue(ctx, JS_GetException(ctx));
-        return JS_FALSE;
+    if (tjs__wasm_get_bytes(ctx, argv[0], &buf, &buf_len)) {
+        return JS_EXCEPTION;
     }
 
     if (buf_len == 0) {

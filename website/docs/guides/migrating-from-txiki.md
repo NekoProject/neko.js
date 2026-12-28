@@ -295,6 +295,7 @@ Some programs that work in txiki.js throw an error, as they do in Node.js:
 - `table.grow()` throws a `RangeError` if the table cannot grow. txiki.js returns -1.
 - `table.get()` and `table.set()` throw a `TypeError` for an index that is not a number from 0 to 4294967295. txiki.js reads 4294967296 as 0.
 - `new WebAssembly.Table()` throws a `RangeError` if `initial` is more than 10,000,000.
+- `WebAssembly.validate()` throws a `TypeError` for anything but an `ArrayBuffer` or a typed array. txiki.js returns `false`.
 - An exported function throws a `TypeError` if you leave out an argument of type `funcref`.
 - The instantiation throws a `RuntimeError`, and not a `LinkError`, if the start function of the module fails.
 
