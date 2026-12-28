@@ -145,6 +145,8 @@ const status = await proc.wait();
 console.log(status);
 ```
 
+`write()` rejects if the child has exited or closed its standard input. On Linux and macOS, the `code` of the error is `"EPIPE"`. The stream can't be used after that: every later `write()` rejects too. A child may stop before it has read everything, so handle the error even if you don't wait for the write. Otherwise it is an unhandled rejection, which ends your program.
+
 ## Waiting for exit
 
 `proc.wait()` resolves once the child exits, returning a [`ProcessStatus`](/docs/api/global.neko.Interface.ProcessStatus):

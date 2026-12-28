@@ -21,6 +21,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [Workers](#workers)
 - [SQLite](#sqlite)
 - [Files](#files)
+- [Child processes](#child-processes)
 - [`neko:readline`](#readline)
 - [FFI](#ffi)
 - [Assertions](#assertions)
@@ -176,6 +177,10 @@ A `bigint` parameter that doesn't fit in 64 bits throws a `TypeError`; txiki.js 
 ## Files
 
 `close()` on a file handle waits for the reads and writes in progress. A read that waits for input, for example from a FIFO, keeps it waiting too; in txiki.js, `close()` is done at once.
+
+## Child processes
+
+`write()` on the `stdin` of a child process rejects if the child has already exited. In txiki.js, the first write that fails resolves, and only the later ones reject. If you don't wait for the write, the error is an unhandled rejection and ends the program with exit code 1. To ignore it, write `writer.write(data).catch(() => {})`.
 
 ## Readline
 
