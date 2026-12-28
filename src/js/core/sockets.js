@@ -46,6 +46,8 @@ export async function connect(transport, host, port, options = {}) {
                 noDelay: options.noDelay,
                 keepAliveDelay: options.keepAliveDelay,
                 dnsQueryType: options.dnsQueryType,
+                bindAddr: options.bindAddr,
+                ipv6Only: options.ipv6Only,
                 signal: options.signal,
             });
 
@@ -59,6 +61,8 @@ export async function connect(transport, host, port, options = {}) {
                 noDelay: options.noDelay,
                 keepAliveDelay: options.keepAliveDelay,
                 dnsQueryType: options.dnsQueryType,
+                bindAddr: options.bindAddr,
+                ipv6Only: options.ipv6Only,
                 signal: options.signal,
                 sni: options.sni ?? host,
                 alpn: options.alpn,

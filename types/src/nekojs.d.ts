@@ -932,7 +932,7 @@ declare global {
             dnsQueryType?: 'ipv4' | 'ipv6';
             /** Local address and port to bind before connecting. */
             bindAddr?: { ip: string; port: number };
-            /** Restrict an `AF_INET6` socket to IPv6 only. */
+            /** Restrict an `AF_INET6` socket to IPv6 only. Only has an effect together with `bindAddr`. */
             ipv6Only?: boolean;
         }
 

@@ -91,7 +91,7 @@ export class BaseStreamSocket {
         return promise;
     }
 
-    _connect(addr, signal) {
+    _connect(addr, { signal, bindAddr, ipv6Only }) {
         const handle = this.#handle;
         const { promise, resolve, reject } = Promise.withResolvers();
 
@@ -99,6 +99,10 @@ export class BaseStreamSocket {
             if (signal.aborted) {
                 return Promise.reject(signal.reason);
             }
+        }
+
+        if (bindAddr) {
+            handle.bind(bindAddr, ipv6Only ? core.TCP_IPV6ONLY : 0);
         }
 
         handle.onconnect = error => {

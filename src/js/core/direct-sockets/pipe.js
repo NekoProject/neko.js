@@ -32,7 +32,7 @@ export class PipeSocket extends BaseStreamSocket {
         const handle = this[kGetHandle]();
 
         try {
-            await this._connect(path, options.signal);
+            await this._connect(path, { signal: options.signal });
 
             const localAddr = handle.getsockname();
             const remoteAddr = handle.getpeername();

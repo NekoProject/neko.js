@@ -65,7 +65,7 @@ export class TLSSocket extends BaseStreamSocket {
                 handle.setKeepAlive(true, options.keepAliveDelay);
             }
 
-            await this._connect(addr, options.signal);
+            await this._connect(addr, options);
 
             const localAddr = handle.getsockname();
             const remoteAddr = handle.getpeername();
