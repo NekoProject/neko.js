@@ -3,7 +3,7 @@ import path from 'tjs:internal/path';
 
 import { getBlobParts } from './blob.js';
 import { defineEventAttribute, hasListeners, reportException } from './event-target';
-import { createPort, postMessageWithTransfer, DELIVER_ERROR, DELIVER_MESSAGE_ERROR } from './message-channel.js';
+import { postMessageWithTransfer, DELIVER_ERROR, DELIVER_MESSAGE_ERROR } from './message-channel.js';
 import { getObjectURL } from './url.js';
 
 const _Worker = core.Worker;
@@ -95,7 +95,7 @@ class Worker extends EventTarget {
                 return;
             }
 
-            this.dispatchEvent(new MessageEvent('message', { data, ports: ports?.map(createPort) }));
+            this.dispatchEvent(new MessageEvent('message', { data, ports }));
         });
 
         this.#worker = worker;

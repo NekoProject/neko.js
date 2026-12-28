@@ -140,11 +140,13 @@ static void channel_msg_free(TJSChannelMsg *m) {
 
 /* Serialize `value` into a message (does not enqueue it, carries no ports).
  * Runs user code: getters of `value`.
+ * `ports` are the MessagePort objects in the transfer list: `value` may contain
+ * them, and the receiver must read it with as many objects in the same order.
  * Returns NULL and sets a pending exception on failure (caller reports it). */
-static TJSChannelMsg *channel_msg_build(JSContext *ctx, JSValueConst value) {
+static TJSChannelMsg *channel_msg_build(JSContext *ctx, JSValueConst value, JSValueConst *ports, int nports) {
     size_t len;
     JSSABTab sab_tab;
-    uint8_t *buf = JS_WriteObject2(ctx, &len, value, TJS__CLONE_WRITE_FLAGS, &sab_tab);
+    uint8_t *buf = JS_WriteObjectWithRefs(ctx, &len, value, TJS__CLONE_WRITE_FLAGS, &sab_tab, ports, nports);
     if (!buf) {
         return NULL;
     }
@@ -289,6 +291,7 @@ struct TJSPort {
     TJSMailbox *tx; /* I send here (holds one ref) */
     uv_async_t async;
     TJSPortState state;
+    bool listed;        /* only while postMessage() looks for duplicates in its list */
     JSValue deliver_fn; /* JS (data, ports, kind) -> dispatch */
 };
 
@@ -342,66 +345,104 @@ static JSValue tjs_new_port_from_ref(JSContext *ctx, TJSPortRef *ref) {
     return obj;
 }
 
-/* Adopt the ports carried in `m` into a fresh JS array, consuming them from the
- * message. Returns JS_UNDEFINED when the message carries no ports (the JS side
- * treats that as an empty port list), so no array is allocated in the common
- * no-transfer case. */
-static JSValue port_build_ports(JSContext *ctx, TJSChannelMsg *m) {
-    if (m->nports == 0) {
-        return JS_UNDEFINED;
+/* Turn the ports carried in `m` into MessagePort objects, consuming them from the
+ * message. Returns NULL with an exception pending on failure. */
+static JSValue *channel_msg_adopt_ports(JSContext *ctx, TJSChannelMsg *m) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    int nports = m->nports;
+    JSValue *ports = js_malloc(ctx, sizeof(*ports) * nports);
+    if (!ports) {
+        return NULL;
     }
-    JSValue ports = JS_NewArray(ctx);
-    if (JS_IsException(ports)) {
-        /* OOM: leave the ports on the message so they are reclaimed when it is
-         * freed, and deliver with an empty port list. */
-        JS_FreeValue(ctx, JS_GetException(ctx));
-        return JS_UNDEFINED;
+
+    /* As any callback into JS: the program can replace the parent class of MessagePort,
+     * and its code runs here then. */
+    qrt->callback_depth++;
+
+    /* From the last to the first, so that m->nports always counts the ones that are
+     * still to be reclaimed with the message. */
+    while (m->nports > 0) {
+        int i = --m->nports;
+        JSValue handle = tjs_new_port_from_ref(ctx, &m->ports[i]);
+        ports[i] = JS_IsException(handle) ? JS_EXCEPTION
+                                          : JS_Call(ctx, qrt->builtins.create_port_func, JS_UNDEFINED, 1, &handle);
+        JS_FreeValue(ctx, handle);
+        if (JS_IsException(ports[i])) {
+            while (++i < nports) {
+                JS_FreeValue(ctx, ports[i]);
+            }
+            js_free(ctx, ports);
+            ports = NULL;
+            break;
+        }
     }
-    JS_SetPropertyStr(ctx, ports, "length", JS_NewUint32(ctx, m->nports));
-    for (int i = 0; i < m->nports; i++) {
-        JS_SetPropertyUint32(ctx, ports, i, tjs_new_port_from_ref(ctx, &m->ports[i]));
-    }
-    m->nports = 0; /* adopted; don't reclaim them when the message is freed */
+
+    qrt->callback_depth--;
+
     return ports;
 }
 
 static void port_dispatch_one(JSContext *ctx, TJSPort *p, TJSChannelMsg *m) {
-    /* Reading runs JS for some objects, such as a Blob. The message is dropped. */
+    /* Creating the MessagePort objects runs JS, and so does reading some objects, such as
+     * a Blob. The message is dropped. */
     if (!tjs__can_run_callback(TJS_GetRuntime(ctx))) {
         return;
     }
 
-    JSSABTab sab_tab = { .tab = NULL, .len = 0 };
-    /* JS_READ_OBJ_SAB is required to reconstruct any SharedArrayBuffers the payload
-     * references: the deserializer takes its own ref on each, owned thereafter by
-     * the reconstructed JS object. sab_tab is only the list of those SABs, so
-     * freeing the table array releases the list, not the refs. */
-    JSValue data = JS_ReadObject2(ctx, m->data, m->data_len, TJS__CLONE_READ_FLAGS, &sab_tab);
-    js_free(ctx, sab_tab.tab);
+    /* A started port always has a deliver function, and port_drain only delivers to
+     * those. Hold it: the JS called below could close the port. */
+    CHECK(JS_IsFunction(ctx, p->deliver_fn));
+    JSValue deliver_fn = JS_DupValue(ctx, p->deliver_fn);
 
-    JSValue ports;
-    int kind;
-    if (JS_IsException(data)) {
-        /* The payload can't be reconstructed: deliver a bare 'messageerror'. A
-         * MessageEvent has no field for the underlying error, so it is dropped
-         * here; any ports the message carried are reclaimed when it is freed. */
-        JS_FreeValue(ctx, JS_GetException(ctx));
-        data = JS_UNDEFINED;
-        ports = JS_UNDEFINED;
-        kind = CHANNEL_DELIVER_MESSAGE_ERROR;
-    } else {
-        ports = port_build_ports(ctx, m);
-        kind = m->is_error ? CHANNEL_DELIVER_ERROR : CHANNEL_DELIVER_MESSAGE;
+    int nports = m->nports;
+    JSValue *port_objs = NULL;
+    JSValue data = JS_EXCEPTION;
+
+    if (nports == 0 || (port_objs = channel_msg_adopt_ports(ctx, m))) {
+        JSSABTab sab_tab = { .tab = NULL, .len = 0 };
+        /* JS_READ_OBJ_SAB is required to reconstruct any SharedArrayBuffers the payload
+         * references: the deserializer takes its own ref on each, owned thereafter by
+         * the reconstructed JS object. sab_tab is only the list of those SABs, so
+         * freeing the table array releases the list, not the refs. */
+        data = JS_ReadObjectWithRefs(ctx, m->data, m->data_len, TJS__CLONE_READ_FLAGS, &sab_tab, port_objs, nports);
+        js_free(ctx, sab_tab.tab);
     }
 
-    /* A started port always has a deliver function, and port_drain only delivers to
-     * those. */
-    CHECK(JS_IsFunction(ctx, p->deliver_fn));
+    /* The JS side treats undefined as an empty port list, so no array is allocated in
+     * the common no-transfer case. */
+    JSValue ports = JS_UNDEFINED;
+    if (port_objs) {
+        if (JS_IsException(data)) {
+            /* Nothing else refers to them, so this closes them. */
+            for (int i = 0; i < nports; i++) {
+                JS_FreeValue(ctx, port_objs[i]);
+            }
+        } else {
+            ports = JS_NewArrayFrom(ctx, nports, port_objs);
+            if (JS_IsException(ports)) {
+                JS_FreeValue(ctx, data);
+                data = JS_EXCEPTION;
+                ports = JS_UNDEFINED;
+            }
+        }
+        js_free(ctx, port_objs);
+    }
+
+    int kind = m->is_error ? CHANNEL_DELIVER_ERROR : CHANNEL_DELIVER_MESSAGE;
+    if (JS_IsException(data)) {
+        /* The payload can't be reconstructed: deliver a bare 'messageerror'. A
+         * MessageEvent has no field for the underlying error, so it is dropped here. */
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        data = JS_UNDEFINED;
+        kind = CHANNEL_DELIVER_MESSAGE_ERROR;
+    }
+
     JSValue args[3] = { data, ports, JS_NewInt32(ctx, kind) };
-    tjs_call_handler(ctx, p->deliver_fn, 3, args);
+    tjs_call_handler(ctx, deliver_fn, 3, args);
 
     JS_FreeValue(ctx, data);
     JS_FreeValue(ctx, ports);
+    JS_FreeValue(ctx, deliver_fn);
 }
 
 static void port_drain(TJSPort *p) {
@@ -565,8 +606,9 @@ static void port_post(TJSMailbox *mb, TJSChannelMsg *m) {
     uv_mutex_unlock(&mb->lock);
 }
 
-/* port.postMessage(value, portHandles, buffers)
- * portHandles: array of native MessagePortHandle objects to transfer.
+/* port.postMessage(value, ports, portHandles, buffers)
+ * ports: array of MessagePort objects to transfer.
+ * portHandles: array of their native MessagePortHandle objects, in the same order.
  * buffers: array of ArrayBuffers to detach (content already cloned).  */
 static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSPort *p = tjs_port_get(ctx, this_val);
@@ -577,17 +619,9 @@ static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, 
         return JS_ThrowTypeError(ctx, "port is detached");
     }
 
-    JSValue value = argv[0];
-    JSValue port_handles = argv[1];
-    JSValue buffers = argv[2];
-
-    int64_t nports = 0;
-    if (JS_IsArray(port_handles)) {
-        JS_GetLength(ctx, port_handles, &nports);
-    }
-    int64_t nbufs = 0;
-    if (JS_IsArray(buffers)) {
-        JS_GetLength(ctx, buffers, &nbufs);
+    int64_t nports = 0, nbufs = 0;
+    if (JS_GetLength(ctx, argv[1], &nports) || JS_GetLength(ctx, argv[3], &nbufs)) {
+        return JS_EXCEPTION;
     }
 
     /* A getter can close or transfer this port. As in the HTML standard, the message
@@ -595,70 +629,80 @@ static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, 
     TJSMailbox *tx = p->tx;
     mailbox_ref(tx);
 
-    JSValue ret = JS_EXCEPTION;
-
-    /* Serialize first so a clone failure transfers nothing. */
-    TJSChannelMsg *m = channel_msg_build(ctx, value);
-    if (!m) {
-        goto out; /* pending exception set by channel_msg_build */
+    /* Snapshot the lists up front: reading an array element can run JS (an
+     * accessor), and between the checks below and the transfer no JS may run, or
+     * it could pin a buffer we are about to free. */
+    int64_t nvals = 2 * nports + nbufs;
+    JSValue *vals = tjs__malloc(sizeof(JSValue) * (nvals + 1));
+    if (!vals) {
+        mailbox_unref(tx);
+        return JS_ThrowOutOfMemory(ctx);
+    }
+    JSValue *ports = vals, *handles = ports + nports, *bufs = handles + nports;
+    for (int64_t i = 0; i < nports; i++) {
+        ports[i] = JS_GetPropertyUint32(ctx, argv[1], (uint32_t) i);
+        handles[i] = JS_GetPropertyUint32(ctx, argv[2], (uint32_t) i);
+    }
+    for (int64_t i = 0; i < nbufs; i++) {
+        bufs[i] = JS_GetPropertyUint32(ctx, argv[3], (uint32_t) i);
     }
 
-    /* Allocate the transfer list before moving any port, so an allocation
-     * failure can't strand a half-transferred port. */
+    TJSChannelMsg *m = channel_msg_build(ctx, argv[0], ports, nports);
+    if (!m) {
+        goto fail;
+    }
+
     if (nports > 0) {
         m->ports = tjs__malloc(sizeof(TJSPortRef) * nports);
         if (!m->ports) {
-            channel_msg_free(m);
             JS_ThrowOutOfMemory(ctx);
-            goto out;
+            goto fail;
         }
     }
 
-    /* Snapshot both lists up front: reading an array element can run JS (an
-     * accessor), and between the immutability check below and the detach no
-     * JS may run, or it could pin a buffer we are about to free. */
-    int64_t nvals = nports + nbufs;
-    JSValue *vals = NULL;
-    if (nvals > 0) {
-        vals = tjs__malloc(sizeof(JSValue) * nvals);
-        if (!vals) {
-            channel_msg_free(m);
-            JS_ThrowOutOfMemory(ctx);
-            goto out;
-        }
-        for (int64_t i = 0; i < nports; i++) {
-            vals[i] = JS_GetPropertyUint32(ctx, port_handles, (uint32_t) i);
-        }
-        for (int64_t i = 0; i < nbufs; i++) {
-            vals[nports + i] = JS_GetPropertyUint32(ctx, buffers, (uint32_t) i);
-        }
-    }
-    JSValue *bufs = vals ? vals + nports : NULL;
-
-    /* Serialization can run user code (getters) that starts a native write,
-     * which pins its buffer by marking it immutable. JS_DetachArrayBuffer
-     * ignores that flag and would free memory the write still reads, so refuse
-     * the whole transfer before anything moves. */
-    bool pinned = false;
-    for (int64_t i = 0; i < nbufs; i++) {
-        if (JS_IsImmutableArrayBuffer(bufs[i]) == 1) {
-            pinned = true;
+    /* Serialization can run user code (getters), so check everything again before
+     * anything moves: either the whole list is transferred or nothing.
+     *
+     * A port may have been closed or transferred. The message refers to the ports by
+     * their position, so none can be left out. */
+    int64_t nlisted = 0;
+    for (; nlisted < nports; nlisted++) {
+        TJSPort *tp = tjs_port_get(ctx, handles[nlisted]);
+        if (!tp) {
             break;
         }
+        if (tp->listed) {
+            JS_ThrowDOMException(ctx, "DataCloneError", "A transferable was listed more than once");
+            break;
+        }
+        if (!port_is_live(tp)) {
+            JS_ThrowDOMException(ctx, "DataCloneError", "A transferred port is detached");
+            break;
+        }
+        tp->listed = true;
+    }
+    for (int64_t i = 0; i < nlisted; i++) {
+        tjs_port_get(ctx, handles[i])->listed = false;
+    }
+    if (nlisted < nports) {
+        goto fail;
     }
 
-    if (!pinned) {
-        for (int64_t i = 0; i < nports; i++) {
-            TJSPort *tp = tjs_port_get(ctx, vals[i]);
-            if (tp && port_is_live(tp)) {
-                port_do_transfer(tp, &m->ports[m->nports++]);
-            }
+    /* A native write may have started, which pins its buffer by marking it immutable.
+     * JS_DetachArrayBuffer ignores that flag and would free memory the write still
+     * reads. */
+    for (int64_t i = 0; i < nbufs; i++) {
+        if (JS_IsImmutableArrayBuffer(bufs[i]) == 1) {
+            JS_ThrowTypeError(ctx, "Cannot transfer an immutable ArrayBuffer");
+            goto fail;
         }
-        for (int64_t i = 0; i < nbufs; i++) {
-            if (JS_IsArrayBuffer(bufs[i])) {
-                JS_DetachArrayBuffer(ctx, bufs[i]);
-            }
-        }
+    }
+
+    for (int64_t i = 0; i < nports; i++) {
+        port_do_transfer(tjs_port_get(ctx, handles[i]), &m->ports[m->nports++]);
+    }
+    for (int64_t i = 0; i < nbufs; i++) {
+        JS_DetachArrayBuffer(ctx, bufs[i]);
     }
 
     for (int64_t i = 0; i < nvals; i++) {
@@ -666,18 +710,21 @@ static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, 
     }
     tjs__free(vals);
 
-    if (pinned) {
-        channel_msg_free(m);
-        JS_ThrowTypeError(ctx, "Cannot transfer an immutable ArrayBuffer");
-        goto out;
-    }
-
     port_post(tx, m);
-    ret = JS_UNDEFINED;
-
-out:
     mailbox_unref(tx);
-    return ret;
+
+    return JS_UNDEFINED;
+
+fail:
+    for (int64_t i = 0; i < nvals; i++) {
+        JS_FreeValue(ctx, vals[i]);
+    }
+    tjs__free(vals);
+    if (m) {
+        channel_msg_free(m);
+    }
+    mailbox_unref(tx);
+    return JS_EXCEPTION;
 }
 
 /* port.start(deliverFn) */
@@ -743,7 +790,7 @@ static JSValue tjs_port_close(JSContext *ctx, JSValue this_val, int argc, JSValu
 }
 
 static const JSCFunctionListEntry tjs_port_proto_funcs[] = {
-    TJS_CFUNC_DEF("postMessage", 3, tjs_port_postmessage),
+    TJS_CFUNC_DEF("postMessage", 4, tjs_port_postmessage),
     TJS_CFUNC_DEF("start", 1, tjs_port_start),
     TJS_CFUNC_DEF("stop", 0, tjs_port_stop),
     TJS_CFUNC_DEF("close", 0, tjs_port_close),
@@ -853,7 +900,7 @@ bool tjs__channel_port_post_error(JSContext *ctx, JSValue port_handle, JSValueCo
     if (!p || !port_is_live(p)) {
         return false;
     }
-    TJSChannelMsg *m = channel_msg_build(ctx, error_obj);
+    TJSChannelMsg *m = channel_msg_build(ctx, error_obj, NULL, 0);
     if (!m) {
         JS_FreeValue(ctx, JS_GetException(ctx));
         return false;
@@ -1035,7 +1082,7 @@ static JSValue tjs_broadcast_postmessage(JSContext *ctx, JSValue this_val, int a
     }
 
     /* Serialize once; deliver an independent copy to every other subscriber. */
-    TJSChannelMsg *src_msg = channel_msg_build(ctx, argv[0]);
+    TJSChannelMsg *src_msg = channel_msg_build(ctx, argv[0], NULL, 0);
     if (!src_msg) {
         return JS_EXCEPTION;
     }
@@ -1085,6 +1132,20 @@ static const JSCFunctionListEntry tjs_broadcast_proto_funcs[] = {
     TJS_CFUNC_DEF("close", 0, tjs_broadcast_close),
 };
 
+/* core.setTransferOnly(object): `object` can't be cloned, only transferred. */
+static JSValue tjs_channel_set_transfer_only(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    JS_SetTransferOnly(ctx, argv[0]);
+    return JS_UNDEFINED;
+}
+
+/* core.setCreatePort(createPort): how to wrap a native port handle in a MessagePort. */
+static JSValue tjs_channel_set_create_port(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    JS_FreeValue(ctx, qrt->builtins.create_port_func);
+    qrt->builtins.create_port_func = JS_DupValue(ctx, argv[0]);
+    return JS_UNDEFINED;
+}
+
 void tjs__mod_channel_init(JSContext *ctx, JSValue ns) {
     JSValue proto;
 
@@ -1104,6 +1165,16 @@ void tjs__mod_channel_init(JSContext *ctx, JSValue ns) {
                               ns,
                               "channelNew",
                               JS_NewCFunction(ctx, tjs_channel_new, "channelNew", 0),
+                              JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx,
+                              ns,
+                              "setCreatePort",
+                              JS_NewCFunction(ctx, tjs_channel_set_create_port, "setCreatePort", 1),
+                              JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx,
+                              ns,
+                              "setTransferOnly",
+                              JS_NewCFunction(ctx, tjs_channel_set_transfer_only, "setTransferOnly", 1),
                               JS_PROP_C_W_E);
     JS_DefinePropertyValueStr(ctx,
                               ns,

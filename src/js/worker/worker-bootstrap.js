@@ -29,7 +29,7 @@ function deliver(data, ports, kind) {
         return;
     }
 
-    self.dispatchEvent(new MessageEvent('message', { data, ports: ports?.map(core.createPort) }));
+    self.dispatchEvent(new MessageEvent('message', { data, ports }));
 }
 
 // As in Node.js, messages wait in the port while there is no listener for them. The

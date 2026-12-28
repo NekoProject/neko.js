@@ -231,6 +231,7 @@ struct TJSRuntime {
         JSValue error_event_ctor;
         JSValue clone_write_func;
         JSValue clone_read_func;
+        JSValue create_port_func;
         JSAtom symbol_iterator;
     } builtins;
     /* Absolute paths of the --preload modules, NULL-terminated. Inherited by Workers. */

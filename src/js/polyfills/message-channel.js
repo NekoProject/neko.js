@@ -40,6 +40,7 @@ class MessagePort extends EventTarget {
 
         super();
 
+        core.setTransferOnly(this);
         this.#handle = handle;
         this.#started = false;
     }
@@ -72,7 +73,7 @@ class MessagePort extends EventTarget {
 
             this.dispatchEvent(new MessageEvent('message', {
                 data,
-                ports: ports?.map(createPort)
+                ports
             }));
         });
     }
@@ -101,6 +102,7 @@ class MessagePort extends EventTarget {
     // `sourcePort` (if any) cannot appear in its own transfer list.
     static postMessageWithTransfer(handle, message, transferOrOptions, sourcePort) {
         const transfer = normalizeTransfer(transferOrOptions);
+        const ports = [];
         const portHandles = [];
         const buffers = [];
         const seen = new Set();
@@ -123,6 +125,7 @@ class MessagePort extends EventTarget {
                     throw new DOMException('A transferred port is detached', 'DataCloneError');
                 }
 
+                ports.push(t);
                 portHandles.push(h);
             } else if (core.isArrayBuffer(t)) {
                 // Also covers buffers pinned by an in-flight native write. The
@@ -145,12 +148,10 @@ class MessagePort extends EventTarget {
         // The native side serializes first, so a clone failure throws before
         // anything is transferred. On success the transferred ports' underlying
         // handles have been neutered, so neuter the JS wrappers too.
-        handle.postMessage(message, portHandles, buffers);
+        handle.postMessage(message, ports, portHandles, buffers);
 
-        for (const t of transfer) {
-            if (t instanceof MessagePort) {
-                MessagePort.#detach(t);
-            }
+        for (const port of ports) {
+            MessagePort.#detach(port);
         }
     }
 }
@@ -204,9 +205,12 @@ class MessageChannel {
     }
 }
 
+// The native side needs the ports of a message before it can read the message, which
+// can refer to them.
+core.setCreatePort(createPort);
+
 // Exposed on the internal core object so the worker bootstrap (a separate bundle)
-// can wrap its side of the worker channel and post with transfers.
-core.createPort = createPort;
+// can post with transfers.
 core.postMessageWithTransfer = postMessageWithTransfer;
 
 Object.defineProperty(globalThis, 'MessagePort', {
@@ -223,4 +227,4 @@ Object.defineProperty(globalThis, 'MessageChannel', {
     value: MessageChannel
 });
 
-export { MessagePort, MessageChannel, createPort, postMessageWithTransfer, DELIVER_MESSAGE_ERROR, DELIVER_ERROR };
+export { MessagePort, MessageChannel, postMessageWithTransfer, DELIVER_MESSAGE_ERROR, DELIVER_ERROR };
