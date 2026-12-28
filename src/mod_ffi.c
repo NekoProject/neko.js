@@ -27,6 +27,7 @@ SOFTWARE.
 
 #include <ffi.h>
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdint.h>
 
 #define TJS_CONST_STRING_DEF(x) JS_PROP_STRING_DEF(#x, x, JS_PROP_ENUMERABLE)
@@ -1330,10 +1331,28 @@ typedef struct {
     JSValue cif;
     JSValue func;
     JSContext *ctx;
+    uv_thread_t thread; /* the one that ctx belongs to */
+    atomic_bool warned;
 } js_ffi_closure;
 
 void js_ffi_closure_invoke(ffi_cif *cif, void *ret, void **args, void *userptr) {
     js_ffi_closure *jscl = (js_ffi_closure *) userptr;
+
+    // Only one thread may use the JS heap, so there is no way to throw here. It is
+    // reported once, since a library may well do this in a loop. Node.js aborts instead.
+    uv_thread_t self = uv_thread_self();
+    if (!uv_thread_equal(&self, &jscl->thread)) {
+        if (cif->rtype->type != FFI_TYPE_VOID) {
+            memset(ret, 0, ffi_type_get_sz(cif->rtype));
+        }
+        if (!atomic_exchange(&jscl->warned, true)) {
+            fprintf(stderr,
+                    "neko:ffi: a JSCallback can only be called on the thread that created it. "
+                    "Its function did not run, and the caller got 0 or NULL.\n");
+        }
+        return;
+    }
+
     JSContext *ctx = jscl->ctx;
     // js_malloc() takes a size of 0 for a failure and throws.
     JSValue *jsargs = cif->nargs > 0 ? js_malloc(ctx, sizeof(JSValue) * cif->nargs) : NULL;
@@ -1408,6 +1427,8 @@ static JSValue js_ffi_closure_create(JSContext *ctx, JSValue this_val, int argc,
     jscl->cif = JS_DupValue(ctx, argv[0]);
     jscl->func = JS_DupValue(ctx, argv[1]);
     jscl->ctx = ctx;
+    jscl->thread = uv_thread_self();
+    atomic_init(&jscl->warned, false);
 
     JS_SetOpaque(obj, jscl);
     return obj;

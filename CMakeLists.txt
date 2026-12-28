@@ -293,6 +293,10 @@ endif()
 add_library(ffi-test SHARED
     tests/fixtures/ffi-test-lib.c
 )
+# Android has the threads in its C library.
+if(NOT WIN32 AND NOT ANDROID)
+    target_link_libraries(ffi-test PRIVATE pthread)
+endif()
 
 # Set consistent output for test libraries across all platforms (including MSVC multi-config)
 set(_tjs_test_libs ffi-test)

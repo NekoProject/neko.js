@@ -550,6 +550,15 @@ declare module 'neko:ffi'{
 
     export function errno(): number;
     export function strerror(err?: number): string;
+    /**
+     * A function pointer for C that calls a JS function.
+     *
+     * Keep it reachable for as long as C might call it, and have C call it only
+     * on the thread that created it: the main thread, or the Worker whose code
+     * did. On any other thread, such as one that a library started, the function
+     * does not run. C gets 0 or NULL as the result, and stderr says so the first
+     * time it happens to a callback.
+     */
     export class JSCallback<RT = unknown, AT extends unknown[] = unknown[]>{
         /**
          * @param rtype - What the function returns to C. With a pointer type,

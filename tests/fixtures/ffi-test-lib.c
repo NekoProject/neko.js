@@ -8,9 +8,19 @@
 #include <stdint.h>
 
 #ifdef _WIN32
+#include <windows.h>
 #define FFI_TEST_EXPORT __declspec(dllexport)
+typedef HANDLE thread_handle;
+#define THREAD_FUNCTION(name) static DWORD WINAPI name(LPVOID arg)
+#define THREAD_START(handle, name) (((handle) = CreateThread(NULL, 0, name, NULL, 0, NULL)) != NULL)
+#define THREAD_JOIN(handle) (WaitForSingleObject(handle, INFINITE), CloseHandle(handle))
 #else
+#include <pthread.h>
 #define FFI_TEST_EXPORT
+typedef pthread_t thread_handle;
+#define THREAD_FUNCTION(name) static void* name(void* arg)
+#define THREAD_START(handle, name) (pthread_create(&(handle), NULL, name, NULL) == 0)
+#define THREAD_JOIN(handle) pthread_join(handle, NULL)
 #endif
 
 FFI_TEST_EXPORT int test_int = 123;
@@ -59,6 +69,45 @@ FFI_TEST_EXPORT int sum_ints(const int values[], int count){
 		total += values[i];
 	}
 	return total;
+}
+
+/* Calls a function on a thread of its own, `count` times, or without an end if that is 0.
+ * stop_thread() waits for the thread and returns the sum of the results. */
+static struct{
+	int (*fun)(int);
+	int count;
+	volatile int stop;
+	int calls;
+	int total;
+	thread_handle handle;
+} worker;
+
+THREAD_FUNCTION(call_from_thread){
+	(void)arg;
+	while(!worker.stop && (worker.count == 0 || worker.calls < worker.count)){
+		worker.total += worker.fun(worker.calls);
+		worker.calls++;
+	}
+	return 0;
+}
+
+FFI_TEST_EXPORT int start_thread(int (*fun)(int), int count){
+	worker.fun = fun;
+	worker.count = count;
+	worker.stop = 0;
+	worker.calls = 0;
+	worker.total = 0;
+	return THREAD_START(worker.handle, call_from_thread) ? 1 : 0;
+}
+
+FFI_TEST_EXPORT int stop_thread(int now){
+	worker.stop = now;
+	THREAD_JOIN(worker.handle);
+	return worker.total;
+}
+
+FFI_TEST_EXPORT int thread_calls(void){
+	return worker.calls;
 }
 
 FFI_TEST_EXPORT int simple_func1(int a){

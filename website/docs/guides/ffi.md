@@ -748,6 +748,13 @@ const getName = new JSCallback(types.pointer, [], () => bufferToPointer(name));
 Keep the `JSCallback` alive for as long as C might call it; if it is garbage
 collected, the function pointer becomes dangling.
 
+C has to call it on the thread that created it: the main thread, or the Worker
+whose code did. A library that calls back from a thread of its own, as many audio
+and event APIs do, can't use a `JSCallback`. The function does not run then, C
+gets 0 or NULL as the result, and a message on stderr says so the first time it
+happens to a callback. Look for a function of the library that you can call
+instead to fetch the events, or one that delivers them on the calling thread.
+
 ### Passing a native function pointer
 
 Sometimes the function pointer C wants is not a JS function but another function
