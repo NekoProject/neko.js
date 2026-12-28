@@ -334,9 +334,12 @@ if (isBundled) {
                     tjs.setImportMap(mapObj, path.dirname(resolvedMapPath));
                 }
 
+                // Before the preloads, which may change the current directory.
+                const entry = /^file:\/\//i.test(filename) ? filename : path.resolve(filename);
+
                 await runPreloads(preloads);
-                core.entryName = /^file:\/\//i.test(filename) ? filename : path.resolve(filename);
-                await core.evalFile(core.entryName);
+                core.entryName = entry;
+                await core.evalFile(entry);
                 dispatchLoad();
             }
         } else if (command === 'serve') {
@@ -368,11 +371,13 @@ if (isBundled) {
                 };
             }
 
+            // Before the preloads, which may change the current directory.
+            const entry = path.resolve(filename);
+
             await runPreloads(preloads);
+            core.entryName = entry;
 
-            core.entryName = path.resolve(filename);
-
-            const mod = await import(core.entryName);
+            const mod = await import(entry);
             const handler = mod.default?.fetch;
 
             if (typeof handler !== 'function') {
