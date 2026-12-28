@@ -2,6 +2,17 @@ import { defineEventAttribute } from './event-target.js';
 
 // Adapted from: https://github.com/denoland/deno/blob/main/ext/web/10_filereader.js
 
+// Events come in tasks of their own. dispatchEvent() runs the microtasks after each listener,
+// so events sent from those would reach the first listener before the second one has seen the
+// event they follow.
+function nextTask() {
+    const { promise, resolve } = Promise.withResolvers();
+
+    setTimeout(resolve, 0);
+
+    return promise;
+}
+
 class FileReader extends EventTarget {
     static EMPTY = 0;
     static LOADING = 1;
@@ -11,8 +22,8 @@ class FileReader extends EventTarget {
     LOADING = 1;
     DONE = 2;
 
-    #aborted = null;
     #error = null;
+    #reader = null; // of the read in progress
     #result = null;
     #readyState = 0;
 
@@ -35,14 +46,9 @@ class FileReader extends EventTarget {
             return;
         }
 
-        if (this.#readyState === this.LOADING) {
-            this.#readyState = this.DONE;
-            this.#result = null;
-        }
-
-        if (this.#aborted !== null) {
-            this.#aborted.aborted = true;
-        }
+        this.#readyState = this.DONE;
+        this.#result = null;
+        this.#reader = null;
 
         this.dispatchEvent(new ProgressEvent('abort', {}));
 
@@ -54,154 +60,102 @@ class FileReader extends EventTarget {
     }
 
     readAsArrayBuffer(blob) {
-        this.#readOperation(blob, { kind: 'ArrayBuffer' });
+        this.#readOperation(blob, bytes => bytes.buffer);
     }
 
     readAsDataURL(blob) {
-        this.#readOperation(blob, { kind: 'DataUrl' });
+        this.#readOperation(blob, bytes => {
+            const mediaType = blob.type || 'application/octet-stream';
+
+            return `data:${mediaType};base64,${bytes.toBase64()}`;
+        });
     }
 
     readAsText(blob, encoding='utf-8') {
-        this.#readOperation(blob, { kind: 'Text', encoding });
+        this.#readOperation(blob, bytes => new TextDecoder(encoding).decode(bytes));
     }
 
-    #readOperation(blob, opts) {
+    #readOperation(blob, packageData) {
         if (this.#readyState === this.LOADING) {
             throw new DOMException('Invalid FileReader state', 'InvalidStateError');
         }
 
+        // First, because it throws if this is not a Blob.
+        const reader = blob.stream().getReader();
+
         this.#readyState = this.LOADING;
         this.#result = null;
         this.#error = null;
+        this.#reader = reader;
 
-        const abortedState = this.#aborted = { aborted: false };
-        const stream = blob.stream();
-        const reader = stream.getReader();
-        const chunks = [];
-        let chunkPromise = reader.read();
-        let isFirstChunk = true;
+        this.#read(reader, blob.size, packageData);
+    }
 
-        (async () => {
-            while (!abortedState.aborted) {
-                try {
-                    const chunk = await chunkPromise;
+    async #read(reader, total, packageData) {
+        let loaded = 0;
+        let result = null;
+        let error = null;
 
-                    if (abortedState.aborted) {
-                        return;
-                    }
+        const fire = type => {
+            this.dispatchEvent(new ProgressEvent(type, { lengthComputable: true, loaded, total }));
+        };
 
-                    if (isFirstChunk) {
-                        queueMicrotask(() => {
-                            if (abortedState.aborted) {
-                                return;
-                            }
+        // Whether abort() was called, after which a listener may have started another read.
+        const isAborted = () => this.#reader !== reader;
 
-                            this.dispatchEvent(new ProgressEvent('loadstart', {}));
-                        });
-                    }
+        await nextTask();
 
-                    isFirstChunk = false;
+        if (isAborted()) {
+            return;
+        }
 
-                    if (!chunk.done && chunk.value instanceof Uint8Array) {
-                        chunks.push(chunk.value);
+        fire('loadstart');
 
-                        const size = chunks.reduce((acc, chunk) => acc + chunk.BYTE_LENGTH, 0);
-                        const ev = this.dispatchEvent(new ProgressEvent('progress', { loaded: size }));
+        try {
+            const bytes = new Uint8Array(total);
 
-                        queueMicrotask(() => {
-                            if (abortedState.aborted) {
-                                return;
-                            }
+            for (;;) {
+                const { done, value } = await reader.read();
 
-                            this.dispatchEvent(ev);
-                        });
-
-                        chunkPromise = reader.read();
-                    } else if (chunk.done === true) {
-                        queueMicrotask(() => {
-                            if (abortedState.aborted) {
-                                return;
-                            }
-
-                            this.#readyState = this.DONE;
-
-                            const size = chunks.reduce((acc, chunk) => acc + chunk.BYTE_LENGTH, 0);
-                            const bytes = new Uint8Array(size);
-                            let offs = 0;
-
-                            for (let i = 0; i < chunks.length; ++i) {
-                                const chunk = chunks[i];
-
-                                bytes.set(chunk, offs);
-                                offs += chunk.BYTE_LENGTH;
-                            }
-
-                            switch (opts.kind) {
-                                case 'ArrayBuffer':
-                                    this.#result = bytes.buffer;
-                                    break;
-
-                                case 'Text': {
-                                    const decoder = new TextDecoder(opts.encoding);
-
-                                    this.#result = decoder.decode(bytes);
-                                    break;
-                                }
-
-                                case 'DataUrl': {
-                                    const mediaType = blob.type || 'application/octet-stream';
-                                    const decoder = new TextDecoder();
-
-                                    this.#result = `data:${mediaType};base64,${btoa(decoder.decode(bytes))}`;
-                                    break;
-                                }
-                            }
-
-                            const ev = new ProgressEvent('load', {
-                                lengthComputable: true,
-                                loaded: size,
-                                total: size,
-                            });
-
-                            this.dispatchEvent(ev);
-
-                            // A new load might be triggered in the event handler.
-
-                            if (this.#readyState !== this.LOADING) {
-                                const ev = new ProgressEvent('loadend', {
-                                    lengthComputable: true,
-                                    loaded: size,
-                                    total: size,
-                                });
-
-                                this.dispatchEvent(ev);
-                            }
-                        });
-
-                        break;
-                    }
-                } catch (e) {
-                    queueMicrotask(() => {
-                        if (abortedState.aborted) {
-                            return;
-                        }
-
-                        this.#readyState = this.DONE;
-                        this.#error = e;
-
-                        this.dispatchEvent(new ProgressEvent('error', {}));
-
-                        // A new load might be triggered in the event handler.
-
-                        if (this.#readyState !== this.LOADING) {
-                            this.dispatchEvent(new ProgressEvent('loadend', {}));
-                        }
-                    });
-
+                if (done) {
                     break;
                 }
+
+                bytes.set(value, loaded);
+                loaded += value.byteLength;
+
+                await nextTask();
+
+                if (isAborted()) {
+                    return;
+                }
+
+                fire('progress');
             }
-        })();
+
+            result = packageData(bytes);
+        } catch (e) {
+            error = e;
+        }
+
+        await nextTask();
+
+        if (isAborted()) {
+            return;
+        }
+
+        this.#readyState = this.DONE;
+        this.#result = result;
+        this.#error = error;
+        this.#reader = null;
+
+        fire(error === null ? 'load' : 'error');
+
+        // A new load might be triggered in the event handler.
+
+        if (this.#readyState !== this.LOADING) {
+            fire('loadend');
+        }
     }
 }
 

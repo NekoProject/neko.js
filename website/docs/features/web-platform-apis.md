@@ -26,7 +26,7 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 | [EventTarget](https://developer.mozilla.org/en-US/docs/Web/API/EventTarget) | |
 | [fetch](https://fetch.spec.whatwg.org/) | See [HTTP connections](#http-connections), [Request headers](#request-headers) and [Integrity](#integrity) |
 | [File](https://developer.mozilla.org/en-US/docs/Web/API/File) | |
-| [FileReader](https://developer.mozilla.org/en-US/docs/Web/API/FileReader) | |
+| [FileReader](https://developer.mozilla.org/en-US/docs/Web/API/FileReader) | `readAsText()` reads UTF-8 only; another encoding ends in an `error` event |
 | [FormData](https://developer.mozilla.org/en-US/docs/Web/API/FormData) | |
 | [Import attributes](../guides/modules.md#import-attributes) | JSON, text, and bytes |
 | [Navigator.userAgentData](https://wicg.github.io/ua-client-hints/#interface) | |
