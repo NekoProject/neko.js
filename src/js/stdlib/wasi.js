@@ -78,10 +78,10 @@ export class WASI {
 
         // The import namespace WAMR sees is opaque (WASI functions are resolved
         // internally). Its only content is a symbol-keyed hook table the
-        // polyfill uses to drive our #private configure/postInstantiate.
+        // polyfill uses to read our #private options and to drive postInstantiate.
         this.#wasiImport = Object.freeze({
             [kWasiHooks]: Object.freeze({
-                configure: nativeModule => this.#configure(nativeModule),
+                getOptions: () => this.#options,
                 postInstantiate: (instance, nativeInstance) => this.#postInstantiate(instance, nativeInstance),
             }),
         });
@@ -89,21 +89,6 @@ export class WASI {
 
     get wasiImport() {
         return this.#wasiImport;
-    }
-
-    // Called before instantiation with the raw native module handle.
-    #configure(nativeModule) {
-        const opts = this.#options;
-
-        wasm.setWasiOptions(
-            nativeModule,
-            opts.args,
-            opts.env,
-            opts.preopens,
-            opts.stdin,
-            opts.stdout,
-            opts.stderr
-        );
     }
 
     // Called after instantiation; stores the raw instance handle so start()

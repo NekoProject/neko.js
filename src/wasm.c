@@ -272,14 +272,6 @@ struct TJSWasmModule {
         uint8_t *bytes;
         size_t size;
     } data;
-    struct {
-        char **argv;
-        uint32_t argc;
-        char **env;
-        uint32_t env_count;
-        char **map_dir_list;
-        uint32_t map_dir_count;
-    } wasi;
     /* WAMR links imported functions once per module and keeps pointers to the
      * attachment and signature of each one, so those belong to the module and
      * are shared by all its instances. The trampoline picks the per-instance
@@ -318,25 +310,6 @@ static void tjs__wasm_module_unref(JSRuntime *rt, TJSWasmModule *m) {
     }
     tjs__wasm_module_free_imports(rt, m);
     js_free_rt(rt, m->data.bytes);
-    /* Free WASI allocations */
-    if (m->wasi.argv) {
-        for (uint32_t i = 0; i < m->wasi.argc; i++) {
-            js_free_rt(rt, m->wasi.argv[i]);
-        }
-        js_free_rt(rt, m->wasi.argv);
-    }
-    if (m->wasi.env) {
-        for (uint32_t i = 0; i < m->wasi.env_count; i++) {
-            js_free_rt(rt, m->wasi.env[i]);
-        }
-        js_free_rt(rt, m->wasi.env);
-    }
-    if (m->wasi.map_dir_list) {
-        for (uint32_t i = 0; i < m->wasi.map_dir_count; i++) {
-            js_free_rt(rt, m->wasi.map_dir_list[i]);
-        }
-        js_free_rt(rt, m->wasi.map_dir_list);
-    }
     js_free_rt(rt, m);
 }
 
@@ -1343,6 +1316,21 @@ exception:
     wasm_runtime_set_exception(wasm_runtime_get_module_inst(exec_env), "imported function threw an exception");
 }
 
+/* What a WASI object gives to one instance, in the form that WAMR takes. */
+typedef struct {
+    char **argv;
+    uint32_t argc;
+    char **env;
+    uint32_t env_count;
+    char **map_dir_list;
+    uint32_t map_dir_count;
+    int64_t stdin_handle;
+    int64_t stdout_handle;
+    int64_t stderr_handle;
+} TJSWasiOptions;
+
+static const TJSWasiOptions tjs__no_wasi_options = { .stdin_handle = -1, .stdout_handle = -1, .stderr_handle = -1 };
+
 /* Convert a non-negative integer fd from JS into a raw host handle for WAMR.
  * Returns true on success; *handle is set to -1 to mean "use the embedder's
  * default stdio" when js_fd is undefined (WAMR reads that as STDIN_FILENO/etc.
@@ -1379,59 +1367,54 @@ static bool tjs__wasi_fd_to_handle(JSContext *ctx, JSValue js_fd, int64_t *handl
     return true;
 }
 
-static JSValue tjs_wasm_setwasioptions(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSWasmModule *m = tjs_wasm_module_get(ctx, argv[0]);
-    if (!m) {
-        return JS_EXCEPTION;
+static void tjs__wasi_free_strings(JSContext *ctx, char **strings, uint32_t count) {
+    for (uint32_t i = 0; strings && i < count; i++) {
+        js_free(ctx, strings[i]);
     }
+    js_free(ctx, strings);
+}
 
-    JSValue js_args = argv[1];
-    JSValue js_env = argv[2];
-    JSValue js_preopens = argv[3];
+static void tjs__wasi_options_free(JSContext *ctx, TJSWasiOptions *options) {
+    tjs__wasi_free_strings(ctx, options->argv, options->argc);
+    tjs__wasi_free_strings(ctx, options->env, options->env_count);
+    tjs__wasi_free_strings(ctx, options->map_dir_list, options->map_dir_count);
+}
 
-    int64_t stdin_handle, stdout_handle, stderr_handle;
-    if (!tjs__wasi_fd_to_handle(ctx, argv[4], &stdin_handle) || !tjs__wasi_fd_to_handle(ctx, argv[5], &stdout_handle) ||
-        !tjs__wasi_fd_to_handle(ctx, argv[6], &stderr_handle)) {
-        return JS_EXCEPTION;
-    }
-
-    char **wasi_argv = NULL;
-    uint32_t wasi_argc = 0;
-    char **wasi_env = NULL;
-    uint32_t wasi_env_count = 0;
-    char **wasi_map_dir_list = NULL;
-    uint32_t wasi_map_dir_count = 0;
-
+static bool tjs__wasi_parse_lists(JSContext *ctx,
+                                  JSValue js_args,
+                                  JSValue js_env,
+                                  JSValue js_preopens,
+                                  TJSWasiOptions *options) {
     /* Parse args array */
     if (JS_IsArray(js_args)) {
         JSValue js_length = JS_GetPropertyStr(ctx, js_args, "length");
         uint64_t len;
         if (JS_ToIndex(ctx, &len, js_length)) {
             JS_FreeValue(ctx, js_length);
-            goto fail;
+            return false;
         }
         JS_FreeValue(ctx, js_length);
 
-        wasi_argv = js_mallocz(ctx, sizeof(*wasi_argv) * (len + 1));
-        if (!wasi_argv) {
-            goto fail;
+        options->argv = js_mallocz(ctx, sizeof(*options->argv) * (len + 1));
+        if (!options->argv) {
+            return false;
         }
-        wasi_argc = (uint32_t) len;
+        options->argc = (uint32_t) len;
 
         for (uint32_t i = 0; i < len; i++) {
             JSValue v = JS_GetPropertyUint32(ctx, js_args, i);
             if (JS_IsException(v)) {
-                goto fail;
+                return false;
             }
             const char *arg_str = JS_ToCString(ctx, v);
             JS_FreeValue(ctx, v);
             if (!arg_str) {
-                goto fail;
+                return false;
             }
-            wasi_argv[i] = js_strdup(ctx, arg_str);
+            options->argv[i] = js_strdup(ctx, arg_str);
             JS_FreeCString(ctx, arg_str);
-            if (!wasi_argv[i]) {
-                goto fail;
+            if (!options->argv[i]) {
+                return false;
             }
         }
     }
@@ -1441,21 +1424,21 @@ static JSValue tjs_wasm_setwasioptions(JSContext *ctx, JSValue this_val, int arg
         JSPropertyEnum *ptab;
         uint32_t plen;
         if (JS_GetOwnPropertyNames(ctx, &ptab, &plen, js_env, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY)) {
-            goto fail;
+            return false;
         }
 
-        wasi_env = js_mallocz(ctx, sizeof(*wasi_env) * (plen + 1));
-        if (!wasi_env) {
+        options->env = js_mallocz(ctx, sizeof(*options->env) * (plen + 1));
+        if (!options->env) {
             JS_FreePropertyEnum(ctx, ptab, plen);
-            goto fail;
+            return false;
         }
-        wasi_env_count = plen;
+        options->env_count = plen;
 
         for (uint32_t i = 0; i < plen; i++) {
             JSValue prop = JS_GetProperty(ctx, js_env, ptab[i].atom);
             if (JS_IsException(prop)) {
                 JS_FreePropertyEnum(ctx, ptab, plen);
-                goto fail;
+                return false;
             }
             const char *key = JS_AtomToCString(ctx, ptab[i].atom);
             const char *value = JS_ToCString(ctx, prop);
@@ -1464,17 +1447,17 @@ static JSValue tjs_wasm_setwasioptions(JSContext *ctx, JSValue this_val, int arg
                 JS_FreeCString(ctx, key);
                 JS_FreeCString(ctx, value);
                 JS_FreePropertyEnum(ctx, ptab, plen);
-                goto fail;
+                return false;
             }
             size_t entry_len = strlen(key) + strlen(value) + 2; /* KEY=VALUE\0 */
-            wasi_env[i] = js_malloc(ctx, entry_len);
-            if (!wasi_env[i]) {
+            options->env[i] = js_malloc(ctx, entry_len);
+            if (!options->env[i]) {
                 JS_FreeCString(ctx, key);
                 JS_FreeCString(ctx, value);
                 JS_FreePropertyEnum(ctx, ptab, plen);
-                goto fail;
+                return false;
             }
-            snprintf(wasi_env[i], entry_len, "%s=%s", key, value);
+            snprintf(options->env[i], entry_len, "%s=%s", key, value);
             JS_FreeCString(ctx, key);
             JS_FreeCString(ctx, value);
         }
@@ -1486,21 +1469,21 @@ static JSValue tjs_wasm_setwasioptions(JSContext *ctx, JSValue this_val, int arg
         JSPropertyEnum *ptab;
         uint32_t plen;
         if (JS_GetOwnPropertyNames(ctx, &ptab, &plen, js_preopens, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY)) {
-            goto fail;
+            return false;
         }
 
-        wasi_map_dir_list = js_mallocz(ctx, sizeof(*wasi_map_dir_list) * (plen + 1));
-        if (!wasi_map_dir_list) {
+        options->map_dir_list = js_mallocz(ctx, sizeof(*options->map_dir_list) * (plen + 1));
+        if (!options->map_dir_list) {
             JS_FreePropertyEnum(ctx, ptab, plen);
-            goto fail;
+            return false;
         }
-        wasi_map_dir_count = plen;
+        options->map_dir_count = plen;
 
         for (uint32_t i = 0; i < plen; i++) {
             JSValue prop = JS_GetProperty(ctx, js_preopens, ptab[i].atom);
             if (JS_IsException(prop)) {
                 JS_FreePropertyEnum(ctx, ptab, plen);
-                goto fail;
+                return false;
             }
             const char *guest_path = JS_AtomToCString(ctx, ptab[i].atom);
             const char *host_path = JS_ToCString(ctx, prop);
@@ -1509,68 +1492,76 @@ static JSValue tjs_wasm_setwasioptions(JSContext *ctx, JSValue this_val, int arg
                 JS_FreeCString(ctx, guest_path);
                 JS_FreeCString(ctx, host_path);
                 JS_FreePropertyEnum(ctx, ptab, plen);
-                goto fail;
+                return false;
             }
             /* Format: guest_path::host_path */
             size_t entry_len = strlen(guest_path) + strlen(host_path) + 3; /* guest::host\0 */
-            wasi_map_dir_list[i] = js_malloc(ctx, entry_len);
-            if (!wasi_map_dir_list[i]) {
+            options->map_dir_list[i] = js_malloc(ctx, entry_len);
+            if (!options->map_dir_list[i]) {
                 JS_FreeCString(ctx, guest_path);
                 JS_FreeCString(ctx, host_path);
                 JS_FreePropertyEnum(ctx, ptab, plen);
-                goto fail;
+                return false;
             }
-            snprintf(wasi_map_dir_list[i], entry_len, "%s::%s", guest_path, host_path);
+            snprintf(options->map_dir_list[i], entry_len, "%s::%s", guest_path, host_path);
             JS_FreeCString(ctx, guest_path);
             JS_FreeCString(ctx, host_path);
         }
         JS_FreePropertyEnum(ctx, ptab, plen);
     }
 
-    /* Call WAMR to set WASI args - must happen before instantiate */
+    return true;
+}
+
+/* `js_options` has args, env, preopens, stdin, stdout and stderr, or is undefined for an
+ * instance without WASI. */
+static bool tjs__wasi_options_init(JSContext *ctx, JSValue js_options, TJSWasiOptions *options) {
+    *options = tjs__no_wasi_options;
+
+    if (JS_IsUndefined(js_options)) {
+        return true;
+    }
+
+    JSValue js_args = JS_GetPropertyStr(ctx, js_options, "args");
+    JSValue js_env = JS_GetPropertyStr(ctx, js_options, "env");
+    JSValue js_preopens = JS_GetPropertyStr(ctx, js_options, "preopens");
+    JSValue js_stdin = JS_GetPropertyStr(ctx, js_options, "stdin");
+    JSValue js_stdout = JS_GetPropertyStr(ctx, js_options, "stdout");
+    JSValue js_stderr = JS_GetPropertyStr(ctx, js_options, "stderr");
+
+    bool ok = !JS_HasException(ctx) && tjs__wasi_fd_to_handle(ctx, js_stdin, &options->stdin_handle) &&
+              tjs__wasi_fd_to_handle(ctx, js_stdout, &options->stdout_handle) &&
+              tjs__wasi_fd_to_handle(ctx, js_stderr, &options->stderr_handle) &&
+              tjs__wasi_parse_lists(ctx, js_args, js_env, js_preopens, options);
+
+    JS_FreeValue(ctx, js_args);
+    JS_FreeValue(ctx, js_env);
+    JS_FreeValue(ctx, js_preopens);
+    JS_FreeValue(ctx, js_stdin);
+    JS_FreeValue(ctx, js_stdout);
+    JS_FreeValue(ctx, js_stderr);
+
+    if (!ok) {
+        tjs__wasi_options_free(ctx, options);
+    }
+    return ok;
+}
+
+/* WAMR keeps the pointers in the module until the next call, but only copies from them
+ * when it instantiates the module. */
+static void tjs__wasi_options_set(TJSWasmModule *m, const TJSWasiOptions *options) {
     wasm_runtime_set_wasi_args_ex(m->module,
                                   NULL,
                                   0, /* dir_list - not used, we use map_dir_list */
-                                  (const char **) wasi_map_dir_list,
-                                  wasi_map_dir_count,
-                                  (const char **) wasi_env,
-                                  wasi_env_count,
-                                  wasi_argv,
-                                  (int) wasi_argc,
-                                  stdin_handle,
-                                  stdout_handle,
-                                  stderr_handle);
-
-    /* Store allocations in module struct for cleanup */
-    m->wasi.argv = wasi_argv;
-    m->wasi.argc = wasi_argc;
-    m->wasi.env = wasi_env;
-    m->wasi.env_count = wasi_env_count;
-    m->wasi.map_dir_list = wasi_map_dir_list;
-    m->wasi.map_dir_count = wasi_map_dir_count;
-
-    return JS_UNDEFINED;
-
-fail:
-    if (wasi_argv) {
-        for (uint32_t i = 0; i < wasi_argc; i++) {
-            js_free(ctx, wasi_argv[i]);
-        }
-        js_free(ctx, wasi_argv);
-    }
-    if (wasi_env) {
-        for (uint32_t i = 0; i < wasi_env_count; i++) {
-            js_free(ctx, wasi_env[i]);
-        }
-        js_free(ctx, wasi_env);
-    }
-    if (wasi_map_dir_list) {
-        for (uint32_t i = 0; i < wasi_map_dir_count; i++) {
-            js_free(ctx, wasi_map_dir_list[i]);
-        }
-        js_free(ctx, wasi_map_dir_list);
-    }
-    return JS_EXCEPTION;
+                                  (const char **) options->map_dir_list,
+                                  options->map_dir_count,
+                                  (const char **) options->env,
+                                  options->env_count,
+                                  options->argv,
+                                  (int) options->argc,
+                                  options->stdin_handle,
+                                  options->stdout_handle,
+                                  options->stderr_handle);
 }
 
 static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
@@ -2207,7 +2198,7 @@ static void tjs__wasm_clear_tables(JSContext *ctx, TJSWasmInstance *inst) {
 }
 
 /*
- * buildInstance(module, funcDescs, globals, memory, tables)
+ * buildInstance(module, funcDescs, globals, memory, tables, wasiOptions)
  *
  * funcDescs is an array of { module: string, name: string, func: Function }.
  *
@@ -2220,13 +2211,10 @@ static void tjs__wasm_clear_tables(JSContext *ctx, TJSWasmInstance *inst) {
  * memory is the native Memory to import, or undefined.
  *
  * tables has the native Table for each table import, by position, or undefined.
+ *
+ * wasiOptions is what tjs__wasi_options_init takes.
  */
-static JSValue tjs_wasm_buildinstance(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSWasmModule *m = tjs_wasm_module_get(ctx, argv[0]);
-    if (!m) {
-        return JS_EXCEPTION;
-    }
-
+static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const TJSWasiOptions *wasi, JSValue *argv) {
     JSValue arr = argv[1];
     JSValue js_length = JS_GetPropertyStr(ctx, arr, "length");
     uint64_t total;
@@ -2343,6 +2331,7 @@ static JSValue tjs_wasm_buildinstance(JSContext *ctx, JSValue this_val, int argc
     }
     module->host_func_ref_base = i->func_ref_base;
     module->host_runs_start = true;
+    tjs__wasi_options_set(m, wasi);
 
     /* An element segment can overwrite the last reference to a value. That is freed
      * afterwards, not while WAMR is at work. */
@@ -2350,6 +2339,7 @@ static JSValue tjs_wasm_buildinstance(JSContext *ctx, JSValue this_val, int argc
     i->module_inst = wasm_runtime_instantiate(m->module, stack_size, 0, error_buf, sizeof(error_buf));
     tjs__wasm_end_call(ctx);
 
+    tjs__wasi_options_set(m, &tjs__no_wasi_options);
     if (memory_type) {
         memory_type->host_memory = NULL;
     }
@@ -2397,6 +2387,22 @@ static JSValue tjs_wasm_buildinstance(JSContext *ctx, JSValue this_val, int argc
         return err;
     }
 
+    return obj;
+}
+
+static JSValue tjs_wasm_buildinstance(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSWasmModule *m = tjs_wasm_module_get(ctx, argv[0]);
+    if (!m) {
+        return JS_EXCEPTION;
+    }
+
+    TJSWasiOptions wasi;
+    if (!tjs__wasi_options_init(ctx, argv[5], &wasi)) {
+        return JS_EXCEPTION;
+    }
+
+    JSValue obj = tjs__wasm_build_instance(ctx, m, &wasi, argv);
+    tjs__wasi_options_free(ctx, &wasi);
     return obj;
 }
 
@@ -3205,7 +3211,7 @@ static JSValue tjs_wasm_validate(JSContext *ctx, JSValue this_val, int argc, JSV
 }
 
 static const JSCFunctionListEntry tjs_wasm_funcs[] = {
-    TJS_CFUNC_DEF("buildInstance", 5, tjs_wasm_buildinstance),
+    TJS_CFUNC_DEF("buildInstance", 6, tjs_wasm_buildinstance),
     TJS_CFUNC_DEF("callFuncByIndex", 3, tjs_wasm_callfuncbyindex),
     TJS_CFUNC_DEF("getFuncIndex", 2, tjs_wasm_getfuncindex),
     TJS_CFUNC_DEF("getFuncWrapper", 2, tjs_wasm_getfuncwrapper),
@@ -3227,7 +3233,6 @@ static const JSCFunctionListEntry tjs_wasm_funcs[] = {
     TJS_CFUNC_DEF("runWasiStart", 1, tjs_wasm_runwasistart),
     TJS_CFUNC_DEF("setFuncWrapper", 3, tjs_wasm_setfuncwrapper),
     TJS_CFUNC_DEF("setGlobal", 3, tjs_wasm_setglobal),
-    TJS_CFUNC_DEF("setWasiOptions", 7, tjs_wasm_setwasioptions),
     TJS_CFUNC_DEF("tableFill", 5, tjs_wasm_tablefill),
     TJS_CFUNC_DEF("tableGet", 2, tjs_wasm_tableget),
     TJS_CFUNC_DEF("tableGrow", 4, tjs_wasm_tablegrow),

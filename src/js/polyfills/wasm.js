@@ -150,9 +150,9 @@ function toUnsignedLong(value, where) {
     return number >>> 0;
 }
 
-function buildInstance(mod, funcDescs, globals, memory, tables) {
+function buildInstance(mod, funcDescs, globals, memory, tables, wasiOptions) {
     try {
-        return wasm.buildInstance(mod, funcDescs, globals, memory, tables);
+        return wasm.buildInstance(mod, funcDescs, globals, memory, tables, wasiOptions);
     } catch (e) {
         if (e.wasmError) {
             throw getWasmError(e);
@@ -239,15 +239,13 @@ class Instance {
     constructor(module, importObject = {}) {
         const nativeModule = getNativeModule(module);
 
-        // Detect a WASI import via its symbol-keyed hook table and configure it
-        // before instantiation.
+        // Detect a WASI import via its symbol-keyed hook table.
         let wasiHooks = null;
 
         for (const ns of Object.values(importObject)) {
             const hooks = getWasiHooks(ns);
 
             if (hooks) {
-                hooks.configure(nativeModule);
                 wasiHooks = hooks;
                 break;
             }
@@ -323,7 +321,7 @@ class Instance {
         }
 
         const instance = buildInstance(nativeModule, funcDescs, globals, memory && getNativeMemory(memory),
-            nativeTables);
+            nativeTables, wasiHooks?.getOptions());
 
         if (wasiHooks) {
             wasiHooks.postInstantiate(this, instance);
