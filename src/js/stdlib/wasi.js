@@ -33,7 +33,8 @@ export class WASI {
     #options;
     #version;
     #returnOnExit;
-    #nativeInstance = null;
+    // The native instance of every WebAssembly.Instance that was created with our imports.
+    #nativeInstances = new WeakMap();
     #wasiImport;
 
     constructor(options = {}) {
@@ -81,7 +82,7 @@ export class WASI {
         this.#wasiImport = Object.freeze({
             [kWasiHooks]: Object.freeze({
                 configure: nativeModule => this.#configure(nativeModule),
-                postInstantiate: nativeInstance => this.#postInstantiate(nativeInstance),
+                postInstantiate: (instance, nativeInstance) => this.#postInstantiate(instance, nativeInstance),
             }),
         });
     }
@@ -107,8 +108,8 @@ export class WASI {
 
     // Called after instantiation; stores the raw instance handle so start()
     // can drive _start() natively.
-    #postInstantiate(nativeInstance) {
-        this.#nativeInstance = nativeInstance;
+    #postInstantiate(instance, nativeInstance) {
+        this.#nativeInstances.set(instance, nativeInstance);
     }
 
     getImportObject() {
@@ -124,14 +125,16 @@ export class WASI {
             throw new TypeError('WASI entrypoint not found');
         }
 
-        if (!this.#nativeInstance) {
+        const nativeInstance = this.#nativeInstances.get(instance);
+
+        if (!nativeInstance) {
             throw new Error('WASI was not bound to this instance; ' +
                 'pass wasi.getImportObject() or wasi.wasiImport to WebAssembly.Instance');
         }
 
         this.#started = true;
 
-        const code = wasm.runWasiStart(this.#nativeInstance);
+        const code = wasm.runWasiStart(nativeInstance);
 
         if (this.#returnOnExit) {
             return code;

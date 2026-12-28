@@ -326,7 +326,7 @@ class Instance {
             nativeTables);
 
         if (wasiHooks) {
-            wasiHooks.postInstantiate(instance);
+            wasiHooks.postInstantiate(this, instance);
         }
 
         const _exports = Module.exports(module);
