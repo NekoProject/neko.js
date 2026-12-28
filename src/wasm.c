@@ -153,6 +153,10 @@ struct TJSWasmInstance {
     JSContext *ctx;
     JSValue *import_funcs;
     uint32_t import_count;
+    /* Native Globals whose storage this instance uses, indexed like WAMR's
+     * import_globals (JS_UNDEFINED where it has a copy of the value). */
+    JSValue *import_globals;
+    uint32_t import_global_count;
     bool has_pending_exception;
     JSValue pending_exception;
     /* externref: JSValues boxed for WAMR's externref map */
@@ -182,6 +186,10 @@ static void tjs_wasm_instance_finalizer(JSRuntime *rt, JSValue val) {
             JS_FreeValueRT(rt, i->import_funcs[j]);
         }
         js_free_rt(rt, i->import_funcs);
+        for (uint32_t j = 0; j < i->import_global_count; j++) {
+            JS_FreeValueRT(rt, i->import_globals[j]);
+        }
+        js_free_rt(rt, i->import_globals);
         if (i->has_pending_exception) {
             JS_FreeValueRT(rt, i->pending_exception);
         }
@@ -203,6 +211,9 @@ static void tjs_wasm_instance_mark(JSRuntime *rt, JSValue val, JS_MarkFunc *mark
         for (uint32_t j = 0; j < i->import_count; j++) {
             JS_MarkValue(rt, i->import_funcs[j], mark_func);
         }
+        for (uint32_t j = 0; j < i->import_global_count; j++) {
+            JS_MarkValue(rt, i->import_globals[j], mark_func);
+        }
         if (i->has_pending_exception) {
             JS_MarkValue(rt, i->pending_exception, mark_func);
         }
@@ -219,6 +230,47 @@ static JSClassDef tjs_wasm_instance_class = {
     "Instance",
     .finalizer = tjs_wasm_instance_finalizer,
     .gc_mark = tjs_wasm_instance_mark,
+};
+
+/* Storage of a Global that JS created. WAMR finds the value of an imported
+ * global through the module instance and the global instance that define it, so
+ * this stands in for both. WAMR only reads the global_data of the former and
+ * the data_offset of the latter. */
+typedef struct {
+    WASMModuleInstance module_inst;
+    WASMGlobalInstance global;
+    WASMValue value;
+} TJSWasmHostGlobal;
+
+typedef struct {
+    WASMModuleInstance *module_inst;
+    WASMGlobalInstance *global;
+    /* Owner of the two above: the Instance that exports the global, or `host`
+     * for one that JS created. */
+    JSValue instance;
+    TJSWasmHostGlobal *host;
+} TJSWasmGlobal;
+
+static void tjs_wasm_global_finalizer(JSRuntime *rt, JSValue val) {
+    TJSWasmGlobal *g = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_WASM_GLOBAL));
+    if (g) {
+        JS_FreeValueRT(rt, g->instance);
+        js_free_rt(rt, g->host);
+        js_free_rt(rt, g);
+    }
+}
+
+static void tjs_wasm_global_mark(JSRuntime *rt, JSValue val, JS_MarkFunc *mark_func) {
+    TJSWasmGlobal *g = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_WASM_GLOBAL));
+    if (g) {
+        JS_MarkValue(rt, g->instance, mark_func);
+    }
+}
+
+static JSClassDef tjs_wasm_global_class = {
+    "Global",
+    .finalizer = tjs_wasm_global_finalizer,
+    .gc_mark = tjs_wasm_global_mark,
 };
 
 static JSValue tjs_new_wasm_module(JSContext *ctx) {
@@ -268,6 +320,61 @@ static JSValue tjs_new_wasm_instance(JSContext *ctx) {
 
 static TJSWasmInstance *tjs_wasm_instance_get(JSContext *ctx, JSValue obj) {
     return JS_GetOpaque2(ctx, obj, tjs__class_id(ctx, TJS_CLASS_WASM_INSTANCE));
+}
+
+static JSValue tjs_new_wasm_global(JSContext *ctx) {
+    TJSWasmGlobal *g;
+    JSValue obj;
+
+    obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_WASM_GLOBAL));
+    if (JS_IsException(obj)) {
+        return obj;
+    }
+
+    g = js_mallocz(ctx, sizeof(*g));
+    if (!g) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+
+    g->instance = JS_UNDEFINED;
+
+    JS_SetOpaque(obj, g);
+    return obj;
+}
+
+static TJSWasmGlobal *tjs_wasm_global_get(JSContext *ctx, JSValue obj) {
+    return JS_GetOpaque2(ctx, obj, tjs__class_id(ctx, TJS_CLASS_WASM_GLOBAL));
+}
+
+static uint8_t *tjs__wasm_global_data(const TJSWasmGlobal *g) {
+    return g->module_inst->global_data + g->global->data_offset;
+}
+
+typedef struct {
+    uint8_t type;
+    wasm_valkind_t kind;
+    const char *name;
+} TJSWasmValueType;
+
+static const TJSWasmValueType tjs__wasm_value_types[] = {
+    { VALUE_TYPE_I32, WASM_I32, "i32" },
+    { VALUE_TYPE_I64, WASM_I64, "i64" },
+    { VALUE_TYPE_F32, WASM_F32, "f32" },
+    { VALUE_TYPE_F64, WASM_F64, "f64" },
+    { VALUE_TYPE_V128, WASM_V128, "v128" },
+    { VALUE_TYPE_EXTERNREF, WASM_EXTERNREF, "externref" },
+    { VALUE_TYPE_FUNCREF, WASM_FUNCREF, "funcref" },
+};
+
+static const TJSWasmValueType *tjs__wasm_value_type(uint8_t type) {
+    for (size_t i = 0; i < countof(tjs__wasm_value_types); i++) {
+        if (tjs__wasm_value_types[i].type == type) {
+            return &tjs__wasm_value_types[i];
+        }
+    }
+    /* WAMR doesn't load a module with any other type. */
+    abort();
 }
 
 JSValue tjs_throw_wasm_error(JSContext *ctx, const char *name, const char *msg) {
@@ -1160,10 +1267,74 @@ done:
     return ok;
 }
 
+/* Hand WAMR the global imports of the instance that is about to be created. It
+ * keeps them in the module, but reads them before it runs any code, so a start
+ * function that instantiates the module again doesn't affect this instance.
+ * Every field is written each time: the pointers of the previous instantiation
+ * may be dangling by now. */
+static bool tjs__wasm_link_globals(JSContext *ctx, TJSWasmModule *m, TJSWasmInstance *inst, JSValue globals) {
+    WASMModule *module = (WASMModule *) m->module;
+    uint32_t n = module->import_global_count;
+
+    if (n == 0) {
+        return true;
+    }
+
+    inst->import_globals = js_malloc(ctx, sizeof(*inst->import_globals) * n);
+    if (!inst->import_globals) {
+        return false;
+    }
+    for (uint32_t j = 0; j < n; j++) {
+        inst->import_globals[j] = JS_UNDEFINED;
+    }
+    inst->import_global_count = n;
+
+    for (uint32_t j = 0; j < n; j++) {
+        WASMGlobalImport *imp = &module->import_globals[j].u.global;
+        JSValue val = JS_GetPropertyUint32(ctx, globals, j);
+        if (JS_IsException(val)) {
+            return false;
+        }
+
+        imp->is_linked = !JS_IsUndefined(val);
+        imp->host_module_inst = NULL;
+        imp->host_global_inst = NULL;
+
+        if (JS_IsObject(val)) {
+            TJSWasmGlobal *g = tjs_wasm_global_get(ctx, val);
+            CHECK_NOT_NULL(g);
+            /* Anything else would access memory out of bounds. */
+            CHECK_EQ(g->global->type, imp->type.val_type);
+            CHECK_EQ(g->global->is_mutable, imp->type.is_mutable);
+            if (imp->type.is_mutable) {
+                imp->host_module_inst = g->module_inst;
+                imp->host_global_inst = g->global;
+                inst->import_globals[j] = val;
+                continue;
+            }
+            memcpy(&imp->global_data_linked, tjs__wasm_global_data(g), wasm_value_type_size(imp->type.val_type));
+        } else if (JS_IsNumber(val) || JS_IsBigInt(val)) {
+            wasm_val_t v;
+            CHECK(!imp->type.is_mutable);
+            CHECK(tjs__js_to_wasm_val(ctx, val, tjs__wasm_value_type(imp->type.val_type)->kind, &v));
+            memcpy(&imp->global_data_linked, &v.of, wasm_value_type_size(imp->type.val_type));
+        }
+        JS_FreeValue(ctx, val);
+    }
+
+    return true;
+}
+
 /*
- * buildInstance(module, funcDescs)
+ * buildInstance(module, funcDescs, globals)
  *
  * funcDescs is an array of { module: string, name: string, func: Function }.
+ *
+ * globals has an entry for each global import, by position:
+ *  - a native Global of exactly the declared type: shared if it's mutable, copied if not;
+ *  - a number or BigInt: the value of an immutable import;
+ *  - null: a reference type, which cannot be passed yet;
+ *  - undefined: JS has nothing for it, and WAMR fails to link it.
  */
 static JSValue tjs_wasm_buildinstance(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSWasmModule *m = tjs_wasm_module_get(ctx, argv[0]);
@@ -1270,6 +1441,11 @@ static JSValue tjs_wasm_buildinstance(JSContext *ctx, JSValue this_val, int argc
     wasm_runtime_resolve_symbols(m->module);
     uv_mutex_unlock(&tjs__wasm_native_lock);
 
+    if (!tjs__wasm_link_globals(ctx, m, i, argv[2])) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+
     // Instantiate the module. Saved and restored, since a start function can
     // call into JS which instantiates the same module again.
     TJSWasmInstance *prev_instantiating = m->instantiating;
@@ -1310,113 +1486,6 @@ static JSValue tjs_wasm_buildinstance(JSContext *ctx, JSValue this_val, int argc
 #endif
 
     return obj;
-}
-
-/*
- * resolveGlobalImports(module, globalDescs)
- *
- * globalDescs is an array of { module: string, name: string, value: number|bigint, type: string, mutable: bool }
- * Directly sets the global value on the module's internal import structures.
- */
-static JSValue tjs_wasm_resolveglobalimports(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSWasmModule *m = tjs_wasm_module_get(ctx, argv[0]);
-    if (!m) {
-        return JS_EXCEPTION;
-    }
-
-    JSValue arr = argv[1];
-    JSValue js_length = JS_GetPropertyStr(ctx, arr, "length");
-    uint64_t total;
-    if (JS_ToIndex(ctx, &total, js_length)) {
-        JS_FreeValue(ctx, js_length);
-        return JS_EXCEPTION;
-    }
-    JS_FreeValue(ctx, js_length);
-
-    if (total == 0) {
-        return JS_UNDEFINED;
-    }
-
-    WASMModule *wasm_module = (WASMModule *) m->module;
-
-    for (uint64_t i = 0; i < total; i++) {
-        JSValue item = JS_GetPropertyUint32(ctx, arr, (uint32_t) i);
-        if (JS_IsException(item)) {
-            return JS_EXCEPTION;
-        }
-
-        JSValue js_mod = JS_GetPropertyStr(ctx, item, "module");
-        JSValue js_name = JS_GetPropertyStr(ctx, item, "name");
-        JSValue js_value = JS_GetPropertyStr(ctx, item, "value");
-        JS_FreeValue(ctx, item);
-
-        const char *mod_name = JS_ToCString(ctx, js_mod);
-        const char *field_name = JS_ToCString(ctx, js_name);
-        JS_FreeValue(ctx, js_mod);
-        JS_FreeValue(ctx, js_name);
-
-        if (!mod_name || !field_name) {
-            JS_FreeCString(ctx, mod_name);
-            JS_FreeCString(ctx, field_name);
-            JS_FreeValue(ctx, js_value);
-            return JS_EXCEPTION;
-        }
-
-        /* Find matching import global in the module */
-        bool found = false;
-        for (uint32_t j = 0; j < wasm_module->import_global_count; j++) {
-            WASMGlobalImport *gi = &wasm_module->import_globals[j].u.global;
-            if (strcmp(gi->module_name, mod_name) == 0 && strcmp(gi->field_name, field_name) == 0) {
-                /* Set the value based on type */
-                switch (gi->type.val_type) {
-                    case VALUE_TYPE_I32: {
-                        int32_t v;
-                        JS_ToInt32(ctx, &v, js_value);
-                        gi->global_data_linked.i32 = v;
-                        break;
-                    }
-                    case VALUE_TYPE_I64: {
-                        int64_t v;
-                        if (JS_ToBigInt64(ctx, &v, js_value)) {
-                            JS_FreeValue(ctx, JS_GetException(ctx));
-                            int32_t i32;
-                            JS_ToInt32(ctx, &i32, js_value);
-                            v = i32;
-                        }
-                        gi->global_data_linked.i64 = v;
-                        break;
-                    }
-                    case VALUE_TYPE_F32: {
-                        double f64;
-                        JS_ToFloat64(ctx, &f64, js_value);
-                        gi->global_data_linked.f32 = (float) f64;
-                        break;
-                    }
-                    case VALUE_TYPE_F64: {
-                        double f64;
-                        JS_ToFloat64(ctx, &f64, js_value);
-                        gi->global_data_linked.f64 = f64;
-                        break;
-                    }
-                    default:
-                        break;
-                }
-                gi->is_linked = true;
-                found = true;
-                break;
-            }
-        }
-
-        JS_FreeCString(ctx, mod_name);
-        JS_FreeCString(ctx, field_name);
-        JS_FreeValue(ctx, js_value);
-
-        if (!found) {
-            return tjs_throw_wasm_error(ctx, "LinkError", "imported global not found in module");
-        }
-    }
-
-    return JS_UNDEFINED;
 }
 
 static JSValue tjs_wasm_parsemodule(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -1552,199 +1621,233 @@ static JSValue tjs_wasm_growmemory(JSContext *ctx, JSValue this_val, int argc, J
     return JS_NewUint32(ctx, (uint32_t) old_pages);
 }
 
-static JSValue tjs_wasm_getglobal(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+/* newGlobal(type, value): the storage of a mutable numeric Global that JS created. */
+static JSValue tjs_wasm_newglobal(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    const char *name = JS_ToCString(ctx, argv[0]);
+    if (!name) {
+        return JS_EXCEPTION;
+    }
+    const TJSWasmValueType *type = NULL;
+    for (size_t j = 0; j < countof(tjs__wasm_value_types); j++) {
+        if (strcmp(tjs__wasm_value_types[j].name, name) == 0) {
+            type = &tjs__wasm_value_types[j];
+            break;
+        }
+    }
+    JS_FreeCString(ctx, name);
+    CHECK_NOT_NULL(type);
+
+    wasm_val_t val;
+    if (!tjs__js_to_wasm_val(ctx, argv[1], type->kind, &val)) {
+        return JS_EXCEPTION;
+    }
+
+    JSValue obj = tjs_new_wasm_global(ctx);
+    if (JS_IsException(obj)) {
+        return obj;
+    }
+
+    TJSWasmGlobal *g = tjs_wasm_global_get(ctx, obj);
+    g->host = js_mallocz(ctx, sizeof(*g->host));
+    if (!g->host) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    memcpy(&g->host->value, &val.of, wasm_value_type_size(type->type));
+    g->host->global.type = type->type;
+    g->host->global.is_mutable = true;
+    g->host->module_inst.global_data = (uint8_t *) &g->host->value;
+    g->module_inst = &g->host->module_inst;
+    g->global = &g->host->global;
+
+    return obj;
+}
+
+/* Index of an exported global among those of the module, where the imported ones come first. */
+static bool tjs__wasm_get_export_global_index(JSContext *ctx, TJSWasmInstance *i, JSValue js_name, uint32_t *p_idx) {
+    const char *name = JS_ToCString(ctx, js_name);
+    if (!name) {
+        return false;
+    }
+
+    WASMModule *module = (WASMModule *) i->module->module;
+    bool found = false;
+    for (uint32_t j = 0; !found && j < module->export_count; j++) {
+        WASMExport *exp = &module->exports[j];
+        if (exp->kind == EXPORT_KIND_GLOBAL && strcmp(exp->name, name) == 0) {
+            *p_idx = exp->index;
+            found = true;
+        }
+    }
+    JS_FreeCString(ctx, name);
+
+    if (!found) {
+        tjs_throw_wasm_error(ctx, "RuntimeError", "global not found");
+    }
+    return found;
+}
+
+/* getInstanceGlobal(instance, name): a global that the instance exports and defines itself. */
+static JSValue tjs_wasm_getinstanceglobal(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSWasmInstance *i = tjs_wasm_instance_get(ctx, argv[0]);
     if (!i) {
         return JS_EXCEPTION;
     }
 
-    const char *name = JS_ToCString(ctx, argv[1]);
-    if (!name) {
+    uint32_t idx;
+    if (!tjs__wasm_get_export_global_index(ctx, i, argv[1], &idx)) {
         return JS_EXCEPTION;
     }
 
-    wasm_global_inst_t global_inst;
-    if (!wasm_runtime_get_export_global_inst(i->module_inst, name, &global_inst)) {
-        JS_FreeCString(ctx, name);
-        return tjs_throw_wasm_error(ctx, "RuntimeError", "global not found");
+    JSValue obj = tjs_new_wasm_global(ctx);
+    if (JS_IsException(obj)) {
+        return obj;
     }
-    JS_FreeCString(ctx, name);
 
-    switch (global_inst.kind) {
-        case WASM_I32:
-        case WASM_I64:
-        case WASM_F32:
-        case WASM_F64: {
-            wasm_val_t val;
-            val.kind = global_inst.kind;
-            switch (global_inst.kind) {
-                case WASM_I32:
-                    memcpy(&val.of.i32, global_inst.global_data, sizeof(val.of.i32));
-                    break;
-                case WASM_I64:
-                    memcpy(&val.of.i64, global_inst.global_data, sizeof(val.of.i64));
-                    break;
-                case WASM_F32:
-                    memcpy(&val.of.f32, global_inst.global_data, sizeof(val.of.f32));
-                    break;
-                case WASM_F64:
-                    memcpy(&val.of.f64, global_inst.global_data, sizeof(val.of.f64));
-                    break;
-                default:
-                    break;
-            }
-            return tjs__wasm_val_to_js(ctx, &val);
+    TJSWasmGlobal *g = tjs_wasm_global_get(ctx, obj);
+    g->module_inst = (WASMModuleInstance *) i->module_inst;
+    g->global = &g->module_inst->e->globals[idx];
+    g->instance = JS_DupValue(ctx, argv[0]);
+    /* The storage of one that it shares belongs to somebody else. */
+    CHECK_NULL(g->global->import_global_inst);
+
+    return obj;
+}
+
+static JSValue tjs_wasm_getglobal(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSWasmGlobal *g = tjs_wasm_global_get(ctx, argv[0]);
+    if (!g) {
+        return JS_EXCEPTION;
+    }
+
+    const void *data = tjs__wasm_global_data(g);
+
+    switch (g->global->type) {
+        case VALUE_TYPE_EXTERNREF: {
+            uint32_t idx = *(const uint32_t *) data;
+            return JS_DupValue(ctx, tjs__externref_unbox(tjs_wasm_instance_get(ctx, g->instance), idx));
         }
-        case WASM_EXTERNREF: {
-            uint32_t idx = *(uint32_t *) global_inst.global_data;
-            return JS_DupValue(ctx, tjs__externref_unbox(i, idx));
-        }
-        case WASM_FUNCREF: {
-            uint32_t idx = *(uint32_t *) global_inst.global_data;
+        case VALUE_TYPE_FUNCREF: {
+            uint32_t idx = *(const uint32_t *) data;
             if (idx == (uint32_t) NULL_REF) {
                 return JS_NULL;
             }
             /* Return the function index; the JS layer wraps it as a callable. */
             return JS_NewUint32(ctx, idx);
         }
-        default:
+        case VALUE_TYPE_V128:
             return JS_UNDEFINED;
+        default: {
+            wasm_val_t val = { .kind = tjs__wasm_value_type(g->global->type)->kind };
+            memcpy(&val.of, data, wasm_value_type_size(g->global->type));
+            /* Always a BigInt, as before the Global was imported. */
+            if (g->host && val.kind == WASM_I64) {
+                return JS_NewBigInt64(ctx, val.of.i64);
+            }
+            return tjs__wasm_val_to_js(ctx, &val);
+        }
     }
 }
 
 static JSValue tjs_wasm_setglobal(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSWasmInstance *i = tjs_wasm_instance_get(ctx, argv[0]);
-    if (!i) {
+    TJSWasmGlobal *g = tjs_wasm_global_get(ctx, argv[0]);
+    if (!g) {
         return JS_EXCEPTION;
     }
 
-    const char *name = JS_ToCString(ctx, argv[1]);
-    if (!name) {
-        return JS_EXCEPTION;
-    }
-
-    wasm_global_inst_t global_inst;
-    if (!wasm_runtime_get_export_global_inst(i->module_inst, name, &global_inst)) {
-        JS_FreeCString(ctx, name);
-        return tjs_throw_wasm_error(ctx, "RuntimeError", "global not found");
-    }
-    JS_FreeCString(ctx, name);
-
-    if (!global_inst.is_mutable) {
+    if (!g->global->is_mutable) {
         return JS_ThrowTypeError(ctx, "cannot set an immutable global");
     }
 
-    switch (global_inst.kind) {
-        case WASM_I32: {
-            int32_t v;
-            if (JS_ToInt32(ctx, &v, argv[2])) {
-                return JS_EXCEPTION;
-            }
-            memcpy(global_inst.global_data, &v, sizeof(v));
-            break;
-        }
-        case WASM_I64: {
-            int64_t v;
-            if (!JS_ToBigInt64(ctx, &v, argv[2])) {
-                memcpy(global_inst.global_data, &v, sizeof(v));
-                break;
-            }
-            JS_FreeValue(ctx, JS_GetException(ctx));
-            int32_t i32;
-            if (JS_ToInt32(ctx, &i32, argv[2])) {
-                return JS_EXCEPTION;
-            }
-            int64_t i64 = i32;
-            memcpy(global_inst.global_data, &i64, sizeof(i64));
-            break;
-        }
-        case WASM_F32: {
-            double f64;
-            if (JS_ToFloat64(ctx, &f64, argv[2])) {
-                return JS_EXCEPTION;
-            }
-            float f32 = (float) f64;
-            memcpy(global_inst.global_data, &f32, sizeof(f32));
-            break;
-        }
-        case WASM_F64: {
-            double f64;
-            if (JS_ToFloat64(ctx, &f64, argv[2])) {
-                return JS_EXCEPTION;
-            }
-            memcpy(global_inst.global_data, &f64, sizeof(f64));
-            break;
-        }
-        case WASM_EXTERNREF: {
+    void *data = tjs__wasm_global_data(g);
+
+    switch (g->global->type) {
+        case VALUE_TYPE_EXTERNREF: {
             uint32_t idx;
-            if (!tjs__externref_box(i, ctx, argv[2], &idx)) {
+            if (!tjs__externref_box(tjs_wasm_instance_get(ctx, g->instance), ctx, argv[1], &idx)) {
                 return JS_ThrowPlainError(ctx, "failed to register externref");
             }
-            memcpy(global_inst.global_data, &idx, sizeof(idx));
+            memcpy(data, &idx, sizeof(idx));
             break;
         }
-        case WASM_FUNCREF: {
+        case VALUE_TYPE_FUNCREF: {
             /* The JS layer passes null or a WAMR function index (uint32). */
             uint32_t func_idx = (uint32_t) NULL_REF;
-            if (!JS_IsNull(argv[2]) && JS_ToUint32(ctx, &func_idx, argv[2])) {
+            if (!JS_IsNull(argv[1]) && JS_ToUint32(ctx, &func_idx, argv[1])) {
                 return JS_EXCEPTION;
             }
-            memcpy(global_inst.global_data, &func_idx, sizeof(func_idx));
+            memcpy(data, &func_idx, sizeof(func_idx));
             break;
         }
-        default:
+        case VALUE_TYPE_V128:
             return JS_ThrowTypeError(ctx, "unsupported global type");
+        default: {
+            wasm_val_t val;
+            if (!tjs__js_to_wasm_val(ctx, argv[1], tjs__wasm_value_type(g->global->type)->kind, &val)) {
+                return JS_EXCEPTION;
+            }
+            memcpy(data, &val.of, wasm_value_type_size(g->global->type));
+            break;
+        }
     }
 
     return JS_UNDEFINED;
 }
 
+static JSValue tjs__wasm_new_global_type(JSContext *ctx, uint8_t type, bool is_mutable) {
+    JSValue obj = JS_NewObject(ctx);
+    if (JS_IsException(obj)) {
+        return obj;
+    }
+    JS_DefinePropertyValueStr(ctx, obj, "type", JS_NewString(ctx, tjs__wasm_value_type(type)->name), JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx, obj, "mutable", JS_NewBool(ctx, is_mutable), JS_PROP_C_W_E);
+    return obj;
+}
+
+/* getGlobalImportTypes(module): the { type, mutable } of each global import, in order. */
+static JSValue tjs_wasm_getglobalimporttypes(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSWasmModule *m = tjs_wasm_module_get(ctx, argv[0]);
+    if (!m) {
+        return JS_EXCEPTION;
+    }
+
+    JSValue types = JS_NewArray(ctx);
+    if (JS_IsException(types)) {
+        return types;
+    }
+
+    WASMModule *module = (WASMModule *) m->module;
+    for (uint32_t j = 0; j < module->import_global_count; j++) {
+        WASMGlobalType *type = &module->import_globals[j].u.global.type;
+        JSValue item = tjs__wasm_new_global_type(ctx, type->val_type, type->is_mutable);
+        if (JS_IsException(item)) {
+            JS_FreeValue(ctx, types);
+            return item;
+        }
+        JS_DefinePropertyValueUint32(ctx, types, j, item, JS_PROP_C_W_E);
+    }
+
+    return types;
+}
+
+/* getGlobalInfo(instance, name): the { type, mutable } of an exported global, and as
+ * importIndex which of the global imports it is, unless the instance defines it itself. */
 static JSValue tjs_wasm_getglobalinfo(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSWasmInstance *i = tjs_wasm_instance_get(ctx, argv[0]);
     if (!i) {
         return JS_EXCEPTION;
     }
 
-    const char *name = JS_ToCString(ctx, argv[1]);
-    if (!name) {
+    uint32_t idx;
+    if (!tjs__wasm_get_export_global_index(ctx, i, argv[1], &idx)) {
         return JS_EXCEPTION;
     }
 
-    wasm_global_inst_t global_inst;
-    if (!wasm_runtime_get_export_global_inst(i->module_inst, name, &global_inst)) {
-        JS_FreeCString(ctx, name);
-        return tjs_throw_wasm_error(ctx, "RuntimeError", "global not found");
+    WASMGlobalInstance *global = &((WASMModuleInstance *) i->module_inst)->e->globals[idx];
+    JSValue obj = tjs__wasm_new_global_type(ctx, global->type, global->is_mutable);
+    if (!JS_IsException(obj) && idx < i->import_global_count) {
+        JS_DefinePropertyValueStr(ctx, obj, "importIndex", JS_NewUint32(ctx, idx), JS_PROP_C_W_E);
     }
-    JS_FreeCString(ctx, name);
-
-    const char *type_str;
-    switch (global_inst.kind) {
-        case WASM_I32:
-            type_str = "i32";
-            break;
-        case WASM_I64:
-            type_str = "i64";
-            break;
-        case WASM_F32:
-            type_str = "f32";
-            break;
-        case WASM_F64:
-            type_str = "f64";
-            break;
-        case WASM_EXTERNREF:
-            type_str = "externref";
-            break;
-        case WASM_FUNCREF:
-            type_str = "funcref";
-            break;
-        default:
-            type_str = "unknown";
-            break;
-    }
-
-    JSValue obj = JS_NewObject(ctx);
-    JS_DefinePropertyValueStr(ctx, obj, "type", JS_NewString(ctx, type_str), JS_PROP_C_W_E);
-    JS_DefinePropertyValueStr(ctx, obj, "mutable", JS_NewBool(ctx, global_inst.is_mutable), JS_PROP_C_W_E);
 
     return obj;
 }
@@ -2101,20 +2204,22 @@ static JSValue tjs_wasm_validate(JSContext *ctx, JSValue this_val, int argc, JSV
 }
 
 static const JSCFunctionListEntry tjs_wasm_funcs[] = {
-    TJS_CFUNC_DEF("buildInstance", 2, tjs_wasm_buildinstance),
+    TJS_CFUNC_DEF("buildInstance", 3, tjs_wasm_buildinstance),
     TJS_CFUNC_DEF("callFuncByIndex", 3, tjs_wasm_callfuncbyindex),
     TJS_CFUNC_DEF("getFuncIndex", 2, tjs_wasm_getfuncindex),
-    TJS_CFUNC_DEF("getGlobal", 2, tjs_wasm_getglobal),
+    TJS_CFUNC_DEF("getGlobal", 1, tjs_wasm_getglobal),
+    TJS_CFUNC_DEF("getGlobalImportTypes", 1, tjs_wasm_getglobalimporttypes),
     TJS_CFUNC_DEF("getGlobalInfo", 2, tjs_wasm_getglobalinfo),
+    TJS_CFUNC_DEF("getInstanceGlobal", 2, tjs_wasm_getinstanceglobal),
     TJS_CFUNC_DEF("getMemoryBuffer", 1, tjs_wasm_getmemorybuffer),
     TJS_CFUNC_DEF("getTableInfo", 2, tjs_wasm_gettableinfo),
     TJS_CFUNC_DEF("growMemory", 2, tjs_wasm_growmemory),
     TJS_CFUNC_DEF("moduleExports", 1, tjs_wasm_moduleexports),
     TJS_CFUNC_DEF("moduleImports", 1, tjs_wasm_moduleimports),
+    TJS_CFUNC_DEF("newGlobal", 2, tjs_wasm_newglobal),
     TJS_CFUNC_DEF("parseModule", 1, tjs_wasm_parsemodule),
-    TJS_CFUNC_DEF("resolveGlobalImports", 2, tjs_wasm_resolveglobalimports),
     TJS_CFUNC_DEF("runWasiStart", 1, tjs_wasm_runwasistart),
-    TJS_CFUNC_DEF("setGlobal", 3, tjs_wasm_setglobal),
+    TJS_CFUNC_DEF("setGlobal", 2, tjs_wasm_setglobal),
     TJS_CFUNC_DEF("setWasiOptions", 7, tjs_wasm_setwasioptions),
     TJS_CFUNC_DEF("tableGet", 3, tjs_wasm_tableget),
     TJS_CFUNC_DEF("tableGrow", 3, tjs_wasm_tablegrow),
@@ -2131,6 +2236,10 @@ void tjs__mod_wasm_init(JSContext *ctx, JSValue ns) {
     /* Module object */
     CHECK_EQ(tjs__class_register(ctx, TJS_CLASS_WASM_MODULE, &tjs_wasm_module_class), 0);
     JS_SetClassProto(ctx, tjs__class_id(ctx, TJS_CLASS_WASM_MODULE), JS_NULL);
+
+    /* Global object */
+    CHECK_EQ(tjs__class_register(ctx, TJS_CLASS_WASM_GLOBAL, &tjs_wasm_global_class), 0);
+    JS_SetClassProto(ctx, tjs__class_id(ctx, TJS_CLASS_WASM_GLOBAL), JS_NULL);
 
     /* Instance object */
     CHECK_EQ(tjs__class_register(ctx, TJS_CLASS_WASM_INSTANCE, &tjs_wasm_instance_class), 0);

@@ -28,6 +28,8 @@ let isModule;
 let getNativeModule;
 let bindMemory;
 let bindGlobal;
+let isGlobal;
+let linkGlobal;
 let bindTable;
 
 
@@ -163,9 +165,9 @@ function validateFuncref(value, where) {
     return value;
 }
 
-function buildInstance(mod, funcDescs) {
+function buildInstance(mod, funcDescs, globals) {
     try {
-        return wasm.buildInstance(mod, funcDescs);
+        return wasm.buildInstance(mod, funcDescs, globals);
     } catch (e) {
         if (e.wasmError) {
             throw getWasmError(e);
@@ -208,8 +210,39 @@ class Module {
     }
 }
 
+// Check what JS passes for a global import against the { type, mutable } that the
+// module declares. Returns what buildInstance takes for it.
+function resolveGlobalImport(value, declared, where) {
+    if (isGlobal(value)) {
+        return linkGlobal(value, declared, where);
+    }
+
+    if (typeof value !== 'number' && typeof value !== 'bigint') {
+        throw new LinkError(`${where} is not a global`);
+    }
+
+    if (declared.mutable) {
+        throw new LinkError(`${where} is mutable, so it must be a WebAssembly.Global`);
+    }
+
+    if (isReferenceType(declared.type)) {
+        return null;
+    }
+
+    const expected = declared.type === 'i64' ? 'bigint' : 'number';
+
+    if (typeof value !== expected) {
+        throw new LinkError(`${where} must be a ${expected}, because the module declares it as ${declared.type}`);
+    }
+
+    return value;
+}
+
 /* Import support limitations:
  * - Table imports are not supported.
+ * - A Global of type externref/funcref is checked against the declared type and
+ *   exported again as the same object, but the module doesn't see its value:
+ *   WAMR's representation of a reference only has a meaning in one instance.
  * - externref/funcref params and returns in imported functions are not
  *   supported due to WAMR bugs in invoke_native_raw for externref.
  *   externref works fine for exported functions, globals, and tables.
@@ -239,11 +272,18 @@ class Instance {
         // Validate and collect imports from importObject
         const moduleImports = Module.imports(module);
         const funcDescs = [];
-        const globalDescs = [];
         const memoryImports = [];
+        // By position among the global imports, because a module can declare the same name
+        // twice. One that is skipped here has no entry.
+        const globalTypes = wasm.getGlobalImportTypes(nativeModule);
+        const globals = { __proto__: null };
+        // The Global that was passed, if it was one, for a module that exports it again.
+        const importedGlobals = { __proto__: null };
+        let globalCount = 0;
 
         for (const imp of moduleImports) {
             const ns = importObject[imp.module];
+            const globalIndex = imp.kind === 'global' ? globalCount++ : undefined;
 
             // Skip WASI imports (resolved by WAMR internally)
             if (!ns || typeof ns !== 'object') {
@@ -268,17 +308,12 @@ class Instance {
 
                 funcDescs.push({ module: imp.module, name: imp.name, func: value });
             } else if (imp.kind === 'global') {
-                let numValue;
+                globals[globalIndex] = resolveGlobalImport(value, globalTypes[globalIndex],
+                    `WebAssembly.Instance(): Import #${imp.module}#${imp.name}`);
 
-                if (value instanceof Global) {
-                    numValue = value.value;
-                } else if (typeof value === 'number' || typeof value === 'bigint') {
-                    numValue = value;
-                } else {
-                    throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name} is not a global`);
+                if (isGlobal(value)) {
+                    importedGlobals[globalIndex] = value;
                 }
-
-                globalDescs.push({ module: imp.module, name: imp.name, value: numValue });
             } else if (imp.kind === 'memory') {
                 if (!(value instanceof Memory)) {
                     throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name} is not a memory`);
@@ -288,20 +323,7 @@ class Instance {
             }
         }
 
-        // Resolve global imports before instantiation
-        if (globalDescs.length > 0) {
-            try {
-                wasm.resolveGlobalImports(nativeModule, globalDescs);
-            } catch (e) {
-                if (e.wasmError) {
-                    throw getWasmError(e);
-                } else {
-                    throw e;
-                }
-            }
-        }
-
-        const instance = buildInstance(nativeModule, funcDescs);
+        const instance = buildInstance(nativeModule, funcDescs, globals);
 
         // Wire up imported Memory objects to the WAMR instance
         for (const mem of memoryImports) {
@@ -340,11 +362,16 @@ class Instance {
                 exports[item.name] = mem;
             } else if (item.kind === 'global') {
                 const info = wasm.getGlobalInfo(instance, item.name);
-                const gType = VALID_GLOBAL_TYPES.includes(info.type) ? info.type : 'i32';
-                const g = new Global({ value: gType, mutable: info.mutable }, 0);
+                const imported = importedGlobals[info.importIndex];
 
-                bindGlobal(g, instance, item.name, info.type, info.mutable);
-                exports[item.name] = g;
+                if (imported) {
+                    exports[item.name] = imported;
+                } else {
+                    const g = new Global({ value: 'i32' });
+
+                    bindGlobal(g, instance, item.name, info);
+                    exports[item.name] = g;
+                }
             } else if (item.kind === 'table') {
                 const info = wasm.getTableInfo(instance, item.name);
                 const tbl = new Table({ element: info.element, initial: 0 });
@@ -448,7 +475,13 @@ class Memory {
     }
 }
 
-const VALID_GLOBAL_TYPES = [ 'i32', 'i64', 'f32', 'f64' ];
+function isReferenceType(type) {
+    return type === 'externref' || type === 'funcref';
+}
+
+function describeGlobal(type, mutable) {
+    return mutable ? `mutable ${type}` : type;
+}
 
 function coerceGlobalValue(type, v) {
     switch (type) {
@@ -460,14 +493,18 @@ function coerceGlobalValue(type, v) {
             return Math.fround(v);
         case 'f64':
             return +v;
-        default:
+        case 'externref':
             return v;
+        default:
+            throw new TypeError(`WebAssembly.Global(): Invalid type '${type}'`);
     }
 }
 
 class Global {
+    // Where the value is, once an instance uses it. Until then it is in #value.
+    #native = null;
+    // The instance that exports it, if it isn't one that JS created.
     #instance = null;
-    #name = null;
     #type;
     #mutable;
     #value;
@@ -478,12 +515,6 @@ class Global {
         }
 
         const type = descriptor.value;
-        const allTypes = [ ...VALID_GLOBAL_TYPES, 'externref', 'funcref' ];
-
-        if (!allTypes.includes(type)) {
-            throw new TypeError(`WebAssembly.Global(): Invalid type '${type}'`);
-        }
-
         const mutable = Boolean(descriptor.mutable);
 
         this.#type = type;
@@ -494,7 +525,7 @@ class Global {
             initialValue = value;
         } else if (type === 'i64') {
             initialValue = 0n;
-        } else if (type === 'externref' || type === 'funcref') {
+        } else if (isReferenceType(type)) {
             initialValue = null;
         } else {
             initialValue = 0;
@@ -506,18 +537,41 @@ class Global {
     }
 
     static {
-        bindGlobal = (g, instance, name, type, mutable) => {
+        bindGlobal = (g, instance, name, { type, mutable }) => {
+            g.#native = wasm.getInstanceGlobal(instance, name);
             g.#instance = instance;
-            g.#name = name;
             g.#type = type;
             g.#mutable = mutable;
             g.#value = undefined;
         };
+
+        // Not instanceof: JS can change the prototype of a Global, also in a start function,
+        // and native code relies on the answer.
+        isGlobal = value => typeof value === 'object' && value !== null && #native in value;
+
+        // resolveGlobalImport for a Global.
+        linkGlobal = (g, declared, where) => {
+            if (g.#type !== declared.type || g.#mutable !== declared.mutable) {
+                throw new LinkError(`${where} is a global of type ${describeGlobal(g.#type, g.#mutable)}, ` +
+                    `but the module declares it as ${describeGlobal(declared.type, declared.mutable)}`);
+            }
+
+            if (isReferenceType(g.#type)) {
+                return null;
+            }
+
+            if (g.#mutable && !g.#native) {
+                g.#native = wasm.newGlobal(g.#type, g.#value);
+                g.#value = undefined;
+            }
+
+            return g.#native ?? g.#value;
+        };
     }
 
     get value() {
-        if (this.#instance) {
-            const raw = wasm.getGlobal(this.#instance, this.#name);
+        if (this.#native) {
+            const raw = wasm.getGlobal(this.#native);
 
             if (this.#type === 'funcref') {
                 return raw === null ? null : funcrefToJS(this.#instance, raw);
@@ -535,16 +589,22 @@ class Global {
         }
 
         if (this.#instance) {
-            if (this.#type === 'funcref') {
-                wasm.setGlobal(this.#instance, this.#name,
-                    funcrefToIndex(this.#instance, v, 'WebAssembly.Global.set()'));
-            } else {
-                wasm.setGlobal(this.#instance, this.#name, v);
-            }
+            wasm.setGlobal(this.#native, this.#type === 'funcref'
+                ? funcrefToIndex(this.#instance, v, 'WebAssembly.Global.set()')
+                : v);
+
+            return;
+        }
+
+        // Before looking at #native: converting v can run code that imports this Global.
+        const value = this.#type === 'funcref'
+            ? validateFuncref(v, 'WebAssembly.Global.set()')
+            : coerceGlobalValue(this.#type, v);
+
+        if (this.#native) {
+            wasm.setGlobal(this.#native, value);
         } else {
-            this.#value = this.#type === 'funcref'
-                ? validateFuncref(v, 'WebAssembly.Global.set()')
-                : coerceGlobalValue(this.#type, v);
+            this.#value = value;
         }
     }
 

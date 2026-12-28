@@ -459,6 +459,10 @@ tjs_apply_patches("${CMAKE_CURRENT_SOURCE_DIR}/deps/mbedtls" "mbedtls-")
 # tjs__runtime_terminate.
 tjs_apply_patches("${CMAKE_CURRENT_SOURCE_DIR}/deps/quickjs" "quickjs-")
 
+if(BUILD_WITH_WASM)
+    tjs_apply_patches("${CMAKE_CURRENT_SOURCE_DIR}/deps/wamr" "wamr-")
+endif()
+
 add_subdirectory(deps/mbedtls EXCLUDE_FROM_ALL)
 if(WIN32)
     # threading_alt.h for MBEDTLS_THREADING_ALT. PUBLIC so every target that

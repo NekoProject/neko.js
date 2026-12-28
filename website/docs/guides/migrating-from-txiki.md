@@ -25,6 +25,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [Child processes](#child-processes)
 - [`neko:readline`](#readline)
 - [FFI](#ffi)
+- [WebAssembly](#webassembly)
 - [Assertions](#assertions)
 - [The command line](#command-line)
 
@@ -211,6 +212,16 @@ These throw an error. txiki.js accepts them, and C gets other data than you wrot
 `null` and `undefined` are NULL for a `'string'` argument; txiki.js passes the text `"null"` or `"undefined"`.
 
 A `JSCallback` only runs [on the thread that created it](ffi.md#callbacks). In txiki.js, C can call the one of a Worker from the main thread, which can crash the program.
+
+## WebAssembly
+
+As in Node.js, what you pass for a global import has to match its declaration in the module. Otherwise the instantiation throws a `LinkError`; txiki.js converts the value.
+
+- A `WebAssembly.Global` needs the same type and the same `mutable`.
+- A mutable global needs a `WebAssembly.Global`. A number is not enough.
+- An `i64` needs a `BigInt`, and `i32`, `f32` and `f64` need a number.
+
+A mutable `WebAssembly.Global` is shared: when a module changes it, JS and every other instance that imports it see the new value. In txiki.js each instance has a copy. To keep that, create a `Global` for each instance.
 
 ## Assertions
 

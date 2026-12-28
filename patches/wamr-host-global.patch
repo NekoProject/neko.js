@@ -1,0 +1,33 @@
+Let the embedder provide the storage of an imported mutable global, as a module
+instance and one of its globals, so that a WebAssembly.Global and all instances
+which import it read and write the same value. The interpreter already follows
+these two pointers for a global that a sub module exports.
+
+They have to be set while the globals are instantiated: the start function and
+__wasm_call_ctors run before wasm_runtime_instantiate() returns.
+
+--- a/core/iwasm/interpreter/wasm.h
++++ b/core/iwasm/interpreter/wasm.h
+@@ -657,6 +657,9 @@
+     /* TODO: remove if not needed */
+     WASMModule *import_module;
+     WASMGlobal *import_global_linked;
++    /* storage provided by the embedder, for the next instantiation */
++    struct WASMModuleInstance *host_module_inst;
++    struct WASMGlobalInstance *host_global_inst;
+ #endif
+ #if WASM_ENABLE_FAST_JIT != 0
+     /* The data offset of current global in global data */
+--- a/core/iwasm/interpreter/wasm_runtime.c
++++ b/core/iwasm/interpreter/wasm_runtime.c
+@@ -1293,6 +1293,10 @@
+             bh_memcpy_s(&(global->initial_value), sizeof(WASMValue),
+                         &(global_import->global_data_linked),
+                         sizeof(WASMValue));
++#if WASM_ENABLE_MULTI_MODULE != 0
++            global->import_module_inst = global_import->host_module_inst;
++            global->import_global_inst = global_import->host_global_inst;
++#endif
+         }
+ #if WASM_ENABLE_FAST_JIT != 0
+         bh_assert(global_data_offset == global_import->data_offset);

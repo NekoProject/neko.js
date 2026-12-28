@@ -176,6 +176,7 @@ The following are **not** currently supported:
 
 - **Table imports** — a `Table` cannot be supplied through the import object. Table *exports* work.
 - **Reference types in imported functions** — `externref` / `funcref` as parameters or results of JS-backed imported functions.
+- **Importing a `Global` of type `externref` or `funcref`** — the module links, but it doesn't see the value. Numeric types work, and a mutable `Global` is shared with every instance that imports it.
 - **Multi-value returns from imported functions** — multi-value returns from *exported* functions work.
 
 To run WASI modules, see [`neko:wasi`](../api/neko-wasi.md).
