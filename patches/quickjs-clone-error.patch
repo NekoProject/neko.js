@@ -1,0 +1,220 @@
+Let JS_WriteObject() and JS_ReadObject() handle errors, as StructuredSerialize of
+the HTML standard describes and V8 implements: the type, `message`, `cause` and
+`stack` are kept, other properties are not.
+
+The encoding of all other values is unchanged, and so is BC_VERSION.
+
+Upstream has the same limitation (f7a7f074).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..bfc6f2e 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -38539,6 +38539,7 @@ static void js_object_list_end(JSContext *ctx, JSObjectList *s)
+ /* binary object writer & reader */
+ 
+ typedef enum BCTagEnum {
++    BC_TAG_ERROR = 0x80, /* not in upstream, so not next to its tags */
+     BC_TAG_NULL = 1,
+     BC_TAG_UNDEFINED,
+     BC_TAG_BOOL_FALSE,
+@@ -38617,6 +38618,8 @@ static const char * const bc_tag_str[] = {
+ 
+ static const char *bc_tag_name(uint8_t tag)
+ {
++    if (tag == BC_TAG_ERROR)
++        return "Error";
+     if (tag >= countof(bc_tag_str))
+         return "<bad tag>";
+     return bc_tag_str[tag];
+@@ -39123,6 +39126,110 @@ static int JS_WriteRegExp(BCWriterState *s, JSRegExp regexp)
+     return 0;
+ }
+ 
++/* The prototypes that StructuredSerialize of the HTML standard keeps, any other
++   error becomes a plain Error. BC_TAG_ERROR stores the index plus one, or 0. */
++static const struct {
++    JSAtom name;
++    JSErrorEnum num;
++} bc_error_types[] = {
++    { JS_ATOM_EvalError, JS_EVAL_ERROR },
++    { JS_ATOM_RangeError, JS_RANGE_ERROR },
++    { JS_ATOM_ReferenceError, JS_REFERENCE_ERROR },
++    { JS_ATOM_SyntaxError, JS_SYNTAX_ERROR },
++    { JS_ATOM_TypeError, JS_TYPE_ERROR },
++    { JS_ATOM_URIError, JS_URI_ERROR },
++};
++
++#define BC_ERROR_HAS_MESSAGE (1 << 0)
++#define BC_ERROR_HAS_STACK   (1 << 1)
++#define BC_ERROR_HAS_CAUSE   (1 << 2)
++
++/* Get the value of an own data property. Return 1 if there is one, 0 if not, -1
++   in case of exception. */
++static int js_error_get_own_value(JSContext *ctx, JSValueConst obj, JSAtom prop,
++                                  JSValue *pval)
++{
++    JSPropertyDescriptor desc;
++    int ret;
++
++    ret = JS_GetOwnPropertyInternal(ctx, &desc, JS_VALUE_GET_OBJ(obj), prop);
++    if (ret <= 0)
++        return ret;
++    if (desc.flags & JS_PROP_GETSET) {
++        js_free_desc(ctx, &desc);
++        return 0;
++    }
++    *pval = desc.value;
++    return 1;
++}
++
++static int JS_WriteError(BCWriterState *s, JSValueConst obj)
++{
++    JSContext *ctx = s->ctx;
++    JSValue name, message, stack, cause;
++    int i, has_message, has_cause, flags, type, ret;
++
++    ret = -1;
++    message = JS_UNDEFINED;
++    stack = JS_UNDEFINED;
++    cause = JS_UNDEFINED;
++
++    name = JS_ToStringFree(ctx, JS_GetProperty(ctx, obj, JS_ATOM_name));
++    if (JS_IsException(name))
++        goto done;
++    type = 0;
++    for(i = 0; i < countof(bc_error_types); i++) {
++        if (js_string_eq(JS_VALUE_GET_STRING(name),
++                         ctx->rt->atom_array[bc_error_types[i].name])) {
++            type = i + 1;
++            break;
++        }
++    }
++
++    has_message = js_error_get_own_value(ctx, obj, JS_ATOM_message, &message);
++    if (has_message < 0)
++        goto done;
++    has_cause = js_error_get_own_value(ctx, obj, JS_ATOM_cause, &cause);
++    if (has_cause < 0)
++        goto done;
++    if (has_message) {
++        message = JS_ToStringFree(ctx, message);
++        if (JS_IsException(message))
++            goto done;
++    }
++    stack = JS_GetProperty(ctx, obj, JS_ATOM_stack);
++    if (JS_IsString(stack))
++        stack = JS_ToStringFree(ctx, stack); /* flatten a rope */
++    if (JS_IsException(stack))
++        goto done;
++
++    flags = 0;
++    if (has_message)
++        flags |= BC_ERROR_HAS_MESSAGE;
++    if (JS_IsString(stack))
++        flags |= BC_ERROR_HAS_STACK;
++    if (has_cause)
++        flags |= BC_ERROR_HAS_CAUSE;
++    bc_put_u8(s, BC_TAG_ERROR);
++    bc_put_u8(s, type);
++    bc_put_u8(s, flags);
++    if (flags & BC_ERROR_HAS_MESSAGE)
++        JS_WriteString(s, JS_VALUE_GET_STRING(message));
++    if (flags & BC_ERROR_HAS_STACK)
++        JS_WriteString(s, JS_VALUE_GET_STRING(stack));
++    if (flags & BC_ERROR_HAS_CAUSE) {
++        if (JS_WriteObjectRec(s, cause))
++            goto done;
++    }
++    ret = 0;
++ done:
++    JS_FreeValue(ctx, name);
++    JS_FreeValue(ctx, message);
++    JS_FreeValue(ctx, stack);
++    JS_FreeValue(ctx, cause);
++    return ret;
++}
++
+ static int JS_WriteMap(BCWriterState *s, struct JSMapState *map_state);
+ static int JS_WriteSet(BCWriterState *s, struct JSMapState *map_state);
+ 
+@@ -39235,6 +39342,9 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+                 bc_put_u8(s, BC_TAG_DATE);
+                 ret = JS_WriteObjectRec(s, p->u.object_data);
+                 break;
++            case JS_CLASS_ERROR:
++                ret = JS_WriteError(s, obj);
++                break;
+             case JS_CLASS_NUMBER:
+             case JS_CLASS_STRING:
+             case JS_CLASS_BOOLEAN:
+@@ -40419,6 +40529,59 @@ static JSValue JS_ReadObjectValue(BCReaderState *s)
+     return JS_EXCEPTION;
+ }
+ 
++static JSValue JS_ReadError(BCReaderState *s)
++{
++    JSContext *ctx = s->ctx;
++    JSValue obj, val;
++    JSString *str;
++    uint8_t type, flags;
++
++    if (bc_get_u8(s, &type))
++        return JS_EXCEPTION;
++    if (bc_get_u8(s, &flags))
++        return JS_EXCEPTION;
++    if (type > countof(bc_error_types))
++        return JS_ThrowSyntaxError(ctx, "invalid error type");
++    if (type == 0)
++        obj = JS_NewObjectClass(ctx, JS_CLASS_ERROR);
++    else
++        obj = JS_NewObjectProtoClass(ctx,
++                                     ctx->native_error_proto[bc_error_types[type - 1].num],
++                                     JS_CLASS_ERROR);
++    if (JS_IsException(obj))
++        return JS_EXCEPTION;
++    /* before the cause, which can refer to this error */
++    if (BC_add_object_ref(s, obj))
++        goto fail;
++    if (flags & BC_ERROR_HAS_MESSAGE) {
++        str = JS_ReadString(s);
++        if (!str)
++            goto fail;
++        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_message,
++                                   JS_MKPTR(JS_TAG_STRING, str),
++                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
++            goto fail;
++    }
++    if (flags & BC_ERROR_HAS_STACK) {
++        str = JS_ReadString(s);
++        if (!str)
++            goto fail;
++        JS_VALUE_GET_OBJ(obj)->u.object_data = JS_MKPTR(JS_TAG_STRING, str);
++    }
++    if (flags & BC_ERROR_HAS_CAUSE) {
++        val = JS_ReadObjectRec(s);
++        if (JS_IsException(val))
++            goto fail;
++        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_cause, val,
++                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
++            goto fail;
++    }
++    return obj;
++ fail:
++    JS_FreeValue(ctx, obj);
++    return JS_EXCEPTION;
++}
++
+ static JSValue JS_ReadMap(BCReaderState *s);
+ static JSValue JS_ReadSet(BCReaderState *s);
+ 
+@@ -40510,6 +40673,9 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
+     case BC_TAG_DATE:
+         obj = JS_ReadDate(s);
+         break;
++    case BC_TAG_ERROR:
++        obj = JS_ReadError(s);
++        break;
+     case BC_TAG_OBJECT_VALUE:
+         obj = JS_ReadObjectValue(s);
+         break;
