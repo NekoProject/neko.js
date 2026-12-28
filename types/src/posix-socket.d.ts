@@ -108,7 +108,6 @@ declare module 'neko:posix-socket' {
             IPPROTO_UDP: number,
         };
         static createFromFD(fd: number): PosixSocket;
-        static ip4ToBuf(ipstr: string): Uint8Array;
         static createSockaddrIn(ip: string, port: number): Uint8Array;
         static readonly pollEvents: {
             READABLE: number,
