@@ -27,14 +27,13 @@
 #include "tjs.h"
 
 #include <assert.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
 #ifdef _WIN32
-#include <fcntl.h>
 #include <io.h>
 #include <windows.h>
 #else
@@ -1120,7 +1119,28 @@ static void tjs__raise_fd_limit(void) {
 }
 #endif
 
+/* Whoever starts the program can leave some of them closed (2>&-). The next descriptors to be
+ * opened, such as the event loop's, would then be taken for stdin, stdout or stderr. */
+static void tjs__open_missing_stdio(void) {
+    for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
+#ifdef _WIN32
+        HANDLE handle = (HANDLE) _get_osfhandle(fd);
+        if (handle == INVALID_HANDLE_VALUE || GetFileType(handle) == FILE_TYPE_UNKNOWN) {
+            /* The CRT keeps the number in use for a missing handle. */
+            _close(fd);
+            CHECK_EQ(_open("NUL", _O_RDWR), fd);
+        }
+#else
+        if (fcntl(fd, F_GETFD) == -1) {
+            CHECK_EQ(open("/dev/null", O_RDWR), fd);
+        }
+#endif
+    }
+}
+
 void TJS_Initialize(int argc, char **argv) {
+    tjs__open_missing_stdio();
+
     CHECK_EQ(0, uv_replace_allocator(tjs__malloc, tjs__realloc, tjs__calloc, tjs__free));
 
     /* uv_setup_args only copies argv on Unix (and not at all if that allocation fails), so keep
