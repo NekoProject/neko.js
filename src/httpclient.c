@@ -96,7 +96,7 @@ typedef struct {
     int resends;         /* times it was sent again because the server refused it */
     bool retry_pending;  /* retry_sul is scheduled */
     bool kill_stream;    /* aborted before its h2 stream was known: kill it on adoption */
-    lws_usec_t start_us; /* request start */
+    lws_usec_t start_us; /* request start, or that of the request which led here; 0 until known */
     lws_sorted_usec_list_t retry_sul;
     unsigned long timeout;
     lws_usec_t timer_us; /* when the request timer goes off, 0 if it is not armed */
@@ -206,6 +206,10 @@ static bool httpclient_needs_tick(TJSHttpClient *h) {
 
 static lws_usec_t httpclient_deadline(TJSHttpClient *h) {
     return h->start_us + (lws_usec_t) h->timeout * LWS_USEC_PER_SEC / 1000;
+}
+
+static bool httpclient_is_overdue(TJSHttpClient *h) {
+    return h->timeout != 0 && lws_now_usecs() >= httpclient_deadline(h);
 }
 
 /* Arm (or cancel) the request timer: the user timeout, measured from
@@ -1164,7 +1168,7 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
 
         case LWS_CALLBACK_TIMER: {
             /* Not yet due: the keep-off tick (see httpclient_arm_timer). */
-            if (!h->completed && (h->timeout == 0 || lws_now_usecs() < httpclient_deadline(h))) {
+            if (!h->completed && !httpclient_is_overdue(h)) {
                 if (httpclient_needs_tick(h)) {
                     lws_set_timeout(wsi, NO_PENDING_TIMEOUT, 0);
                     /* Over h2 lws also times out the whole connection for rx
@@ -1329,6 +1333,40 @@ static JSValue tjs_httpclient_timeout_set(JSContext *ctx, JSValue this_val, JSVa
     httpclient_timeout_changed(h);
 
     return JS_UNDEFINED;
+}
+
+/* When the request started, for the client that follows a redirect of it: the
+ * user timeout covers both. The value only means something to another client. */
+static JSValue tjs_httpclient_start_time_get(JSContext *ctx, JSValue this_val) {
+    TJSHttpClient *h = tjs_httpclient_get(ctx, this_val);
+    if (!h) {
+        return JS_EXCEPTION;
+    }
+    return JS_NewInt64(ctx, h->start_us);
+}
+
+static JSValue tjs_httpclient_start_time_set(JSContext *ctx, JSValue this_val, JSValue value) {
+    TJSHttpClient *h = tjs_httpclient_get(ctx, this_val);
+    if (!h) {
+        return JS_EXCEPTION;
+    }
+    if (h->sent) {
+        return JS_ThrowTypeError(ctx, "Cannot change the start time after request started");
+    }
+    int64_t start_us;
+    if (JS_ToInt64(ctx, &start_us, value)) {
+        return JS_EXCEPTION;
+    }
+    h->start_us = start_us;
+    return JS_UNDEFINED;
+}
+
+static JSValue tjs_httpclient_overdue_get(JSContext *ctx, JSValue this_val) {
+    TJSHttpClient *h = tjs_httpclient_get(ctx, this_val);
+    if (!h) {
+        return JS_EXCEPTION;
+    }
+    return JS_NewBool(ctx, h->start_us != 0 && httpclient_is_overdue(h));
 }
 
 static JSValue tjs_httpclient_streaming_get(JSContext *ctx, JSValue this_val) {
@@ -1586,7 +1624,9 @@ static JSValue tjs_httpclient_open(JSContext *ctx, JSValue this_val, int argc, J
     /* The loop reference and the start time (the user timeout counts from it)
      * span a retry on a fresh connection, so they are taken here. */
     tjs__lws_conn_ref(ctx);
-    h->start_us = lws_now_usecs();
+    if (h->start_us == 0) {
+        h->start_us = lws_now_usecs();
+    }
 
     char reason[128];
     if (tjs_httpclient_connect(h, reason, sizeof(reason))) {
@@ -1785,6 +1825,8 @@ static const JSCFunctionListEntry tjs_httpclient_proto_funcs[] = {
     JS_CGETSET_MAGIC_DEF("oncomplete", tjs_httpclient_callback_get, tjs_httpclient_callback_set, HC_CALLBACK_COMPLETE),
     JS_CGETSET_MAGIC_DEF("ondrain", tjs_httpclient_callback_get, tjs_httpclient_callback_set, HC_CALLBACK_DRAIN),
     JS_CGETSET_DEF("timeout", tjs_httpclient_timeout_get, tjs_httpclient_timeout_set),
+    JS_CGETSET_DEF("startTime", tjs_httpclient_start_time_get, tjs_httpclient_start_time_set),
+    JS_CGETSET_DEF("overdue", tjs_httpclient_overdue_get, NULL),
     JS_CGETSET_DEF("streaming", tjs_httpclient_streaming_get, tjs_httpclient_streaming_set),
     JS_CGETSET_DEF("contentLength", tjs_httpclient_content_length_get, tjs_httpclient_content_length_set),
     TJS_CFUNC_DEF("open", 3, tjs_httpclient_open),

@@ -42,6 +42,7 @@ class HttpClient {
     #allowInsecure = false;
     #useUrlCredentials = false;
     #client = null;
+    #startTime = 0; // Of the first request, 0 before it
     #leaveTimer = 0; // See #leaveResponse()
 
     get onstatus() {
@@ -213,6 +214,7 @@ class HttpClient {
         this.#url = url;
         this.#body = body !== undefined ? body : null;
         this.#redirectCount = 0;
+        this.#startTime = 0;
         this.#connect();
     }
 
@@ -351,11 +353,21 @@ class HttpClient {
     #connect() {
         const client = new NativeHttpClient();
 
-        this.#client = client;
+        // The timeout covers all requests together, so it goes on after a redirect.
+        client.startTime = this.#startTime;
 
         if (this._timeout > 0) {
             client.timeout = this._timeout;
         }
+
+        // A busy program may get to a redirect only after the timeout.
+        if (client.overdue) {
+            this._oncomplete?.('TIMED_OUT');
+
+            return;
+        }
+
+        this.#client = client;
 
         if (this.#cookies) {
             client.setEnableCookies(true);
@@ -463,6 +475,7 @@ class HttpClient {
         };
 
         client.open(this.#method, this.#url, this.#body);
+        this.#startTime = client.startTime;
     }
 }
 
