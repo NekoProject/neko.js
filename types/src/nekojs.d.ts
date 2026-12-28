@@ -1849,6 +1849,106 @@ declare global {
     interface PipeServerSocket extends AsyncDisposable {}
 
     /**
+    * Options for creating a WebSocket stream.
+    *
+    * @category Networking
+    */
+    interface WebSocketStreamOptions extends neko.WebSocketOptions {
+        /** Closes the connection when aborted before it is open. Has no effect afterwards. */
+        signal?: AbortSignal;
+    }
+
+    /**
+    * Information about an opened WebSocket stream.
+    *
+    * @category Networking
+    */
+    interface WebSocketOpenInfo {
+        /**
+         * The received messages: a string for a text message, a `Uint8Array` for a binary one.
+         * Canceling it closes the connection.
+         */
+        readable: ReadableStream<string | Uint8Array>;
+        /**
+         * Sends each chunk as one message: a string as text, anything else as binary. Closing or
+         * aborting it closes the connection.
+         */
+        writable: WritableStream<string | ArrayBuffer | ArrayBufferView | Blob>;
+        /** The extensions the server selected, or an empty string. */
+        extensions: string;
+        /** The subprotocol the server selected, or an empty string. */
+        protocol: string;
+    }
+
+    /**
+    * How a WebSocket connection is closed.
+    *
+    * @category Networking
+    */
+    interface WebSocketCloseInfo {
+        /**
+         * To close a connection, use `1000` or a code of your own from `3000` to `4999`. Any other
+         * code throws an `InvalidAccessError`, but `closed` can report it.
+         */
+        closeCode?: number;
+        /** At most 123 bytes in UTF-8. With a reason, the code is `1000` by default. */
+        reason?: string;
+    }
+
+    /**
+    * What the promises and streams of a {@link WebSocketStream} fail with when the connection can't
+    * be established or is lost.
+    *
+    * Pass one to `readable.cancel()` or `writable.abort()` to close the connection with its code
+    * and reason.
+    *
+    * @category Networking
+    */
+    class WebSocketError extends DOMException {
+        constructor(message?: string, init?: WebSocketCloseInfo);
+        /** `null` if there is no code, for example because the connection was lost. */
+        readonly closeCode: number | null;
+        readonly reason: string;
+    }
+
+    /**
+    * A WebSocket client connection whose messages are read and written as streams.
+    *
+    * ```js
+    * const wss = new WebSocketStream('wss://example.com/ws', {
+    *     headers: { 'Authorization': 'Bearer my-token' },
+    * });
+    * const { readable, writable } = await wss.opened;
+    * const writer = writable.getWriter();
+    *
+    * await writer.write('hello');
+    *
+    * for await (const message of readable) {
+    *     console.log(message);
+    * }
+    * ```
+    *
+    * @category Networking
+    */
+    class WebSocketStream {
+        constructor(url: string | URL, options?: WebSocketStreamOptions);
+        /** The URL of the connection, normalized. */
+        readonly url: string;
+        /**
+         * Rejects with a {@link WebSocketError} if the connection can't be established, or with the
+         * reason of the signal if it is aborted first.
+         */
+        readonly opened: Promise<WebSocketOpenInfo>;
+        /**
+         * Resolves once the connection is closed. The code is `1005` if the Close frame has none.
+         * Rejects like {@link opened}, and with a {@link WebSocketError} if the connection is lost.
+         */
+        readonly closed: Promise<Required<WebSocketCloseInfo>>;
+        /** Initiates close. Use {@link closed} to await it. */
+        close(closeInfo?: WebSocketCloseInfo): void;
+    }
+
+    /**
     * neko.js adds `Symbol.dispose` to {@link Worker}, so
     * `using w = new Worker(url)` terminates the worker at scope exit.
     *
