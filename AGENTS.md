@@ -44,7 +44,7 @@ An issue counts as Shipped once its change is merged into `master` and pushed to
 
 Releases are separate, and the user decides when to make one. Run `scripts/version.sh set YY.MM.MICRO`, which edits `CMakeLists.txt`, merge that, then push a `vYY.MM.MICRO` tag on it. The tag triggers `release.yml` (a GitHub release with the executables) and `deploy-types.yml` (npm types package, under `latest`). Both fail if the tag and `CMakeLists.txt` disagree. `deploy-docs.yml` (website) only runs when started by hand.
 
-CI runs on pull requests only, so a branch merged directly into `master` is never checked by it. Before handing over a branch, run `make lint`, `make format`, `make js` and `make test`, and commit whatever `make format` and `make js` changed.
+CI runs on pull requests only, so a branch merged directly into `master` is never checked by it. Before handing over a branch, run `make lint`, `make format`, `make js` and `make test`, and commit whatever `make format` and `make js` changed. After changing `types/`, also run `make test-types`.
 
 To run the tests on every released platform before that, push the branch to `ci/<name>` on `origin`. `release.yml` then builds the executables and runs the smoke test and the whole suite (`scripts/ci-test.sh`) on each. A failed test only becomes an annotation and leaves the job green, so check them: `gh api repos/NekoProject/neko.js/check-runs/<job id>/annotations`. Delete the remote branch afterwards.
 
@@ -58,11 +58,12 @@ make debug          # Build (Debug)
 make js             # Rebuild JS bundles only (after editing src/js/)
 make test           # Run all tests
 make test-advanced  # Run advanced/integration tests (runs pnpm install in tests/advanced/)
+make test-types     # Type-check types/ and its tests
 make format         # Run clang-format on C sources
 make lint           # Run ESLint on JS sources
 ```
 
-JS dependencies are managed with pnpm (version pinned in `packageManager` in `package.json`). Run `pnpm install` at the repo root before `make js`, `make lint` or building the docs. It installs the root and `website/` packages from the single `pnpm-lock.yaml`. `tests/advanced/` is a standalone, unlocked project.
+JS dependencies are managed with pnpm (version pinned in `packageManager` in `package.json`). Run `pnpm install` at the repo root before `make js`, `make lint`, `make test-types` or building the docs. It installs the root and `website/` packages from the single `pnpm-lock.yaml`. `tests/advanced/` is a standalone, unlocked project.
 
 After modifying files in `src/js/`, run `make js && make` to rebuild, and commit the regenerated `src/bundles/c/` (see [JS Bundle Pipeline](#js-bundle-pipeline)).
 
@@ -231,7 +232,7 @@ In libuv and lws callbacks, call JS event handlers through `tjs_call_handler`, w
 
 - **Native module:** add the source to `CMakeLists.txt`, declare its init function in `private.h` and call it from `tjs__bootstrap_core`.
 - **Standard library module:** `make js` picks up `src/js/stdlib/<name>.js` by itself, but `builtins.c` must include the generated C file and list the module.
-- **Types:** the website's API reference is generated from `types/src/`, so a public API change needs its `.d.ts` updated. New files are referenced from `types/src/index.d.ts`, and a new standard library module also needs its `tjs:*` declaration in `types/src/tjs-modules.d.ts`. The guides are in `website/docs/`.
+- **Types:** the website's API reference is generated from `types/src/`, so a public API change needs its `.d.ts` updated. New files are referenced from `types/src/index.d.ts`, and a new standard library module also needs its `tjs:*` declaration in `types/src/tjs-modules.d.ts`. The type tests are in `types/tests/`, one file per feature; mark each line that must be rejected with `// @ts-expect-error`. The guides are in `website/docs/`.
 
 ### JS Bundle Pipeline
 

@@ -148,6 +148,17 @@ const ws = new WebSocket('wss://example.com/ws', {
 
 The `headers` option accepts a plain object, a `Headers` instance, or an array or other iterable of `[name, value]` pairs.
 
+In TypeScript, `new WebSocket()` rejects these options, because TypeScript's own declaration of `WebSocket` can't be extended. Give the constructor the type `neko.WebSocketConstructor` first:
+
+```ts
+const NekoWebSocket = WebSocket as neko.WebSocketConstructor;
+
+const ws = new NekoWebSocket('wss://example.com/ws', {
+    protocols: ['chat'],
+    headers: { 'Authorization': 'Bearer my-token' },
+});
+```
+
 #### WebSocketStream
 
 Pass `headers` in the options object:

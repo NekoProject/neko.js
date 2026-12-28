@@ -143,6 +143,8 @@ const sidebars: SidebarsConfig = {
         'api/global.neko.Interface.ListenOptions',
         'api/global.neko.Interface.TLSConnectOptions',
         'api/global.neko.Interface.TLSListenOptions',
+        'api/global.neko.Interface.WebSocketConstructor',
+        'api/global.neko.Interface.WebSocketOptions',
         'api/global.Interface.TCPSocketOpenInfo',
         'api/global.Interface.TCPSocketOptions',
         'api/global.Interface.TCPServerSocketOpenInfo',

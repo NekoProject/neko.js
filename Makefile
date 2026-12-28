@@ -199,6 +199,9 @@ test-advanced:
 	cd tests/advanced && pnpm install
 	./$(TJS) --stack-size 10485760 test tests/advanced/
 
+test-types:
+	pnpm --dir website exec tsc -p ../types/tests
+
 .PRECIOUS: src/bundles/js/core/%.js src/bundles/js/stdlib/%.js
-.PHONY: all js debug install clean distclean format lint test test-advanced core stdlib $(TJS) $(TJSC)
+.PHONY: all js debug install clean distclean format lint test test-advanced test-types core stdlib $(TJS) $(TJSC)
 

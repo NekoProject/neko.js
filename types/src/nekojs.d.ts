@@ -1141,6 +1141,48 @@ declare global {
             inspect?: (args: unknown[]) => string,
         }): typeof console;
 
+        // WebSocket client
+
+        /**
+        * Options that the `WebSocket` constructor takes in place of the subprotocols.
+        *
+        * @category Networking
+        */
+        interface WebSocketOptions {
+            /** Subprotocols to offer to the server. */
+            protocols?: string | string[];
+            /**
+             * Headers to add to the handshake request. A header that belongs to the handshake
+             * itself, such as `Host` or `Sec-WebSocket-Protocol`, throws a `TypeError`.
+             */
+            headers?: HeadersInit | Iterable<readonly [string, string]>;
+        }
+
+        /**
+        * The `WebSocket` constructor with the options that neko.js adds to it.
+        *
+        * TypeScript's own declaration of `WebSocket` can't be extended, so `new WebSocket()` rejects
+        * the options. Give the constructor this type first:
+        *
+        * ```ts
+        * const NekoWebSocket = WebSocket as neko.WebSocketConstructor;
+        *
+        * const ws = new NekoWebSocket('wss://example.com/ws', {
+        *     headers: { 'Authorization': 'Bearer my-token' },
+        * });
+        * ```
+        *
+        * @category Networking
+        */
+        interface WebSocketConstructor {
+            prototype: WebSocket;
+            new(url: string | URL, protocolsOrOptions?: string | string[] | WebSocketOptions): WebSocket;
+            readonly CONNECTING: 0;
+            readonly OPEN: 1;
+            readonly CLOSING: 2;
+            readonly CLOSED: 3;
+        }
+
         // HTTP Server API
 
         /**
