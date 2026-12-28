@@ -36,7 +36,7 @@ class Storage {
 
         const keys = Array.from(this.#map.keys());
 
-        return keys[i];
+        return keys[i >>> 0] ?? null;
     }
 
     get length() {
