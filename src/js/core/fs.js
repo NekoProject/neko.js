@@ -63,7 +63,7 @@ const fhProxyHandler = {
                 if (!streams.writable) {
                     streams.writable = new WritableStream({
                         async write(chunk) {
-                            await target.write(chunk);
+                            await writeAll(target, chunk);
                         },
                         async close() {
                             await target.close();
@@ -87,6 +87,29 @@ const fhProxyHandler = {
         }
     }
 };
+
+/**
+ * Writes all of `data` at the current position of a native file handle.
+ *
+ * A write that takes only a part of the data succeeds, for example when the disk is nearly
+ * full. The reason only comes from the next one.
+ */
+export async function writeAll(handle, data) {
+    // Not read after a write: a WebAssembly memory that grows in the meantime leaves `data`
+    // with a length of 0.
+    const size = data?.byteLength;
+    let written = await handle.write(data);
+
+    while (written < size) {
+        const count = await handle.write(new Uint8Array(data.buffer, data.byteOffset + written, size - written));
+
+        if (count === 0) {
+            throw new Error(`Only ${written} of ${size} bytes could be written`);
+        }
+
+        written += count;
+    }
+}
 
 export async function open(path, flags, mode) {
     const handle = await core.open(path, flags, mode);
@@ -148,7 +171,7 @@ export async function writeFile(path, data, options = {}) {
             data = new TextEncoder().encode(data);
         }
 
-        await f.write(data);
+        await writeAll(f, data);
     } finally {
         await f.close();
     }

@@ -190,6 +190,8 @@ A `bigint` parameter that doesn't fit in 64 bits throws a `TypeError`; txiki.js 
 
 `close()` on a file handle waits for the reads and writes in progress. A read that waits for input, for example from a FIFO, keeps it waiting too; in txiki.js, `close()` is done at once.
 
+`writeFile()` and the `writable` of a file handle reject if only a part of the data fits, for example because the disk is full. In txiki.js they can succeed with an incomplete file.
+
 ## Child processes
 
 `write()` on the `stdin` of a child process rejects if the child has already exited. In txiki.js, the first write that fails resolves, and only the later ones reject. If you don't wait for the write, the error is an unhandled rejection and ends the program with exit code 1. To ignore it, write `writer.write(data).catch(() => {})`.

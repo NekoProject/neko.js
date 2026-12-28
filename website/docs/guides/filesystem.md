@@ -42,6 +42,8 @@ Pass a `mode` to set the permission bits when the file is created (defaults to `
 await neko.writeFile('secret.txt', 'token', { mode: 0o600 });
 ```
 
+If the disk fills up on the way, `writeFile()` rejects. The part that was written stays in the file.
+
 ## Opening file handles
 
 For finer control — random access, partial reads, streaming, appending — open a handle with `neko.open()`. It takes an `fopen`-style flags string and resolves to a `FileHandle`. Handles are binary by default.
@@ -86,6 +88,8 @@ const f = await neko.open('data.bin', 'r+');
 await f.write(new Uint8Array([0, 1, 2, 3, 4]), 10);
 await f.close();
 ```
+
+`write()` can write fewer bytes than the buffer has, for example when the disk is nearly full. Write the rest with another call, which rejects if nothing more fits. `neko.writeFile()` and the handle's [`writable`](#streaming-large-files) do this for you.
 
 A `FileHandle` also offers `stat()`, `truncate(offset?)`, `sync()`, `datasync()`, `chmod(mode)`, `utime(atime, mtime)`, and a `path` property describing the open file.
 

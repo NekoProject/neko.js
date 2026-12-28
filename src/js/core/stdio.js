@@ -1,5 +1,7 @@
 import core from 'tjs:internal/core';
 
+import { writeAll } from './fs.js';
+
 const CHUNK_SIZE = 16640;
 
 // A stream does not tell its source when a reader is released, and the read that this reader
@@ -158,7 +160,7 @@ class StdioWritableStream extends WritableStream {
             super({
                 async write(chunk, controller) {
                     try {
-                        await handle.write(chunk);
+                        await writeAll(handle, chunk);
                     } catch (e) {
                         controller.error(e);
                     }

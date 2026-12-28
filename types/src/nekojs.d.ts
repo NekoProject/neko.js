@@ -349,7 +349,9 @@ declare global {
 
             /**
             * Writes data from the given buffer at the given file offset. Returns
-            * the amount of data written.
+            * the amount of data written, which can be less than the size of the
+            * buffer, for example when the disk is nearly full. The `writable`
+            * stream and {@link writeFile} write all of it or reject.
             *
             * @param buffer Buffer to write.
             * @param offset Offset in the file to write to.
@@ -675,6 +677,9 @@ declare global {
 
         /**
         * Writes data to a file, replacing the file if it already exists.
+        *
+        * Rejects if not all of the data could be written, for example because the
+        * disk is full. The part that was written stays in the file.
         *
         * @category Filesystem
         * @param path File path.
