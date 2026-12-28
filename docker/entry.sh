@@ -12,7 +12,7 @@ if [ "$1" = "repl" ]; then
 fi
 
 case "$1" in
-    run | eval | test )
+    run | eval | serve | test | bundle | compile | app )
     # if the first argument is a known command
     exec neko "$@";;
 esac
