@@ -164,16 +164,13 @@ static JSValue tjs_sock_accept(JSContext *ctx, JSValue this_val, int argc, JSVal
         return JS_ThrowPlainError(ctx, "Socket closed");
     }
 
-    socklen_t sz = sizeof(struct sockaddr);
-    struct sockaddr *sockaddr = js_malloc(ctx, sz);
-    int ret = accept(s->sock, sockaddr, &sz);
-    if (ret < 0) {
-        js_free(ctx, sockaddr);
-        return THROW_STRERROR();
-    }
+    struct sockaddr_storage ss;
+    socklen_t sz = sizeof(ss);
+    int ret = accept(s->sock, (struct sockaddr *) &ss, &sz);
+    RET_THROW_ERRNO(ctx, ret >= 0);
 
     JSValue newSock = tjs_sock_new_from_fd(ctx, ret);
-    JS_SetPropertyStr(ctx, newSock, "_sockaddr", TJS_NewUint8Array(ctx, (uint8_t *) sockaddr, sz));
+    JS_SetPropertyStr(ctx, newSock, "_sockaddr", JS_NewUint8ArrayCopy(ctx, (uint8_t *) &ss, sz));
     return newSock;
 }
 
@@ -431,10 +428,11 @@ static JSValue tjs_sock_recvmsg(JSContext *ctx, JSValue this_val, int argc, JSVa
     JS_ToInt32(ctx, &bufsz, argv[0]);
     TJS_CHECK_ARG_RET(ctx, bufsz > 0, 1, "positive integer");
 
+    struct sockaddr_storage ss;
     struct msghdr msg;
     memset(&msg, 0, sizeof(msg));
-    msg.msg_namelen = sizeof(struct sockaddr);
-    msg.msg_name = js_malloc(ctx, sizeof(struct sockaddr));
+    msg.msg_namelen = sizeof(ss);
+    msg.msg_name = &ss;
 
     if (!JS_IsUndefined(argv[1])) {
         TJS_CHECK_ARG_RET(ctx, JS_IsNumber(argv[1]), 1, "positive integer");
@@ -454,7 +452,7 @@ static JSValue tjs_sock_recvmsg(JSContext *ctx, JSValue this_val, int argc, JSVa
     int ret = recvmsg(s->sock, &msg, 0);
     RET_THROW_ERRNO(ctx, ret >= 0);
     JSValue retval = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, retval, "addr", TJS_NewUint8Array(ctx, (uint8_t *) msg.msg_name, msg.msg_namelen));
+    JS_SetPropertyStr(ctx, retval, "addr", JS_NewUint8ArrayCopy(ctx, (uint8_t *) &ss, msg.msg_namelen));
     if (msg.msg_control) {
         JS_SetPropertyStr(ctx, retval, "control", TJS_NewUint8Array(ctx, msg.msg_control, msg.msg_controllen));
     }
@@ -682,16 +680,12 @@ static JSValue tjs_uv_strerror(JSContext *ctx, JSValue this_val, int argc, JSVal
 }
 
 static JSValue tjs_sock_sockaddr_inet(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    struct sockaddr_storage *addrSS = js_malloc(ctx, sizeof(*addrSS));
-    // tjs_obj2addr wants sockaddr_storage, so reserve space for it
-    int ret = tjs_obj2addr(ctx, argv[0], addrSS);
-    if (ret < -1) {
-        js_free(ctx, addrSS);
-        return JS_ThrowTypeError(ctx, "invalid address object");
+    struct sockaddr_storage ss;
+    if (tjs_obj2addr(ctx, argv[0], &ss) != 0) {
+        return JS_EXCEPTION;
     }
-    // but we only need sockaddr_in, so realloc it to the needed size
-    struct sockaddr *addr = js_realloc(ctx, addrSS, sizeof(struct sockaddr));
-    return TJS_NewUint8Array(ctx, (uint8_t *) addr, sizeof(*addr));
+    size_t sz = ss.ss_family == AF_INET6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
+    return JS_NewUint8ArrayCopy(ctx, (uint8_t *) &ss, sz);
 }
 
 // only the more common options are defined here

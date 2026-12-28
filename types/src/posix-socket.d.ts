@@ -108,6 +108,13 @@ declare module 'neko:posix-socket' {
             IPPROTO_UDP: number,
         };
         static createFromFD(fd: number): PosixSocket;
+        /**
+         * Creates the address that `bind()`, `connect()` and `sendmsg()` take: a `sockaddr_in`
+         * for an IPv4 address, a `sockaddr_in6` for an IPv6 address. Use it on a socket of the
+         * same family, `AF_INET` or `AF_INET6`.
+         *
+         * @param ip IPv4 or IPv6 address. Names such as `localhost` are not looked up, they throw.
+         */
         static createSockaddrIn(ip: string, port: number): Uint8Array;
         static readonly pollEvents: {
             READABLE: number,
