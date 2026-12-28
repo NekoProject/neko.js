@@ -282,6 +282,7 @@ declare module 'neko:readline' {
     const _default: {
         createInterface: typeof createInterface;
         c: typeof c;
+        isColorSupported: typeof isColorSupported;
     };
     export default _default;
 }
