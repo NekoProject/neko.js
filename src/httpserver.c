@@ -697,9 +697,7 @@ static int tjs_http_write_next(JSContext *ctx, TJSHttpRequest *req) {
             return 0;
         }
 
-        /* Go on with the body: a client that gets none can send its next request
-         * now. If that came before the transaction is completed, lws would count
-         * it as pipelined, and it closes a connection after 64 of these. */
+        /* Go on with the body: most responses take one callback then. */
         pw = list_entry(req->pending_writes.next, TJSHttpPendingWrite, link);
     }
 
@@ -1550,6 +1548,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
      * a URL apart. */
     vhost_info.server_raw_uri = 1;
     vhost_info.server_upgrade_optional = 1;
+    vhost_info.server_no_pipeline_limit = 1;
     vhost_info.timeout_secs_ah_idle = TJS_HTTP_HEADERS_TIMEOUT_SECS;
     vhost_info.http_body_piece_secs = LWS_HTTP_BODY_PIECE_SECS_NONE;
     vhost_info.no_extended_connect = 1;

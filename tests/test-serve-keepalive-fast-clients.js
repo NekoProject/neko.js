@@ -3,8 +3,8 @@ import assert from 'neko:assert';
 import { deadline } from './helpers/deadline.js';
 
 // A client can send its next request as soon as it has the headers of a response without a body, which
-// may be before the server is done with it. lws closes a connection after 64 requests in a row that
-// came too early, so none of these may count as such.
+// may be before the server is done with it. More than 64 of these in a row are no reason to close the
+// connection, as lws does by default.
 
 const CONNECTIONS = 6;
 const REQUESTS = 70;
