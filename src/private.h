@@ -195,8 +195,10 @@ struct TJSRuntime {
         /* Certificates to trust on top of the bundle, NULL-terminated: the name of
          * the environment variable, then the absolute path it holds, and so on. */
         char **extra_ca_certs;
+        /* Trust the CAs installed in the system too, unless a bundle was given. */
+        bool use_system_ca;
         bool ca_certs_loaded;
-        /* PEM of everything the two above add up to, NUL-terminated. NULL means
+        /* PEM of everything the three above add up to, NUL-terminated. NULL means
          * the embedded bundle alone. */
         uint8_t *ca_certs_data;
         unsigned int ca_certs_len;
@@ -396,6 +398,10 @@ void tjs__lws_setup(void);
 void tjs__lws_init_log_cx(TJSRuntime *qrt);
 /* PEM of the CA certificates to trust by default. *len includes the trailing NUL. */
 const void *tjs__get_ca_certs(TJSRuntime *qrt, unsigned int *len);
+/* Called with each CA that a user or an administrator installed in the system and that the system
+ * trusts for TLS servers. Unless any_issuer is set, it is only trusted if it is self-signed. */
+typedef void (*tjs__system_ca_cb)(void *opaque, const uint8_t *der, size_t len, bool any_issuer);
+void tjs__system_ca_each(tjs__system_ca_cb cb, void *opaque);
 void tjs__lws_keepalive_init(TJSRuntime *qrt);
 #ifdef _WIN32
 void tjs__mbedtls_threading_init(void);

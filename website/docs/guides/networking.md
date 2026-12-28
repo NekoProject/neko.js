@@ -111,7 +111,7 @@ await client.closed;
 
 ### Client
 
-By default a client trusts the same certificates as `fetch()`: the embedded Mozilla CA bundle, unless `--tls-ca` or an [environment variable](../cli.md#environment-variables) changes that. Pass a custom `ca` (and optionally disable verification) to talk to a server with a self-signed certificate, and `sni` / `alpn` to control the handshake:
+By default a client trusts the same certificates as `fetch()`: the embedded Mozilla CA bundle and, on macOS and Windows, the CAs installed in the system, unless `--tls-ca` or an environment variable [changes that](../cli.md#ca-certificates). Pass a custom `ca` (and optionally disable verification) to talk to a server with a self-signed certificate, and `sni` / `alpn` to control the handshake:
 
 ```js
 const ca = await neko.readFile('ca.pem');

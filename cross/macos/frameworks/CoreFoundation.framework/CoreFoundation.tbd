@@ -5,7 +5,7 @@ install-name:    '/System/Library/Frameworks/CoreFoundation.framework/Versions/A
 exports:
   - targets:         [ x86_64-macos, arm64-macos ]
     symbols:         [ ___CFConstantStringClassReference, _CFArrayAppendValue, _CFArrayCreateMutable,
-                       _CFArrayGetCount, _CFArrayGetValueAtIndex, _CFDictionaryGetCount,
-                       _CFDictionaryGetKeysAndValues, _CFDictionaryGetValue, _CFEqual, _CFRelease,
-                       _CFStringGetCString, _kCFTypeArrayCallBacks ]
+                       _CFArrayGetCount, _CFArrayGetValueAtIndex, _CFDataGetBytePtr, _CFDataGetLength,
+                       _CFDictionaryGetCount, _CFDictionaryGetKeysAndValues, _CFDictionaryGetValue, _CFEqual,
+                       _CFNumberGetValue, _CFRelease, _CFStringGetCString, _kCFTypeArrayCallBacks ]
 ...

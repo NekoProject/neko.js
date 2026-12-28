@@ -29,7 +29,8 @@ function setupCookieJar() {
 
 /**
  * CA bundle override.
- * Precedence: --tls-ca > NEKO_CA_BUNDLE > TJS_CA_BUNDLE > SSL_CERT_FILE > embedded bundle.
+ * Precedence: --tls-ca > NEKO_CA_BUNDLE > TJS_CA_BUNDLE > SSL_CERT_FILE > embedded bundle and the
+ * CAs installed in the system.
  * The value is applied later in option parsing, but we resolve the env
  * var fallback here so it's available regardless of subcommand.
  */
@@ -49,6 +50,11 @@ const EXTRA_CA_CERTS_VARS = [ 'NODE_EXTRA_CA_CERTS', 'DENO_CERT' ];
 function setupCACerts(caBundlePath) {
     if (caBundlePath) {
         core.setCABundlePath(path.resolve(caBundlePath));
+    }
+
+    // Node.js has the same variable, but needs it set to 1.
+    if (tjs.env.NODE_USE_SYSTEM_CA !== '0') {
+        core.setUseSystemCA();
     }
 
     const extra = EXTRA_CA_CERTS_VARS.filter(name => tjs.env[name]);

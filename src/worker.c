@@ -114,6 +114,7 @@ typedef struct {
     const char *cookie_jar_path;
     const char *ca_bundle_path;
     char **extra_ca_certs;
+    bool use_system_ca;
     char **preloads;
     TJSMailbox *rx; /* worker's receive side */
     TJSMailbox *tx; /* worker's send side */
@@ -221,6 +222,7 @@ static void worker_entry(void *arg) {
     if (wd->extra_ca_certs) {
         wrt->lws.extra_ca_certs = tjs__strv_dup(ctx, wd->extra_ca_certs);
     }
+    wrt->lws.use_system_ca = wd->use_system_ca;
 
     /* Inherit the parent's preloads, also for any Worker this one starts. */
     if (wd->preloads) {
@@ -424,6 +426,7 @@ static JSValue tjs_worker_constructor(JSContext *ctx, JSValue new_target, int ar
                                   .cookie_jar_path = qrt->lws.cookie_jar_path,
                                   .ca_bundle_path = qrt->lws.ca_bundle_path,
                                   .extra_ca_certs = qrt->lws.extra_ca_certs,
+                                  .use_system_ca = qrt->lws.use_system_ca,
                                   .preloads = qrt->preloads,
                                   .sem = &sem,
                                   .wrt = NULL,

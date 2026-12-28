@@ -44,6 +44,8 @@ let
       (lib.cmakeFeature "CMAKE_INSTALL_NAME_TOOL" "install_name_tool")
       (lib.cmakeFeature "LWS_SYSCONFIG_FW" "${./macos/frameworks}/SystemConfiguration.framework")
       (lib.cmakeFeature "LWS_COREFOUNDATION_FW" "${./macos/frameworks}/CoreFoundation.framework")
+      (lib.cmakeFeature "TJS_SECURITY_FW" "${./macos/frameworks}/Security.framework")
+      (lib.cmakeFeature "TJS_COREFOUNDATION_FW" "${./macos/frameworks}/CoreFoundation.framework")
     ];
     # Without the error, a function newer than the version above is a null
     # pointer on that version, and configure checks report it as available.

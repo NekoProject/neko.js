@@ -24,7 +24,7 @@ These options apply before the subcommand:
 | `--memory-limit LIMIT` | Set the memory limit (in bytes) for the JavaScript runtime |
 | `--stack-size SIZE` | Maximum JavaScript stack size, in bytes (default: 1024 KB) |
 | `--wasm-stack-size SIZE` | WebAssembly stack size, in bytes (default: 512 KB) |
-| `--tls-ca FILE` | Path to a custom CA bundle PEM file (overrides the embedded Mozilla bundle) |
+| `--tls-ca FILE` | Path to a PEM file with the CA certificates to trust, instead of all [default ones](#ca-certificates) |
 | `--preload FILE` | Load a module before the program (`run`, `eval`, `serve`, the REPL or stdin), and in every Worker before its script. Can be repeated; the modules load in the given order, each one finishing (including top-level `await`) before the next |
 
 For example, to make a polyfill available to code you can't or don't want to change:
@@ -184,10 +184,9 @@ For programmatic control over WASI, use the [`neko:wasi`](/docs/api/neko-wasi) m
 | `SSL_CERT_FILE` | Fallback path to a custom TLS CA bundle PEM file. |
 | `NODE_EXTRA_CA_CERTS` | Path to a PEM file with certificates to trust in addition to the CA bundle. |
 | `DENO_CERT` | Same as `NODE_EXTRA_CA_CERTS`. When both are set, both files are used. |
+| `NODE_USE_SYSTEM_CA` | `0` stops neko.js from trusting the CAs installed in macOS or Windows, which it does by default. |
 
-The CA bundle is resolved with the precedence `--tls-ca` > `NEKO_CA_BUNDLE` > `SSL_CERT_FILE` > the embedded Mozilla bundle. If the file cannot be read, or a certificate in it fails to parse, neko.js prints a warning and uses the embedded bundle.
-
-To trust a private CA and keep trusting public servers, set `NODE_EXTRA_CA_CERTS`. It works with any of the bundles above. A certificate in it that fails to parse is skipped with a warning.
+[CA certificates](#ca-certificates) explains how these work together.
 
 `fetch()` upgrades to HTTP/3 automatically when an origin advertises it via an
 `Alt-Svc` response header. The upgrade is transparent: a warm HTTP/1.1 or HTTP/2
@@ -196,3 +195,29 @@ to that origin. If the QUIC path does not answer (for example a network that
 silently drops UDP), the request falls back to HTTP/1.1 or HTTP/2 on its own.
 
 Outbound HTTP requests also honor the standard proxy environment variables — see the [HTTP Proxy Support](guides/http-proxy.md) guide.
+
+## CA certificates
+
+By default, neko.js trusts:
+
+- the Mozilla CA bundle, which is embedded in it
+- on macOS and Windows, the CAs that a user or an administrator installed in the system, such as the private CA of a company
+
+Whoever can install a CA in the system can therefore decrypt the HTTPS traffic of your program, as with a browser. Set `NODE_USE_SYSTEM_CA=0` to trust the embedded bundle only. Node.js has the same variable, but reads the system's CAs only when it is `1`.
+
+To trust **only** the certificates in a PEM file, use `--tls-ca`, `NEKO_CA_BUNDLE` or `SSL_CERT_FILE`. The first of these that is set replaces everything above. If the file cannot be read, or a certificate in it fails to parse, neko.js prints a warning and trusts the default certificates.
+
+To trust a private CA **as well**, set `NODE_EXTRA_CA_CERTS`. It adds to any of the above. A certificate in it that fails to parse is skipped with a warning.
+
+On Linux, neko.js does not read the system's CAs. Set `SSL_CERT_FILE` to the file your distribution keeps them in, for example `/etc/ssl/certs/ca-certificates.crt` on Debian and Ubuntu.
+
+### When a CA in the system is not used
+
+neko.js reads the system's CAs once, when it first needs them. It leaves these out, without a warning:
+
+- CAs that the system does not trust for TLS servers. On macOS, this includes certificates in the keychain that nobody marked as trusted.
+- Intermediate certificates, unless macOS is set to trust them as a root.
+- CAs with name constraints, which limit a CA to some domains. neko.js cannot enforce them.
+- Certificates that neko.js cannot parse.
+
+If a server is refused although its CA is installed, export the CA to a PEM file and set `NODE_EXTRA_CA_CERTS` to its path. neko.js then trusts the CA, or warns that it cannot parse it. A CA with name constraints that you add this way is trusted for every domain.

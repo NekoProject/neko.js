@@ -27,6 +27,7 @@
 #include "private.h"
 #include "version.h"
 
+#include <mbedtls/oid.h>
 #include <mbedtls/pem.h>
 #include <mbedtls/x509_crt.h>
 #include <stdio.h>
@@ -409,22 +410,89 @@ static void tjs__put_extra_ca_certs(TJSRuntime *qrt, TBuf *pem, const char *name
     mbedtls_x509_crt_free(&chain);
 }
 
+/* The CAs installed in the system, for all runtimes. Only read once it is loaded. */
+static mbedtls_x509_crt tjs__system_ca_certs;
+static uv_once_t tjs__system_ca_once = UV_ONCE_INIT;
+
+/* mbedtls doesn't support the extensions that get here. Reporting that only fails the certificate
+ * if the extension is critical, so name constraints, which mbedtls would ignore, are noted. */
+static int tjs__on_cert_extension(void *opaque,
+                                  const mbedtls_x509_crt *crt,
+                                  const mbedtls_x509_buf *oid,
+                                  int critical,
+                                  const unsigned char *p,
+                                  const unsigned char *end) {
+    bool *has_name_constraints = opaque;
+
+    if (MBEDTLS_OID_CMP(MBEDTLS_OID_NAME_CONSTRAINTS, oid) == 0) {
+        *has_name_constraints = true;
+    }
+
+    return MBEDTLS_ERR_X509_FEATURE_UNAVAILABLE;
+}
+
+static bool tjs__is_same_buf(const mbedtls_x509_buf *a, const mbedtls_x509_buf *b) {
+    return a->len == b->len && memcmp(a->p, b->p, a->len) == 0;
+}
+
+/* mbedtls trusts every CA in its list, also an intermediate one whose root is not trusted. */
+static bool tjs__can_use_system_ca(const uint8_t *der, size_t len, bool any_issuer) {
+    bool has_name_constraints = false;
+    mbedtls_x509_crt cert;
+    mbedtls_x509_crt_init(&cert);
+
+    bool ok =
+        mbedtls_x509_crt_parse_der_with_ext_cb(&cert, der, len, 1, tjs__on_cert_extension, &has_name_constraints) ==
+            0 &&
+        !has_name_constraints && (any_issuer || tjs__is_same_buf(&cert.issuer_raw, &cert.subject_raw));
+
+    for (const mbedtls_x509_crt *c = &tjs__system_ca_certs; ok && c; c = c->next) {
+        ok = !tjs__is_same_buf(&c->raw, &cert.raw);
+    }
+
+    mbedtls_x509_crt_free(&cert);
+
+    return ok;
+}
+
+static void tjs__add_system_ca(void *opaque, const uint8_t *der, size_t len, bool any_issuer) {
+    if (tjs__can_use_system_ca(der, len, any_issuer)) {
+        CHECK_EQ(mbedtls_x509_crt_parse_der(&tjs__system_ca_certs, der, len), 0);
+    }
+}
+
+static void tjs__load_system_ca_certs(void) {
+    mbedtls_x509_crt_init(&tjs__system_ca_certs);
+    tjs__system_ca_each(tjs__add_system_ca, NULL);
+}
+
+static const mbedtls_x509_crt *tjs__get_system_ca_certs(void) {
+    uv_once(&tjs__system_ca_once, tjs__load_system_ca_certs);
+
+    return tjs__system_ca_certs.raw.len > 0 ? &tjs__system_ca_certs : NULL;
+}
+
 static void tjs__load_ca_certs(TJSRuntime *qrt) {
     if (qrt->lws.ca_certs_loaded) {
         return;
     }
     qrt->lws.ca_certs_loaded = true;
 
-    if (!qrt->lws.ca_bundle_path && !qrt->lws.extra_ca_certs) {
-        return;
-    }
-
     TBuf pem;
     tbuf_init(qrt->ctx, &pem);
 
-    if (!qrt->lws.ca_bundle_path || !tjs__put_ca_bundle(qrt, &pem)) {
+    bool has_bundle = qrt->lws.ca_bundle_path && tjs__put_ca_bundle(qrt, &pem);
+    const mbedtls_x509_crt *system_ca_certs = !has_bundle && qrt->lws.use_system_ca ? tjs__get_system_ca_certs() : NULL;
+
+    if (!has_bundle && !system_ca_certs && !qrt->lws.extra_ca_certs) {
+        tbuf_free(&pem);
+        return; /* the embedded bundle alone, which needs no copy */
+    }
+
+    if (!has_bundle) {
         CHECK_EQ(tbuf_put(&pem, tjs_cacert_pem, tjs_cacert_pem_len), 0);
     }
+    tjs__put_certs(&pem, system_ca_certs);
 
     for (char **p = qrt->lws.extra_ca_certs; p && *p; p += 2) {
         tjs__put_extra_ca_certs(qrt, &pem, p[0], p[1]);

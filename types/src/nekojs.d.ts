@@ -941,7 +941,8 @@ declare global {
             alpn?: string[];
             /**
              * PEM-encoded CA certificate(s) to trust. Defaults to the ones `fetch()` trusts: the embedded
-             * Mozilla CA bundle, unless `--tls-ca` or an environment variable changes that.
+             * Mozilla CA bundle and, on macOS and Windows, the CAs installed in the system, unless `--tls-ca`
+             * or an environment variable changes that.
              */
             ca?: string | ArrayBufferView | Array<string | ArrayBufferView>;
             /** PEM-encoded client certificate for mutual TLS. */
@@ -1526,7 +1527,8 @@ declare global {
         alpn?: string[];
         /**
          * PEM-encoded CA certificate(s) to trust. Defaults to the ones `fetch()` trusts: the embedded
-         * Mozilla CA bundle, unless `--tls-ca` or an environment variable changes that.
+         * Mozilla CA bundle and, on macOS and Windows, the CAs installed in the system, unless `--tls-ca`
+         * or an environment variable changes that.
          */
         ca?: string | ArrayBufferView | Array<string | ArrayBufferView>;
         /** PEM-encoded client certificate for mutual TLS. */

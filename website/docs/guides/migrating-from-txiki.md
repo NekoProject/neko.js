@@ -64,6 +64,8 @@ A program made with `neko compile` keeps its cookies in memory, so they are gone
 
 The CA bundle comes from the first of these that is set: `--tls-ca`, `NEKO_CA_BUNDLE`, `TJS_CA_BUNDLE`, `SSL_CERT_FILE`. Otherwise neko.js uses the embedded Mozilla bundle.
 
+On macOS and Windows, it then also trusts the CAs installed in the system, which txiki.js does not read. Set `NODE_USE_SYSTEM_CA=0` to turn that off. See [CA certificates](../cli.md#ca-certificates).
+
 ## fetch, Request and Response
 
 This code throws a `TypeError`, or makes `fetch()` reject with one. In a `neko.serve()` handler, that turns the answer into a `500`.

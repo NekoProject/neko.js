@@ -1,7 +1,9 @@
 import path from 'neko:path';
 
 
-const caVars = [ 'NEKO_CA_BUNDLE', 'TJS_CA_BUNDLE', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS', 'DENO_CERT' ];
+const caVars = [
+    'NEKO_CA_BUNDLE', 'TJS_CA_BUNDLE', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS', 'DENO_CERT', 'NODE_USE_SYSTEM_CA'
+];
 
 /**
  * Runs a program without the CA settings of the environment the tests run in.

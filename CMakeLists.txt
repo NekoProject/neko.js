@@ -138,6 +138,7 @@ add_library(tjs STATIC
     src/modules.c
     src/tbuf.c
     src/signals.c
+    src/system-ca.c
     src/text-coding.c
     src/timers.c
     src/utils.c
@@ -465,6 +466,19 @@ if(WIN32)
     target_include_directories(mbedcrypto PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/mbedtls_alt)
 endif()
 target_link_libraries(tjs PUBLIC mbedtls mbedx509 mbedcrypto)
+
+# For src/system-ca.c.
+if(APPLE)
+    # By path, as lws does: CMake turns a bare name into -l<name>.
+    find_library(TJS_SECURITY_FW NAMES Security)
+    find_library(TJS_COREFOUNDATION_FW NAMES CoreFoundation)
+    if(NOT TJS_SECURITY_FW OR NOT TJS_COREFOUNDATION_FW)
+        message(FATAL_ERROR "Security or CoreFoundation framework not found")
+    endif()
+    target_link_libraries(tjs PUBLIC ${TJS_SECURITY_FW} ${TJS_COREFOUNDATION_FW})
+elseif(WIN32)
+    target_link_libraries(tjs PUBLIC crypt32)
+endif()
 
 if (NOT CMAKE_BUILD_TYPE MATCHES "Debug")
     set(LWS_WITH_NO_LOGS ON CACHE BOOL "" FORCE)

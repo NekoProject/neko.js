@@ -236,6 +236,15 @@ static JSValue tjs__set_extra_ca_certs(JSContext *ctx, JSValue this_val, int arg
     return qrt->lws.extra_ca_certs ? JS_UNDEFINED : JS_EXCEPTION;
 }
 
+static JSValue tjs__set_use_system_ca(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    CHECK_NOT_NULL(qrt);
+
+    qrt->lws.use_system_ca = true;
+
+    return JS_UNDEFINED;
+}
+
 static JSValue tjs__set_preloads(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
@@ -386,6 +395,11 @@ static void tjs__bootstrap_core(JSContext *ctx, JSValue ns) {
                               ns,
                               "setExtraCACerts",
                               JS_NewCFunction(ctx, tjs__set_extra_ca_certs, "setExtraCACerts", 1),
+                              JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx,
+                              ns,
+                              "setUseSystemCA",
+                              JS_NewCFunction(ctx, tjs__set_use_system_ca, "setUseSystemCA", 0),
                               JS_PROP_C_W_E);
     JS_DefinePropertyValueStr(ctx,
                               ns,
