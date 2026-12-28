@@ -196,6 +196,14 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
 
     // A datagram as [ type, packet, position of the packet number ] of each packet in it.
     function* packets(data) {
+        const to = data[0] & 0x80 ? data.slice(6, 6 + data[5]) : data.slice(1, 1 + scid.length);
+
+        // An earlier client may have had the same port. It never told the server that it is gone,
+        // so packets for it still arrive.
+        if (to.join() !== scid.join()) {
+            return;
+        }
+
         let pos = 0;
 
         while (pos < data.length && data[pos] & 0x80) {
