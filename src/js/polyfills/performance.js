@@ -69,9 +69,7 @@ function clearMarks(name) {
     if (typeof name === 'undefined') {
         entries = entries.filter(entry => entry.entryType !== 'mark');
     } else {
-        const entry = entries.find(e => e.entryType === 'mark' && e.name === name);
-
-        entries.splice(entries.indexOf(entry), 1);
+        entries = entries.filter(entry => entry.entryType !== 'mark' || entry.name !== name);
         delete marksIndex[name];
     }
 }
@@ -80,9 +78,7 @@ function clearMeasures(name) {
     if (typeof name === 'undefined') {
         entries = entries.filter(entry => entry.entryType !== 'measure');
     } else {
-        const entry = entries.find(e => e.entryType === 'measure' && e.name === name);
-
-        entries.splice(entries.indexOf(entry), 1);
+        entries = entries.filter(entry => entry.entryType !== 'measure' || entry.name !== name);
     }
 }
 
