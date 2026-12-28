@@ -1,7 +1,6 @@
-// A funcref is only meaningful within its own module instance (WAMR non-GC
-// represents it as an instance-local function index). Storing a funcref that
-// belongs to a different instance must be rejected rather than silently calling
-// the wrong function.
+// A function of one instance can be stored in the global or in the table of another one, which
+// then calls it. WAMR has no references that mean the same in all instances: this used to be
+// refused, so that it didn't silently call a wrong function (NJS-89).
 
 import assert from 'tjs:assert';
 import globalData from './wasm/funcref-global.wasm' with { type: 'bytes' };
@@ -12,16 +11,13 @@ import tableData from './wasm/table.wasm' with { type: 'bytes' };
     const { instance: a } = await WebAssembly.instantiate(globalData);
     const { instance: b } = await WebAssembly.instantiate(globalData);
 
-    // A funcref from instance b cannot be stored into instance a's global.
-    try {
-        a.exports.g_func.value = b.exports.ret7;
-        assert.ok(false, 'storing a cross-instance funcref global should throw');
-    } catch (e) {
-        assert.ok(e instanceof TypeError, 'cross-instance funcref global set throws TypeError');
-    }
+    a.exports.g_func.value = b.exports.ret7;
+    assert.is(a.exports.g_func.value, b.exports.ret7, 'a cross-instance funcref global reads back as the same function');
+    assert.eq(a.exports.g_func.value(), 7, 'and can be called');
+    assert.isNot(a.exports.g_func.value, a.exports.ret7);
 
-    // Same-instance funcref still works.
     a.exports.g_func.value = a.exports.ret7;
+    assert.is(a.exports.g_func.value, a.exports.ret7);
     assert.eq(a.exports.g_func.value(), 7, 'same-instance funcref global set works');
 }
 
@@ -30,15 +26,11 @@ import tableData from './wasm/table.wasm' with { type: 'bytes' };
     const { instance: a } = await WebAssembly.instantiate(tableData);
     const { instance: b } = await WebAssembly.instantiate(tableData);
 
-    // A funcref from instance b cannot be stored into instance a's table.
-    try {
-        a.exports.tbl.set(3, b.exports.add);
-        assert.ok(false, 'storing a cross-instance funcref into a table should throw');
-    } catch (e) {
-        assert.ok(e instanceof TypeError, 'cross-instance table.set throws TypeError');
-    }
+    a.exports.tbl.set(3, b.exports.add);
+    assert.is(a.exports.tbl.get(3), b.exports.add, 'a cross-instance funcref in a table reads back as the same function');
+    assert.eq(a.exports.call_indirect(3, 100, 200), 300, 'and the module can call it');
 
-    // Same-instance funcref still works.
     a.exports.tbl.set(3, a.exports.add);
+    assert.is(a.exports.tbl.get(3), a.exports.add);
     assert.eq(a.exports.call_indirect(3, 100, 200), 300, 'same-instance table.set works');
 }

@@ -391,6 +391,9 @@ include(${WAMR_ROOT_DIR}/build-scripts/runtime_lib.cmake)
 
 add_library(vmlib STATIC ${WAMR_RUNTIME_LIB_SOURCE})
 target_include_directories(vmlib PUBLIC ${WAMR_ROOT_DIR}/core/iwasm/include)
+# The limit of the WebAssembly JS API. WAMR lowers the maximum that a module declares
+# for a table to this, by default to 1024.
+target_compile_definitions(vmlib PUBLIC WASM_TABLE_MAX_SIZE=10000000)
 if(WIN32)
     target_link_libraries(vmlib PUBLIC ntdll)
 endif()

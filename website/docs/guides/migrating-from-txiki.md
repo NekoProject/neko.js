@@ -256,6 +256,17 @@ A mutable `WebAssembly.Global` is shared: when a module changes it, JS and every
 
 The same goes for a `WebAssembly.Memory`: its contents, size and `maximum` stay as they are when a module imports it. In txiki.js every instance gets a new, empty memory. The instantiation throws a `LinkError` if the memory has fewer pages than the module declares, or if the module declares a maximum and that of the memory is larger or missing.
 
+A `WebAssembly.Table` is shared as well. JS and all instances that import it use the same elements, and an instance can call the functions that the others put there. In txiki.js every instance gets a table of its own, and a `Table` that JS creates is always empty. A table can now grow to its `maximum`, or to 10,000,000 elements.
+
+Some programs that work in txiki.js throw an error, as they do in Node.js:
+
+- The instantiation throws a `LinkError` if the module imports a table and you do not pass a `Table`, or one that does not match the declaration. It needs the same element type and at least as many elements. If the module declares a maximum, that of the table must not be larger or missing.
+- `table.grow()` throws a `RangeError` if the table cannot grow. txiki.js returns -1.
+- `table.get()` and `table.set()` throw a `TypeError` for an index that is not a number from 0 to 4294967295. txiki.js reads 4294967296 as 0.
+- `new WebAssembly.Table()` throws a `RangeError` if `initial` is more than 10,000,000.
+- An exported function throws a `TypeError` if you leave out an argument of type `funcref`.
+- The instantiation throws a `RuntimeError`, and not a `LinkError`, if the start function of the module fails.
+
 `memory.buffer` cannot be transferred. `transfer()` throws a `TypeError`, and `structuredClone()` and `postMessage()` throw a `DataCloneError`. Byte streams transfer the views you give them, so you cannot read from one into the memory directly. Read into another buffer and copy the data:
 
 ```js

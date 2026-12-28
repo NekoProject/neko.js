@@ -998,7 +998,8 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     tjs__free_buf_pins(qrt);
 
 #ifdef TJS_HAVE_WASM
-    /* Destroy WASM runtime. */
+    /* Destroy WASM runtime. Finalizers use the state. */
+    tjs__wasm_state_free(qrt);
     if (qrt->wasm_ctx.initialized) {
         wasm_runtime_destroy();
         qrt->wasm_ctx.initialized = false;

@@ -135,6 +135,7 @@ typedef enum {
     TJS_CLASS_WASM_INSTANCE,
     TJS_CLASS_WASM_GLOBAL,
     TJS_CLASS_WASM_MEMORY,
+    TJS_CLASS_WASM_TABLE,
     TJS_CLASS_WORKER,
     TJS_CLASS_WS,
     TJS_CLASS__COUNT
@@ -182,6 +183,7 @@ struct TJSRuntime {
     struct {
         bool initialized;
         uint32_t stack_size;
+        struct TJSWasmState *state;
     } wasm_ctx;
 #endif
     struct {
@@ -336,6 +338,7 @@ void tjs__mod_udp_init(JSContext *ctx, JSValue ns);
 #ifdef TJS_HAVE_WASM
 void tjs__mod_wasm_init(JSContext *ctx, JSValue ns);
 void tjs__wasm_global_init(void);
+void tjs__wasm_state_free(TJSRuntime *qrt);
 #endif
 void tjs__mod_worker_init(JSContext *ctx, JSValue ns);
 void tjs__webcrypto_init(JSContext *ctx, JSValue ns);

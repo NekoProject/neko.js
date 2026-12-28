@@ -9,18 +9,11 @@ function getWasiHooks(ns) {
     return ns && typeof ns === 'object' ? ns[kWasiHooks] : undefined;
 }
 
-// funcref plumbing. WAMR (non-GC mode) represents a funcref as a plain function
-// index that is only meaningful within its own module instance. We cannot hang a
-// `#private` field off a bare function wrapper, so two module-scoped maps track
-// the association between wrappers and their (instance, index):
-//   funcIndexMap: wrapper  -> { instance, index }
-//   funcWrappers: instance -> Map(index -> wrapper)
-// funcWrappers gives a funcref a stable JS identity (the same funcref always
-// reads back as the same wrapper, and a funcref to an exported function is the
-// very object on `instance.exports`); funcIndexMap resolves a wrapper back to
-// its index on writes and rejects funcrefs that belong to another instance.
-const funcIndexMap = new WeakMap();
-const funcWrappers = new WeakMap();
+// The { instance, index } of every function that wraps one of a module: its native instance
+// and its index there. The native instance has the wrappers by index, so the same funcref
+// always reads back as the same wrapper, and a funcref to an exported function is the very
+// object on `instance.exports`.
+const funcRefs = new WeakMap();
 
 // Module-private invokers, captured from inside each class so Instance can
 // reach the corresponding `#private` method without exposing it.
@@ -32,6 +25,8 @@ let bindMemory;
 let bindGlobal;
 let isGlobal;
 let linkGlobal;
+let isTable;
+let getNativeTable;
 let bindTable;
 
 
@@ -96,80 +91,68 @@ function callWasmFuncByIndex(instance, funcIndex, ...args) {
     }
 }
 
-function funcWrappersFor(instance) {
-    let byIndex = funcWrappers.get(instance);
-
-    if (!byIndex) {
-        byIndex = new Map();
-        funcWrappers.set(instance, byIndex);
-    }
-
-    return byIndex;
+// Make `fn` what JS sees as this function of the instance.
+function setFuncWrapper(instance, index, fn) {
+    funcRefs.set(fn, { __proto__: null, instance, index });
+    wasm.setFuncWrapper(instance, index, fn);
 }
 
-// Record an already-built wrapper (an export) as the canonical wrapper for its
-// func index, so a funcref read of that function returns the same object.
-function cacheFuncWrapper(instance, funcIndex, fn) {
-    funcIndexMap.set(fn, { instance, index: funcIndex });
-
-    const byIndex = funcWrappersFor(instance);
-
-    if (!byIndex.has(funcIndex)) {
-        byIndex.set(funcIndex, fn);
+// Convert a funcref that native code returned. It is an [instance, index] for a function
+// that JS hasn't seen yet, which isn't an export.
+function funcrefToJS(ref) {
+    if (ref === null || typeof ref === 'function') {
+        return ref;
     }
-}
 
-// Convert a funcref (an instance-local function index) to its stable callable
-// wrapper, creating and caching one for functions not reachable as exports.
-function funcrefToJS(instance, funcIndex) {
-    const byIndex = funcWrappersFor(instance);
-    let fn = byIndex.get(funcIndex);
+    const instance = ref[0];
+    const index = ref[1];
+    const fn = (...args) => callWasmFuncByIndex(instance, index, ...args);
 
-    if (!fn) {
-        fn = (...args) => callWasmFuncByIndex(instance, funcIndex, ...args);
-        funcIndexMap.set(fn, { instance, index: funcIndex });
-        byIndex.set(funcIndex, fn);
-    }
+    setFuncWrapper(instance, index, fn);
 
     return fn;
 }
 
-// Resolve a funcref JS value (null or a WebAssembly function) to the func index
-// to store in `instance`. Throws if the value is not a funcref, or belongs to a
-// different instance — WAMR funcref indices are instance-local, so a reference
-// from another instance cannot be represented here.
-function funcrefToIndex(instance, value, where) {
+const NULL_FUNCREF = { __proto__: null, instance: null, index: 0 };
+
+// The other way round: what native code takes for null or a WebAssembly function. Throws if
+// the value is neither.
+function funcrefFromJS(value, where) {
     if (value === null) {
-        return null;
+        return NULL_FUNCREF;
     }
 
-    const ref = typeof value === 'function' ? funcIndexMap.get(value) : undefined;
+    const ref = typeof value === 'function' ? funcRefs.get(value) : undefined;
 
     if (!ref) {
         throw new TypeError(`${where}: value must be null or a WebAssembly function`);
     }
 
-    if (ref.instance !== instance) {
-        throw new TypeError(`${where}: cannot store a funcref from a different WebAssembly.Instance`);
-    }
-
-    return ref.index;
+    return ref;
 }
 
-// Validate a funcref value for a standalone (non-instance-backed) Global: it must
-// be null or a WebAssembly function. Instance-backed globals resolve to an index
-// via funcrefToIndex instead. Returns the value so it can be stored inline.
+// Validate a funcref value for a Global or Table that no instance uses yet, which keeps the
+// value itself. Returns it so it can be stored inline.
 function validateFuncref(value, where) {
-    if (value !== null && !(typeof value === 'function' && funcIndexMap.has(value))) {
-        throw new TypeError(`${where}: value must be null or a WebAssembly function`);
-    }
+    funcrefFromJS(value, where);
 
     return value;
 }
 
-function buildInstance(mod, funcDescs, globals, memory) {
+// The conversion that WebIDL calls [EnforceRange] unsigned long.
+function toUnsignedLong(value, where) {
+    const number = +value;
+
+    if (!(number >= 0 && number < 2 ** 32)) {
+        throw new TypeError(`${where} must be a number from 0 to 4294967295`);
+    }
+
+    return number >>> 0;
+}
+
+function buildInstance(mod, funcDescs, globals, memory, tables) {
     try {
-        return wasm.buildInstance(mod, funcDescs, globals, memory);
+        return wasm.buildInstance(mod, funcDescs, globals, memory, tables);
     } catch (e) {
         if (e.wasmError) {
             throw getWasmError(e);
@@ -241,10 +224,9 @@ function resolveGlobalImport(value, declared, where) {
 }
 
 /* Import support limitations:
- * - Table imports are not supported.
  * - A Global of type externref/funcref is checked against the declared type and
  *   exported again as the same object, but the module doesn't see its value:
- *   WAMR's representation of a reference only has a meaning in one instance.
+ *   a funcref is always null there.
  * - externref/funcref params and returns in imported functions are not
  *   supported due to WAMR bugs in invoke_native_raw for externref.
  *   externref works fine for exported functions, globals, and tables.
@@ -284,10 +266,16 @@ class Instance {
         // The Global that was passed, if it was one, for a module that exports it again.
         const importedGlobals = { __proto__: null };
         let globalCount = 0;
+        // By position among the tables of the module, where the imported ones come first.
+        // The module's own ones are added when they are exported.
+        const tables = { __proto__: null };
+        const nativeTables = { __proto__: null };
+        let tableCount = 0;
 
         for (const imp of moduleImports) {
             const ns = importObject[imp.module];
             const globalIndex = imp.kind === 'global' ? globalCount++ : undefined;
+            const tableIndex = imp.kind === 'table' ? tableCount++ : undefined;
 
             // Skip WASI imports (resolved by WAMR internally)
             if (!ns || typeof ns !== 'object') {
@@ -298,8 +286,8 @@ class Instance {
                 throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name} module not found`);
             }
 
-            // Skip WASI namespaces (resolved by WAMR internally, except for a memory)
-            if (imp.kind !== 'memory' && getWasiHooks(ns)) {
+            // Skip WASI namespaces (resolved by WAMR internally, except for a memory or table)
+            if (imp.kind !== 'memory' && imp.kind !== 'table' && getWasiHooks(ns)) {
                 continue;
             }
 
@@ -324,10 +312,18 @@ class Instance {
                 }
 
                 memory = value;
+            } else if (imp.kind === 'table') {
+                if (!isTable(value)) {
+                    throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name} is not a table`);
+                }
+
+                tables[tableIndex] = value;
+                nativeTables[tableIndex] = getNativeTable(value);
             }
         }
 
-        const instance = buildInstance(nativeModule, funcDescs, globals, memory && getNativeMemory(memory));
+        const instance = buildInstance(nativeModule, funcDescs, globals, memory && getNativeMemory(memory),
+            nativeTables);
 
         if (wasiHooks) {
             wasiHooks.postInstantiate(instance);
@@ -338,19 +334,16 @@ class Instance {
 
         for (const item of _exports) {
             if (item.kind === 'function') {
-                const funcIdx = wasm.getFuncIndex(instance, item.name);
+                const index = wasm.getFuncIndex(instance, item.name);
 
-                // Reuse the cached wrapper when a function is exported under more
-                // than one name, so every export of one function (and a funcref
-                // pointing at it) shares a single identity, as the JS-API requires.
-                let fn = funcIdx >= 0 ? funcWrappersFor(instance).get(funcIdx) : undefined;
+                // Reuse the wrapper when a function is exported under more than one name,
+                // or when the start function has already shown it to JS, so that it has a
+                // single identity, as the JS-API requires.
+                let fn = wasm.getFuncWrapper(instance, index);
 
                 if (!fn) {
                     fn = callWasmFunction.bind(instance, item.name);
-
-                    if (funcIdx >= 0) {
-                        cacheFuncWrapper(instance, funcIdx, fn);
-                    }
+                    setFuncWrapper(instance, index, fn);
                 }
 
                 exports[item.name] = fn;
@@ -375,10 +368,13 @@ class Instance {
                 }
             } else if (item.kind === 'table') {
                 const info = wasm.getTableInfo(instance, item.name);
-                const tbl = new Table({ element: info.element, initial: 0 });
 
-                bindTable(tbl, instance, item.name);
-                exports[item.name] = tbl;
+                if (!tables[info.index]) {
+                    tables[info.index] = new Table({ element: info.element, initial: 0 });
+                    bindTable(tables[info.index], wasm.getInstanceTable(instance, info.index));
+                }
+
+                exports[item.name] = tables[info.index];
             }
         }
 
@@ -555,11 +551,7 @@ class Global {
         if (this.#native) {
             const raw = wasm.getGlobal(this.#native);
 
-            if (this.#type === 'funcref') {
-                return raw === null ? null : funcrefToJS(this.#instance, raw);
-            }
-
-            return raw;
+            return this.#type === 'funcref' ? funcrefToJS(raw) : raw;
         }
 
         return this.#value;
@@ -571,9 +563,13 @@ class Global {
         }
 
         if (this.#instance) {
-            wasm.setGlobal(this.#native, this.#type === 'funcref'
-                ? funcrefToIndex(this.#instance, v, 'WebAssembly.Global.set()')
-                : v);
+            if (this.#type === 'funcref') {
+                const { instance, index } = funcrefFromJS(v, 'WebAssembly.Global.set()');
+
+                wasm.setGlobal(this.#native, instance, index);
+            } else {
+                wasm.setGlobal(this.#native, v);
+            }
 
             return;
         }
@@ -595,107 +591,200 @@ class Global {
     }
 }
 
-const VALID_TABLE_ELEMENTS = [ 'anyfunc', 'funcref', 'externref' ];
+const MAX_TABLE_SIZE = 10000000;
 
 class Table {
-    #instance = null;
-    #name = null;
+    // Where the elements are, once an instance uses the table. Until then they are in #values.
+    #native = null;
+    #values = [];
     #element;
+    #maximum;
 
-    constructor(descriptor, _value) {
-        if (typeof descriptor !== 'object' || descriptor === null) {
+    // The default value makes Table.length 1, as in the JS-API.
+    constructor(descriptor, value = undefined) {
+        if ((typeof descriptor !== 'object' && typeof descriptor !== 'function') || descriptor === null) {
             throw new TypeError('WebAssembly.Table(): Argument 0 must be a table descriptor');
         }
 
-        let element = descriptor.element;
-
-        if (!VALID_TABLE_ELEMENTS.includes(element)) {
-            throw new TypeError(`WebAssembly.Table(): Invalid element type '${element}'`);
-        }
+        let element = `${descriptor.element}`;
 
         // 'anyfunc' is the legacy name for 'funcref'
         if (element === 'anyfunc') {
             element = 'funcref';
         }
 
-        const initial = descriptor.initial;
+        if (!isReferenceType(element)) {
+            throw new TypeError(`WebAssembly.Table(): Invalid element type '${element}'`);
+        }
+
+        const { initial } = descriptor;
 
         if (initial === undefined) {
             throw new TypeError('WebAssembly.Table(): Property \'initial\' is required');
         }
 
-        if (typeof initial !== 'number' || initial < 0 || initial !== (initial >>> 0)) {
-            throw new TypeError('WebAssembly.Table(): Property \'initial\' must be a non-negative integer');
+        const size = toUnsignedLong(initial, 'WebAssembly.Table(): Property \'initial\'');
+
+        if (size > MAX_TABLE_SIZE) {
+            throw new RangeError(`WebAssembly.Table(): Property 'initial' must be <= ${MAX_TABLE_SIZE}`);
         }
 
-        const maximum = descriptor.maximum;
+        let { maximum } = descriptor;
 
         if (maximum !== undefined) {
-            if (typeof maximum !== 'number' || maximum < 0 || maximum !== (maximum >>> 0)) {
-                throw new TypeError('WebAssembly.Table(): Property \'maximum\' must be a non-negative integer');
-            }
+            maximum = toUnsignedLong(maximum, 'WebAssembly.Table(): Property \'maximum\'');
 
-            if (maximum < initial) {
+            if (maximum < size) {
                 throw new RangeError('WebAssembly.Table(): Property \'maximum\' must be >= \'initial\'');
             }
         }
 
+        if (element === 'funcref') {
+            value ??= null;
+
+            if (size > 0) {
+                validateFuncref(value, 'WebAssembly.Table()');
+            }
+        }
+
         this.#element = element;
+        this.#maximum = maximum;
+        this.#append(size, value);
     }
 
     static {
-        bindTable = (t, instance, name) => {
-            t.#instance = instance;
-            t.#name = name;
+        // Not instanceof, for the same reason as isGlobal.
+        isTable = value => typeof value === 'object' && value !== null && #native in value;
+
+        // Moves the elements to where instances can use them.
+        getNativeTable = table => {
+            if (!table.#native) {
+                const values = table.#values;
+                const native = wasm.newTable(table.#element, values.length, table.#maximum);
+
+                // One call for equal neighbours: they are common, because of the initial value,
+                // and each call keeps an externref until the table is gone.
+                for (let start = 0, end; start < values.length; start = end) {
+                    end = start + 1;
+
+                    while (end < values.length && Object.is(values[end], values[start])) {
+                        end++;
+                    }
+
+                    table.#fill(native, start, end, values[start], 'WebAssembly.Table()');
+                }
+
+                table.#native = native;
+                table.#values = null;
+            }
+
+            return table.#native;
+        };
+
+        bindTable = (table, native) => {
+            table.#native = native;
+            table.#values = null;
         };
     }
 
-    get length() {
-        if (this.#instance) {
-            return wasm.tableSize(this.#instance, this.#name);
-        }
-
-        return 0;
+    get #size() {
+        return this.#native ? wasm.tableSize(this.#native) : this.#values.length;
     }
+
+    #append(count, value) {
+        const values = this.#values;
+
+        for (let i = values.length, end = i + count; i < end; i++) {
+            values[i] = value;
+        }
+    }
+
+    #fill(native, start, end, value, where) {
+        if (this.#element === 'funcref') {
+            const { instance, index } = funcrefFromJS(value, where);
+
+            wasm.tableFill(native, start, end, instance, index);
+        } else {
+            wasm.tableFill(native, start, end, value);
+        }
+    }
+
+    // The optional last argument of a method: in a table of funcref, a missing one is null,
+    // but undefined is an error.
+    #defaultValue(args) {
+        return args.length === 0 && this.#element === 'funcref' ? null : args[0];
+    }
+
+    get length() {
+        return this.#size;
+    }
+
+    // These methods convert their arguments before they look at #native: that can run code
+    // which imports this table.
 
     get(index) {
-        if (!this.#instance) {
-            throw new RangeError('WebAssembly.Table.get(): Table is not backed by an instance');
+        const i = toUnsignedLong(index, 'WebAssembly.Table.get(): Argument 0');
+
+        if (this.#native) {
+            const raw = wasm.tableGet(this.#native, i);
+
+            return this.#element === 'funcref' ? funcrefToJS(raw) : raw;
         }
 
-        const raw = wasm.tableGet(this.#instance, this.#name, index);
-
-        if (this.#element === 'funcref') {
-            return raw === null ? null : funcrefToJS(this.#instance, raw);
+        if (i >= this.#values.length) {
+            throw new RangeError('WebAssembly.Table.get(): table index out of bounds');
         }
 
-        // externref: raw is already the JS value or null
-        return raw;
+        return this.#values[i];
     }
 
-    set(index, value) {
-        if (!this.#instance) {
-            throw new RangeError('WebAssembly.Table.set(): Table is not backed by an instance');
+    set(index, ...args) {
+        const i = toUnsignedLong(index, 'WebAssembly.Table.set(): Argument 0');
+
+        if (i >= this.#size) {
+            throw new RangeError('WebAssembly.Table.set(): table index out of bounds');
+        }
+
+        const value = this.#defaultValue(args);
+
+        if (this.#native) {
+            this.#fill(this.#native, i, i + 1, value, 'WebAssembly.Table.set()');
+
+            return;
+        }
+
+        this.#values[i] = this.#element === 'funcref'
+            ? validateFuncref(value, 'WebAssembly.Table.set()')
+            : value;
+    }
+
+    grow(delta, ...args) {
+        const count = toUnsignedLong(delta, 'WebAssembly.Table.grow(): Argument 0');
+        const value = this.#defaultValue(args);
+
+        if (this.#native) {
+            if (this.#element === 'funcref') {
+                const { instance, index } = funcrefFromJS(value, 'WebAssembly.Table.grow()');
+
+                return wasm.tableGrow(this.#native, count, instance, index);
+            }
+
+            return wasm.tableGrow(this.#native, count, value);
         }
 
         if (this.#element === 'funcref') {
-            wasm.tableSet(this.#instance, this.#name, index,
-                funcrefToIndex(this.#instance, value, 'WebAssembly.Table.set()'));
-        } else {
-            wasm.tableSet(this.#instance, this.#name, index, value);
-        }
-    }
-
-    grow(delta) {
-        if (typeof delta !== 'number' || delta < 0 || delta !== (delta >>> 0)) {
-            throw new TypeError('WebAssembly.Table.grow(): Argument 0 must be a non-negative integer');
+            validateFuncref(value, 'WebAssembly.Table.grow()');
         }
 
-        if (!this.#instance) {
-            throw new RangeError('WebAssembly.Table.grow(): Table is not backed by an instance');
+        const size = this.#values.length;
+
+        if (count > Math.min(this.#maximum ?? MAX_TABLE_SIZE, MAX_TABLE_SIZE) - size) {
+            throw new RangeError('WebAssembly.Table.grow(): Maximum table size exceeded');
         }
 
-        return wasm.tableGrow(this.#instance, this.#name, delta);
+        this.#append(count, value);
+
+        return size;
     }
 }
 
