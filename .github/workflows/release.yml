@@ -118,6 +118,11 @@ jobs:
           mv "neko-$TARGET"/* lib*-test.* build/
       - name: Smoke test
         run: scripts/smoke-test.sh ${{ matrix.smoke-test-args }} build/neko
+      # The tests of the system's CA store do nothing without it.
+      - name: Install CAs in the system
+        if: runner.os != 'Linux'
+        continue-on-error: true
+        run: scripts/ci-system-ca.sh
       # In this job because GitHub is often short of macOS machines, and another job would need another.
       - name: Test suite
         # A failure is only an annotation and does not stop a release.

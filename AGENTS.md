@@ -182,6 +182,11 @@ directly at the behavior that broke.
 Interactive behavior is tested on a real terminal with `tests/helpers/terminal.js`. It needs `python3`;
 without it, and on Windows, these tests do nothing.
 
+`test-tls-system-ca*.js` need CAs installed in macOS or Windows, which `scripts/ci-system-ca.sh` only does
+on GitHub Actions, so locally they do nothing. After changing `src/system-ca.c` or what is trusted by
+default, run them by pushing to `ci/<name>`. Check that the step "Install CAs in the system" succeeded:
+without it, they do nothing there either and still pass.
+
 ### Feature-gated tests
 
 When a test file requires a feature that can be compiled out (e.g. `BUILD_WITH_WASM=OFF`),
