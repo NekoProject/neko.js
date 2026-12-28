@@ -76,6 +76,7 @@ class XMLHttpRequest extends EventTarget {
     #responseBody = new Uint8Array(0);
     #responseBlob = null;
     #failed = false; // Whether the request that is DONE had an error or a timeout
+    #responseJson = undefined; // Set when response is first read as JSON
     #contentLength = -1;
     #responseType = '';
     #overrideMimeType = null;
@@ -230,6 +231,25 @@ class XMLHttpRequest extends EventTarget {
         return this.#responseBlob;
     }
 
+    // https://xhr.spec.whatwg.org/#json-response: null if the body is not JSON,
+    // else the same value on every read. The charset of the response and of
+    // overrideMimeType() don't apply, JSON is always UTF-8.
+    #getJson() {
+        if (this.#readyState !== XMLHttpRequest.DONE) {
+            return null;
+        }
+
+        if (this.#responseJson === undefined) {
+            try {
+                this.#responseJson = JSON.parse(new TextDecoder().decode(this.#responseBody));
+            } catch {
+                this.#responseJson = null;
+            }
+        }
+
+        return this.#responseJson;
+    }
+
     get readyState() {
         return this.#readyState;
     }
@@ -254,12 +274,8 @@ class XMLHttpRequest extends EventTarget {
                     this.#responseBody.byteOffset + this.#responseBody.byteLength
                 );
 
-            case 'json': {
-                const text = new TextDecoder().decode(this.#responseBody);
-
-                return JSON.parse(text);
-            }
-
+            case 'json':
+                return this.#getJson();
             default:
                 return null;
         }
@@ -387,6 +403,7 @@ class XMLHttpRequest extends EventTarget {
         this.#responseHeaders = new Headers();
         this.#responseBody = new Uint8Array(0);
         this.#responseBlob = null;
+        this.#responseJson = undefined;
         this.#contentLength = -1;
         this.#method = normalizeMethod(method);
         this.#url = parsedUrl.href;
