@@ -33,17 +33,12 @@
 /* Internal WAMR headers for direct access to import/instance structures */
 #include "wasm.h"
 #include "wasm_memory.h"
+#include "wasm_native.h"
 #include "wasm_runtime.h"
 
 #define TJS__WASM_MAX_ARGS       32
 #define TJS__WASM_STACK_ARGS     32
 #define TJS__WASM_ERROR_BUF_SIZE 256
-
-/* Guards WAMR's process-global native symbol list, which WAMR itself does not
- * lock and every Worker thread shares: the register / resolve / unregister
- * sequence in tjs__wasm_link_imports and the resolve in buildInstance. Never
- * held across wasm_runtime_instantiate or anything that can run JS. */
-static uv_mutex_t tjs__wasm_native_lock;
 
 typedef struct TJSWasmModule TJSWasmModule;
 typedef struct TJSWasmInstance TJSWasmInstance;
@@ -260,45 +255,18 @@ static bool tjs__wasm_refs_add_object(JSContext *ctx, TJSWasmRefs *refs, JSValue
     return true;
 }
 
-typedef struct {
-    TJSWasmModule *module;
-    uint32_t import_index;
-    wasm_func_type_t type;
-} TJSWasmImportSlot;
-
 struct TJSWasmModule {
     wasm_module_t module;
     struct {
         uint8_t *bytes;
         size_t size;
     } data;
-    /* WAMR links imported functions once per module and keeps pointers to the
-     * attachment and signature of each one, so those belong to the module and
-     * are shared by all its instances. The trampoline picks the per-instance
-     * JS function from the slot's import index. Indexed by WAMR import index;
-     * a slot with a NULL type was not linked to the trampoline. */
-    bool imports_linked;
-    uint32_t import_count;
-    TJSWasmImportSlot *import_slots;
-    char **import_sigs;
     /* Held by the JS Module object and by each native instance. WAMR needs the
      * module to outlive its instances, and a JS-level reference can't ensure
      * that: when Module and Instance die in the same GC cycle, finalizers run
      * in arbitrary order. */
     uint32_t ref_count;
 };
-
-static void tjs__wasm_module_free_imports(JSRuntime *rt, TJSWasmModule *m) {
-    if (m->import_sigs) {
-        for (uint32_t i = 0; i < m->import_count; i++) {
-            js_free_rt(rt, m->import_sigs[i]);
-        }
-    }
-    js_free_rt(rt, m->import_sigs);
-    js_free_rt(rt, m->import_slots);
-    m->import_sigs = NULL;
-    m->import_slots = NULL;
-}
 
 static void tjs__wasm_module_unref(JSRuntime *rt, TJSWasmModule *m) {
     CHECK(m->ref_count > 0);
@@ -308,7 +276,6 @@ static void tjs__wasm_module_unref(JSRuntime *rt, TJSWasmModule *m) {
     if (m->module) {
         wasm_runtime_unload(m->module);
     }
-    tjs__wasm_module_free_imports(rt, m);
     js_free_rt(rt, m->data.bytes);
     js_free_rt(rt, m);
 }
@@ -480,11 +447,13 @@ struct TJSWasmInstance {
     JSValue *tables;
     uint32_t table_count;
     TJSWasmRefs refs;
-    /* JS functions for this instance's imports, indexed by WAMR import index
-     * (JS_UNDEFINED for non-function and WAMR-provided imports). */
     JSContext *ctx;
+    /* By position among the imported functions: the JS function, or JS_UNDEFINED for
+     * one of WASI, and how WAMR calls it. WAMR keeps the latter in the module, but each
+     * instance can get something else for the same import. */
     JSValue *import_funcs;
-    uint32_t import_count;
+    WASMFunctionImport *func_imports;
+    uint32_t import_func_count;
     /* Native Globals whose storage this instance uses, indexed like WAMR's
      * import_globals (JS_UNDEFINED where it has a copy of the value). */
     JSValue *import_globals;
@@ -563,10 +532,11 @@ static void tjs_wasm_instance_finalizer(JSRuntime *rt, JSValue val) {
         if (i->memory) {
             tjs__wasm_memory_unref(rt, i->memory);
         }
-        for (uint32_t j = 0; j < i->import_count; j++) {
+        for (uint32_t j = 0; j < i->import_func_count; j++) {
             JS_FreeValueRT(rt, i->import_funcs[j]);
         }
         js_free_rt(rt, i->import_funcs);
+        js_free_rt(rt, i->func_imports);
         for (uint32_t j = 0; j < i->import_global_count; j++) {
             JS_FreeValueRT(rt, i->import_globals[j]);
         }
@@ -594,7 +564,7 @@ static void tjs_wasm_instance_finalizer(JSRuntime *rt, JSValue val) {
 static void tjs_wasm_instance_mark(JSRuntime *rt, JSValue val, JS_MarkFunc *mark_func) {
     TJSWasmInstance *i = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_WASM_INSTANCE));
     if (i) {
-        for (uint32_t j = 0; j < i->import_count; j++) {
+        for (uint32_t j = 0; j < i->import_func_count; j++) {
             JS_MarkValue(rt, i->import_funcs[j], mark_func);
         }
         for (uint32_t j = 0; j < i->import_global_count; j++) {
@@ -1161,16 +1131,16 @@ static JSValue tjs_new_wasm_table(JSContext *ctx,
  * Reference types work fine for exported functions, globals, and tables.
  */
 static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args) {
-    const TJSWasmImportSlot *slot = wasm_runtime_get_function_attachment(exec_env);
-    CHECK_NOT_NULL(slot);
+    const WASMFunctionImport *import = wasm_runtime_get_function_attachment(exec_env);
+    CHECK_NOT_NULL(import);
 
     TJSWasmInstance *inst = wasm_runtime_get_custom_data(wasm_runtime_get_module_inst(exec_env));
     CHECK_NOT_NULL(inst);
-    CHECK_LT(slot->import_index, inst->import_count);
+    CHECK(import >= inst->func_imports && import < inst->func_imports + inst->import_func_count);
 
     JSContext *ctx = inst->ctx;
-    wasm_func_type_t func_type = slot->type;
-    JSValue func = inst->import_funcs[slot->import_index];
+    wasm_func_type_t func_type = import->func_type;
+    JSValue func = inst->import_funcs[import - inst->func_imports];
 
     /* A `memory.grow` instruction earlier in this same wasm call can relocate
      * and free the linear-memory base (on macOS os_mremap always moves it).
@@ -1318,6 +1288,7 @@ exception:
 
 /* What a WASI object gives to one instance, in the form that WAMR takes. */
 typedef struct {
+    bool is_given;
     char **argv;
     uint32_t argc;
     char **env;
@@ -1521,6 +1492,7 @@ static bool tjs__wasi_options_init(JSContext *ctx, JSValue js_options, TJSWasiOp
     if (JS_IsUndefined(js_options)) {
         return true;
     }
+    options->is_given = true;
 
     JSValue js_args = JS_GetPropertyStr(ctx, js_options, "args");
     JSValue js_env = JS_GetPropertyStr(ctx, js_options, "env");
@@ -1751,131 +1723,78 @@ static JSValue tjs_wasm_moduleimports(JSContext *ctx, JSValue this_val, int argc
     return imports;
 }
 
-static char tjs__wasm_valkind_to_sig(wasm_valkind_t kind) {
-    switch (kind) {
-        case WASM_I32:
-            return 'i';
-        case WASM_I64:
-            return 'I';
-        case WASM_F32:
-            return 'f';
-        case WASM_F64:
-            return 'F';
-        /* NOTE: WASM_EXTERNREF ('r') not supported in import signatures
-         * due to WAMR bugs in invoke_native_raw for externref. */
-        default:
-            return 'i';
+/* Whether WAMR can call a JS function with this type. If not, the import stays unlinked,
+ * and a call to it traps. Of several results, WAMR only looks at the first one. */
+static bool tjs__wasm_has_number_types(const WASMFuncType *type) {
+    uint32_t count = type->param_count + (type->result_count > 0 ? 1 : 0);
+    for (uint32_t j = 0; j < count; j++) {
+        if (type->types[j] < VALUE_TYPE_F64 || type->types[j] > VALUE_TYPE_I32) {
+            return false;
+        }
     }
+    return true;
 }
 
-/* Build a WAMR raw-native signature string, e.g. "(iI)f". */
-static char *tjs__wasm_build_signature(JSContext *ctx, wasm_func_type_t ft) {
-    uint32_t pc = wasm_func_type_get_param_count(ft);
-    uint32_t rc = wasm_func_type_get_result_count(ft);
+/* Link each imported function to the JS function for it, or to WAMR's own one if there is
+ * none and the instance has WASI. By position and not by name: a module can import the
+ * same name twice with different types, and must not get WASI for the one that doesn't fit
+ * the JS function. */
+static bool tjs__wasm_link_functions(JSContext *ctx,
+                                     TJSWasmModule *m,
+                                     TJSWasmInstance *inst,
+                                     JSValue funcs,
+                                     bool has_wasi) {
+    WASMModule *module = (WASMModule *) m->module;
+    uint32_t n = module->import_function_count;
 
-    /* sig: "(" + params + ")" + result (or nothing) + null */
-    char *sig = js_malloc(ctx, pc + rc + 3);
-    if (!sig) {
-        return NULL;
-    }
-    uint32_t pos = 0;
-    sig[pos++] = '(';
-    for (uint32_t k = 0; k < pc; k++) {
-        sig[pos++] = tjs__wasm_valkind_to_sig(wasm_func_type_get_param_valkind(ft, k));
-    }
-    sig[pos++] = ')';
-    if (rc > 0) {
-        sig[pos++] = tjs__wasm_valkind_to_sig(wasm_func_type_get_result_valkind(ft, 0));
-    }
-    sig[pos] = '\0';
-    return sig;
-}
-
-/* Link every import that `inst` provides a JS function for to the trampoline.
- * WAMR resolves imports against a process-global native symbol list, so the
- * symbols are registered only for the duration of the resolve: nothing of
- * ours stays there for another module to bind to. WAMR doesn't lock that
- * list, so register, resolve and unregister run as one critical section under
- * tjs__wasm_native_lock. */
-static bool tjs__wasm_link_imports(JSContext *ctx, TJSWasmModule *m, TJSWasmInstance *inst) {
-    typedef struct {
-        const char *module_name;
-        NativeSymbol *symbols;
-        uint32_t count;
-    } SymbolGroup;
-
-    uint32_t n = inst->import_count;
-    NativeSymbol *syms = js_mallocz(ctx, sizeof(*syms) * n);
-    SymbolGroup *groups = js_mallocz(ctx, sizeof(*groups) * n);
-    uint32_t n_syms = 0, n_groups = 0, n_registered = 0;
-    bool ok = false;
-
-    m->import_count = n;
-    m->import_slots = js_mallocz(ctx, sizeof(*m->import_slots) * n);
-    m->import_sigs = js_mallocz(ctx, sizeof(*m->import_sigs) * n);
-    if (!syms || !groups || !m->import_slots || !m->import_sigs) {
-        goto done;
+    if (n == 0) {
+        return true;
     }
 
-    /* WAMR registers natives per module name, so group the symbols by it. */
-    for (uint32_t idx = 0; idx < n; idx++) {
-        if (JS_IsUndefined(inst->import_funcs[idx]) || m->import_slots[idx].type) {
-            continue;
+    inst->import_funcs = js_malloc(ctx, sizeof(*inst->import_funcs) * n);
+    inst->func_imports = js_malloc(ctx, sizeof(*inst->func_imports) * n);
+    if (!inst->import_funcs || !inst->func_imports) {
+        return false;
+    }
+
+    for (uint32_t j = 0; j < n; j++) {
+        WASMFunctionImport *import = &inst->func_imports[j];
+        *import = module->import_functions[j].u.function;
+
+        JSValue func = JS_GetPropertyUint32(ctx, funcs, j);
+        if (JS_IsException(func)) {
+            return false;
         }
-        wasm_import_t imp;
-        wasm_runtime_get_import_type(m->module, idx, &imp);
-        SymbolGroup *group = &groups[n_groups++];
-        group->module_name = imp.module_name;
-        group->symbols = &syms[n_syms];
-        for (uint32_t j = idx; j < n; j++) {
-            if (JS_IsUndefined(inst->import_funcs[j]) || m->import_slots[j].type) {
-                continue;
-            }
-            wasm_import_t other;
-            wasm_runtime_get_import_type(m->module, j, &other);
-            if (strcmp(other.module_name, imp.module_name) != 0) {
-                continue;
-            }
-            char *sig = tjs__wasm_build_signature(ctx, other.u.func_type);
-            if (!sig) {
-                goto done;
-            }
-            m->import_sigs[j] = sig;
-            m->import_slots[j] = (TJSWasmImportSlot){ .module = m, .import_index = j, .type = other.u.func_type };
-            syms[n_syms++] = (NativeSymbol){
-                .symbol = other.name,
-                .func_ptr = tjs__wasm_import_trampoline,
-                .signature = sig,
-                .attachment = &m->import_slots[j],
-            };
-            group->count++;
+        inst->import_funcs[j] = func;
+        inst->import_func_count++;
+
+        if (!JS_IsUndefined(func)) {
+            import->func_ptr_linked =
+                tjs__wasm_has_number_types(import->func_type) ? tjs__wasm_import_trampoline : NULL;
+            import->signature = NULL;
+            import->attachment = import;
+            import->call_conv_raw = true;
+        } else if (has_wasi) {
+            /* Both versions of WASI have the same functions in WAMR. */
+            import->func_ptr_linked = wasm_native_resolve_symbol("wasi_snapshot_preview1",
+                                                                 import->field_name,
+                                                                 import->func_type,
+                                                                 &import->signature,
+                                                                 &import->attachment,
+                                                                 &import->call_conv_raw);
+        } else {
+            char msg[TJS__WASM_ERROR_BUF_SIZE];
+            snprintf(msg,
+                     sizeof(msg),
+                     "WebAssembly.Instance(): Import #%s#%s is not a function",
+                     import->module_name,
+                     import->field_name);
+            tjs_throw_wasm_error(ctx, "LinkError", msg);
+            return false;
         }
     }
 
-    uv_mutex_lock(&tjs__wasm_native_lock);
-    for (; n_registered < n_groups; n_registered++) {
-        SymbolGroup *group = &groups[n_registered];
-        if (!wasm_runtime_register_natives_raw(group->module_name, group->symbols, group->count)) {
-            break;
-        }
-    }
-    if (n_registered == n_groups) {
-        wasm_runtime_resolve_symbols(m->module);
-        m->imports_linked = true;
-        ok = true;
-    }
-    for (uint32_t g = 0; g < n_registered; g++) {
-        wasm_runtime_unregister_natives(groups[g].module_name, groups[g].symbols);
-    }
-    uv_mutex_unlock(&tjs__wasm_native_lock);
-
-done:
-    js_free(ctx, groups);
-    js_free(ctx, syms);
-    if (!ok) {
-        tjs__wasm_module_free_imports(JS_GetRuntime(ctx), m);
-    }
-    return ok;
+    return true;
 }
 
 /* Hand WAMR the global imports of the instance that is about to be created. It
@@ -2198,9 +2117,10 @@ static void tjs__wasm_clear_tables(JSContext *ctx, TJSWasmInstance *inst) {
 }
 
 /*
- * buildInstance(module, funcDescs, globals, memory, tables, wasiOptions)
+ * buildInstance(module, funcs, globals, memory, tables, wasiOptions)
  *
- * funcDescs is an array of { module: string, name: string, func: Function }.
+ * funcs has the JS function for each function import, by position, or undefined for one
+ * that WASI has.
  *
  * globals has an entry for each global import, by position:
  *  - a native Global of exactly the declared type: shared if it's mutable, copied if not;
@@ -2215,15 +2135,6 @@ static void tjs__wasm_clear_tables(JSContext *ctx, TJSWasmInstance *inst) {
  * wasiOptions is what tjs__wasi_options_init takes.
  */
 static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const TJSWasiOptions *wasi, JSValue *argv) {
-    JSValue arr = argv[1];
-    JSValue js_length = JS_GetPropertyStr(ctx, arr, "length");
-    uint64_t total;
-    if (JS_ToIndex(ctx, &total, js_length)) {
-        JS_FreeValue(ctx, js_length);
-        return JS_EXCEPTION;
-    }
-    JS_FreeValue(ctx, js_length);
-
     JSValue obj = tjs_new_wasm_instance(ctx);
     if (JS_IsException(obj)) {
         return obj;
@@ -2231,90 +2142,14 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
 
     TJSWasmInstance *i = tjs_wasm_instance_get(ctx, obj);
 
-    int32_t import_count = wasm_runtime_get_import_count(m->module);
-    CHECK_GE(import_count, 0);
-    if (import_count > 0) {
-        i->import_funcs = js_malloc(ctx, sizeof(*i->import_funcs) * import_count);
-        if (!i->import_funcs) {
-            JS_FreeValue(ctx, obj);
-            return JS_EXCEPTION;
-        }
-        for (int32_t j = 0; j < import_count; j++) {
-            i->import_funcs[j] = JS_UNDEFINED;
-        }
-        i->import_count = import_count;
-    }
-
-    for (uint32_t k = 0; k < total; k++) {
-        JSValue item = JS_GetPropertyUint32(ctx, arr, k);
-        if (JS_IsException(item)) {
-            JS_FreeValue(ctx, obj);
-            return JS_EXCEPTION;
-        }
-        JSValue js_mod = JS_GetPropertyStr(ctx, item, "module");
-        JSValue js_name = JS_GetPropertyStr(ctx, item, "name");
-        JSValue func = JS_GetPropertyStr(ctx, item, "func");
-        JS_FreeValue(ctx, item);
-
-        const char *mod_name = JS_ToCString(ctx, js_mod);
-        const char *name = JS_ToCString(ctx, js_name);
-        JS_FreeValue(ctx, js_mod);
-        JS_FreeValue(ctx, js_name);
-        bool parsed = mod_name && name;
-
-        int32_t idx = -1;
-        for (int32_t j = 0; parsed && j < import_count; j++) {
-            wasm_import_t imp;
-            wasm_runtime_get_import_type(m->module, j, &imp);
-            if (imp.kind == WASM_IMPORT_EXPORT_KIND_FUNC && strcmp(imp.module_name, mod_name) == 0 &&
-                strcmp(imp.name, name) == 0) {
-                idx = j;
-                break;
-            }
-        }
-        JS_FreeCString(ctx, mod_name);
-        JS_FreeCString(ctx, name);
-
-        if (!parsed) {
-            JS_FreeValue(ctx, func);
-            JS_FreeValue(ctx, obj);
-            return JS_EXCEPTION;
-        }
-        if (idx < 0) {
-            JS_FreeValue(ctx, func);
-            JS_FreeValue(ctx, obj);
-            return tjs_throw_wasm_error(ctx, "LinkError", "imported function not found in module");
-        }
-        JS_FreeValue(ctx, i->import_funcs[idx]);
-        i->import_funcs[idx] = func;
-    }
-
-    if (!m->imports_linked && total > 0 && !tjs__wasm_link_imports(ctx, m, i)) {
-        JS_FreeValue(ctx, obj);
-        return tjs_throw_wasm_error(ctx, "LinkError", "failed to register imports");
-    }
-
-    /* The module is linked to the trampoline once, so every later instance
-     * must provide a function for each of those imports. */
-    for (uint32_t j = 0; m->imports_linked && j < m->import_count; j++) {
-        if (m->import_slots[j].type && JS_IsUndefined(i->import_funcs[j])) {
-            JS_FreeValue(ctx, obj);
-            return tjs_throw_wasm_error(ctx, "LinkError", "imported function not provided");
-        }
-    }
-
     char error_buf[TJS__WASM_ERROR_BUF_SIZE];
 
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     uint32_t stack_size = qrt->wasm_ctx.stack_size;
 
-    // Resolve any remaining symbols (WASI, etc.) if not already resolved
-    uv_mutex_lock(&tjs__wasm_native_lock);
-    wasm_runtime_resolve_symbols(m->module);
-    uv_mutex_unlock(&tjs__wasm_native_lock);
-
-    if (!tjs__wasm_link_globals(ctx, m, i, argv[2]) || !tjs__wasm_init_memory(ctx, m, i, argv[3]) ||
-        !tjs__wasm_init_tables(ctx, m, i, argv[4]) || !tjs__wasm_register_instance(ctx, m, i)) {
+    if (!tjs__wasm_link_functions(ctx, m, i, argv[1], wasi->is_given) || !tjs__wasm_link_globals(ctx, m, i, argv[2]) ||
+        !tjs__wasm_init_memory(ctx, m, i, argv[3]) || !tjs__wasm_init_tables(ctx, m, i, argv[4]) ||
+        !tjs__wasm_register_instance(ctx, m, i)) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
@@ -2322,6 +2157,9 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
     /* WAMR takes all this from the module. It runs no code yet, which could
      * instantiate the module again: that is up to us, below. */
     WASMModule *module = (WASMModule *) m->module;
+    for (uint32_t j = 0; j < i->import_func_count; j++) {
+        module->import_functions[j].u.function.func_ptr_linked = i->func_imports[j].func_ptr_linked;
+    }
     WASMMemory *memory_type = tjs__wasm_memory_type(m);
     if (memory_type) {
         memory_type->host_memory = &i->memory->inst;
@@ -2355,6 +2193,10 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
 
     i->module = m;
     m->ref_count++;
+
+    for (uint32_t j = 0; j < i->import_func_count; j++) {
+        ((WASMModuleInstance *) i->module_inst)->e->functions[j].u.func_import = &i->func_imports[j];
+    }
 
     // Lets the import trampoline find the instance
     wasm_runtime_set_custom_data(i->module_inst, i);
@@ -2463,7 +2305,7 @@ static JSValue tjs_wasm_parsemodule(JSContext *ctx, JSValue this_val, int argc, 
 
     char error_buf[TJS__WASM_ERROR_BUF_SIZE];
     LoadArgs load_args = { 0 };
-    /* Also keeps the load off WAMR's native symbol list, so it needs no lock. */
+    /* What the imports are is up to each instance. */
     load_args.no_resolve = true;
     m->module = wasm_runtime_load_ex(m->data.bytes, (uint32_t) size, &load_args, error_buf, sizeof(error_buf));
     if (!m->module) {
@@ -3196,8 +3038,7 @@ static JSValue tjs_wasm_validate(JSContext *ctx, JSValue this_val, int argc, JSV
     }
     memcpy(copy, buf, buf_len);
 
-    /* Unresolved imports don't fail a load, and not resolving keeps validation
-     * off WAMR's native symbol list (see tjs__wasm_native_lock). */
+    /* Unresolved imports don't fail a load. */
     LoadArgs load_args = { 0 };
     load_args.no_resolve = true;
     wasm_module_t module = wasm_runtime_load_ex(copy, (uint32_t) buf_len, &load_args, error_buf, sizeof(error_buf));
@@ -3245,7 +3086,6 @@ static const JSCFunctionListEntry tjs_wasm_instance_funcs[] = {
 };
 
 void tjs__wasm_global_init(void) {
-    CHECK_EQ(uv_mutex_init(&tjs__wasm_native_lock), 0);
     wasm_host_refs.resolve_func = tjs__wasm_resolve_func;
     wasm_host_refs.enlarge_table = tjs__wasm_enlarge_table;
     wasm_host_externrefs.set_global = tjs__wasm_set_externref_global;

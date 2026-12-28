@@ -174,7 +174,7 @@ neko < script.js
 
 ## Running WASI modules
 
-When the argument to `neko run` ends in `.wasm`, neko.js instantiates it as a [WASI](https://wasi.dev/) module against `wasi_snapshot_preview1`. The current directory (`.`) and the filesystem root (`/`) are pre-opened, any trailing arguments are forwarded to the module as WASI arguments, and the guest's exit code becomes the process exit code.
+When the argument to `neko run` ends in `.wasm`, neko.js instantiates it as a [WASI](https://wasi.dev/) module. It can import the functions from `wasi_snapshot_preview1`, or from `wasi_unstable` as old modules do. The current directory (`.`) and the filesystem root (`/`) are pre-opened, any trailing arguments are forwarded to the module as WASI arguments, and the guest's exit code becomes the process exit code.
 
 ```bash
 neko run module.wasm arg1 arg2

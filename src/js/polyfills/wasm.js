@@ -150,9 +150,9 @@ function toUnsignedLong(value, where) {
     return number >>> 0;
 }
 
-function buildInstance(mod, funcDescs, globals, memory, tables, wasiOptions) {
+function buildInstance(mod, funcs, globals, memory, tables, wasiOptions) {
     try {
-        return wasm.buildInstance(mod, funcDescs, globals, memory, tables, wasiOptions);
+        return wasm.buildInstance(mod, funcs, globals, memory, tables, wasiOptions);
     } catch (e) {
         if (e.wasmError) {
             throw getWasmError(e);
@@ -239,21 +239,14 @@ class Instance {
     constructor(module, importObject = {}) {
         const nativeModule = getNativeModule(module);
 
-        // Detect a WASI import via its symbol-keyed hook table.
-        let wasiHooks = null;
-
-        for (const ns of Object.values(importObject)) {
-            const hooks = getWasiHooks(ns);
-
-            if (hooks) {
-                wasiHooks = hooks;
-                break;
-            }
-        }
-
         // Validate and collect imports from importObject
         const moduleImports = Module.imports(module);
-        const funcDescs = [];
+        // Of the WASI object that the module has functions of. WAMR has those itself.
+        let wasiHooks;
+        // By position among the function imports, because a module can import the same name
+        // twice. One of WASI has no entry.
+        const funcs = { __proto__: null };
+        let funcCount = 0;
         // A module has at most one memory: this is the imported one, or else its own,
         // from the first export on.
         let memory;
@@ -272,31 +265,26 @@ class Instance {
 
         for (const imp of moduleImports) {
             const ns = importObject[imp.module];
+            const funcIndex = imp.kind === 'function' ? funcCount++ : undefined;
             const globalIndex = imp.kind === 'global' ? globalCount++ : undefined;
             const tableIndex = imp.kind === 'table' ? tableCount++ : undefined;
 
-            // Skip WASI imports (resolved by WAMR internally)
             if (!ns || typeof ns !== 'object') {
-                if (imp.module.startsWith('wasi_')) {
-                    continue;
-                }
-
                 throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name} module not found`);
-            }
-
-            // Skip WASI namespaces (resolved by WAMR internally, except for a memory or table)
-            if (imp.kind !== 'memory' && imp.kind !== 'table' && getWasiHooks(ns)) {
-                continue;
             }
 
             const value = ns[imp.name];
 
             if (imp.kind === 'function') {
-                if (typeof value !== 'function') {
+                const hooks = value === undefined ? getWasiHooks(ns) : undefined;
+
+                if (hooks) {
+                    wasiHooks ??= hooks;
+                } else if (typeof value === 'function') {
+                    funcs[funcIndex] = value;
+                } else {
                     throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name} is not a function`);
                 }
-
-                funcDescs.push({ module: imp.module, name: imp.name, func: value });
             } else if (imp.kind === 'global') {
                 globals[globalIndex] = resolveGlobalImport(value, globalTypes[globalIndex],
                     `WebAssembly.Instance(): Import #${imp.module}#${imp.name}`);
@@ -320,7 +308,14 @@ class Instance {
             }
         }
 
-        const instance = buildInstance(nativeModule, funcDescs, globals, memory && getNativeMemory(memory),
+        // wasi.start() also takes an instance of a module that imports no WASI function.
+        if (!wasiHooks) {
+            for (const ns of Object.values(importObject)) {
+                wasiHooks ??= getWasiHooks(ns);
+            }
+        }
+
+        const instance = buildInstance(nativeModule, funcs, globals, memory && getNativeMemory(memory),
             nativeTables, wasiHooks?.getOptions());
 
         if (wasiHooks) {

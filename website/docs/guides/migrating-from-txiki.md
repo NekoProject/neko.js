@@ -301,6 +301,7 @@ A `WebAssembly.Table` is shared as well. JS and all instances that import it use
 
 Some programs that work in txiki.js throw an error, as they do in Node.js:
 
+- The instantiation throws a `LinkError` if the module imports WASI functions and you do not pass them under the name that it imports, `wasi_snapshot_preview1` or `wasi_unstable`. In txiki.js the module gets them anyway, and can read the stdin of your program and write to its stdout.
 - The instantiation throws a `LinkError` if the module imports a table and you do not pass a `Table`, or one that does not match the declaration. It needs the same element type and at least as many elements. If the module declares a maximum, that of the table must not be larger or missing.
 - `table.grow()` throws a `RangeError` if the table cannot grow. txiki.js returns -1.
 - `table.get()` and `table.set()` throw a `TypeError` for an index that is not a number from 0 to 4294967295. txiki.js reads 4294967296 as 0.

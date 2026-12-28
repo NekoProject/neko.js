@@ -66,10 +66,17 @@ declare module 'neko:wasi' {
     export class WASI {
         constructor(options: WASIOptions);
 
-        /** Object to pass to WebAssembly.Instance importObject. */
+        /**
+         * The WASI functions, for the import object of `WebAssembly.Instance`. You can also
+         * replace some of them: `{ ...wasi.wasiImport, fd_write: myFunction }`.
+         */
         readonly wasiImport: object;
 
-        /** Returns import object with the appropriate WASI namespace. */
+        /**
+         * Returns an import object with {@link WASI.wasiImport} under the name of the
+         * {@link WASIOptions.version}. The module has to import that name, otherwise its
+         * instantiation throws a `LinkError`.
+         */
         getImportObject(): Record<string, object>;
 
         /**

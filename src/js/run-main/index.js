@@ -329,7 +329,11 @@ if (isBundled) {
                     // own process instead of returning it.
                     returnOnExit: false
                 });
-                const instance = new WebAssembly.Instance(module, wasi.getImportObject());
+                // Old modules import wasi_unstable, and some import both.
+                const instance = new WebAssembly.Instance(module, {
+                    wasi_unstable: wasi.wasiImport,
+                    wasi_snapshot_preview1: wasi.wasiImport,
+                });
 
                 wasi.start(instance);
             } else {
