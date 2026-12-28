@@ -928,6 +928,11 @@ declare global {
         /**
         * Spawn a child process.
         *
+        * On Windows, this throws an `EINVAL` error if the program is a `.bat` or `.cmd` file, such as
+        * `npm.cmd`. Windows runs these with `cmd.exe`, which would run commands contained in the
+        * arguments. To run one anyway, start `cmd.exe` with
+        * {@link ProcessOptions.windowsVerbatimArguments}.
+        *
         * @category Process
         * @param args Command line arguments for the new process.
         * @param options Extra options.

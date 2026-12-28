@@ -264,6 +264,8 @@ As in Node.js, `neko.open()` rejects with a `TypeError` for the flag `x` without
 
 `write()` on the `stdin` of a child process rejects if the child has already exited. In txiki.js, the first write that fails resolves, and only the later ones reject. If you don't wait for the write, the error is an unhandled rejection and ends the program with exit code 1. To ignore it, write `writer.write(data).catch(() => {})`.
 
+On Windows, `neko.spawn()` throws an `EINVAL` error for `.bat` and `.cmd` files such as `npm.cmd`, as Node.js does. txiki.js runs them, together with any command contained in the arguments. See [how to run a batch file](child-processes.md#running-a-batch-file-on-windows).
+
 ## Readline
 
 As in Node.js, `Ctrl-C` closes a [`neko:readline`](/docs/api/neko-readline) interface on a terminal, and a waiting `question()` rejects with an `AbortError`. In txiki.js it only clears the line, so it can't be used to leave the program. Pass `onInterrupt` to decide yourself what it does.

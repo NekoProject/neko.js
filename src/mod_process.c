@@ -155,6 +155,17 @@ static void uv__exit_cb(uv_process_t *handle, int64_t exit_status, int term_sign
     maybe_close(p);
 }
 
+#ifdef _WIN32
+/* Windows ignores dots and spaces at the end of a file name. */
+static bool is_batch_file(const char *file) {
+    size_t len = strlen(file);
+    while (len > 0 && (file[len - 1] == '.' || file[len - 1] == ' ')) {
+        len--;
+    }
+    return len >= 4 && (strncasecmp(file + len - 4, ".bat", 4) == 0 || strncasecmp(file + len - 4, ".cmd", 4) == 0);
+}
+#endif
+
 static JSValue tjs_spawn(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     JSValue ret;
 
@@ -426,6 +437,15 @@ static JSValue tjs_spawn(JSContext *ctx, JSValue this_val, int argc, JSValue *ar
         JS_ThrowTypeError(ctx, "onexit must be a function");
         goto fail;
     }
+
+#ifdef _WIN32
+    /* Windows runs a batch file with cmd.exe, which parses the arguments again: "a&calc.exe" would
+     * run calc.exe. They can't always be escaped, so refuse the file, as Node.js does. */
+    if (options.file && is_batch_file(options.file)) {
+        tjs_throw_errno(ctx, UV_EINVAL);
+        goto fail;
+    }
+#endif
 
     options.exit_cb = uv__exit_cb;
 

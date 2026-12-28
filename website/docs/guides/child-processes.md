@@ -84,6 +84,22 @@ The extra double quotes around the command are required: with `/s`, `cmd.exe` re
 `cmd.exe` interprets characters such as `&`, `|` and `%` in the command, so never put untrusted input in it.
 :::
 
+### Running a batch file on Windows
+
+`neko.spawn()` refuses to run `.bat` and `.cmd` files and throws an error with the code `EINVAL`, as Node.js does. This includes `npm.cmd`, `npx.cmd` and `pnpm.cmd`. Windows runs these files with `cmd.exe`, which reads the arguments as part of a command: with the argument `left-pad&calc.exe`, it would also start `calc.exe`.
+
+If you wrote the whole command yourself, run it with `cmd.exe`:
+
+```js
+const command = 'npm.cmd view left-pad version';
+const proc = neko.spawn(['cmd.exe', '/d', '/s', '/c', `"${command}"`], {
+    windowsVerbatimArguments: true,
+});
+await proc.wait();
+```
+
+If an argument comes from somewhere else, don't use the batch file. Start the program behind it instead: `npm.cmd`, for example, runs `node.exe` with the path of `npm-cli.js`.
+
 ## Capturing output
 
 Set `stdout` (and/or `stderr`) to `"pipe"`, then drain the stream. `proc.stdout` is a [`ProcessReadableStream`](/docs/api/global.neko.Interface.ProcessReadableStream) — a `ReadableStream<Uint8Array>` with convenience methods that read the stream to completion:
