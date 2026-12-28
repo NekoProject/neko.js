@@ -19,6 +19,7 @@
             pkgs.cmake
             pkgs.git
             pkgs.gnumake
+            pkgs.jq
             pkgs.nixpkgs-fmt
             pkgs.nodejs_24
             pkgs.pnpm_11
