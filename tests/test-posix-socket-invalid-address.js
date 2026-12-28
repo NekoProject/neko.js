@@ -10,6 +10,10 @@ if (navigator.userAgentData.platform !== 'Windows') {
         assert.throws(() => PosixSocket.createSockaddrIn(ip, 0), { code: 'EAFNOSUPPORT' }, String(ip));
     }
 
+    for (const port of [ 65536, -1, 80.5, NaN ]) {
+        assert.throws(() => PosixSocket.createSockaddrIn('127.0.0.1', port), { name: 'TypeError' }, String(port));
+    }
+
     const error = new Error('no port');
     const port = {
         valueOf() {

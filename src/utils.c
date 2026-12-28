@@ -57,12 +57,30 @@ uv_loop_t *tjs_get_loop(JSContext *ctx) {
     return TJS_GetLoop(qrt);
 }
 
+int tjs_to_port(JSContext *ctx, JSValue val, uint16_t *port) {
+    double d;
+
+    if (JS_ToFloat64(ctx, &d, val)) {
+        return -1;
+    }
+
+    /* Negated, so that NaN is refused too. */
+    if (!(d >= 0 && d <= UINT16_MAX) || d != (uint16_t) d) {
+        JS_ThrowTypeError(ctx, "port must be an integer between 0 and 65535");
+        return -1;
+    }
+
+    *port = (uint16_t) d;
+
+    return 0;
+}
+
 int tjs_obj2addr(JSContext *ctx, JSValue obj, struct sockaddr_storage *ss) {
     JSValue js_ip;
     JSValue js_port;
     const char *ip;
-    uint32_t port = 0;
-    int r;
+    uint16_t port = 0;
+    int r = 0;
     int ret = 0;
 
     js_ip = JS_GetPropertyStr(ctx, obj, "ip");
@@ -73,7 +91,9 @@ int tjs_obj2addr(JSContext *ctx, JSValue obj, struct sockaddr_storage *ss) {
     }
 
     js_port = JS_GetPropertyStr(ctx, obj, "port");
-    r = JS_ToUint32(ctx, &port, js_port);
+    if (!JS_IsUndefined(js_port)) {
+        r = tjs_to_port(ctx, js_port, &port);
+    }
     JS_FreeValue(ctx, js_port);
     if (r != 0) {
         ret = -1;

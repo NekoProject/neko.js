@@ -1358,6 +1358,16 @@ static JSValue tjs_httpserver_accept_upgrade(JSContext *ctx, JSValue this_val, i
  *   requestCert: boolean    (require client certificate)
  */
 static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, int argc, JSValue *argv) {
+    JSValue options = argv[0];
+
+    JSValue js_port = JS_GetPropertyStr(ctx, options, "port");
+    uint16_t port;
+    int r = tjs_to_port(ctx, js_port, &port);
+    JS_FreeValue(ctx, js_port);
+    if (r != 0) {
+        return JS_EXCEPTION;
+    }
+
     JSValue obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_HTTPSERVER));
     if (JS_IsException(obj)) {
         return obj;
@@ -1386,14 +1396,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     s->ssl_passphrase = NULL;
     s->alpn = NULL;
 
-    JSValue options = argv[0];
-
     /* Required properties — JS layer guarantees these. */
-    JSValue js_port = JS_GetPropertyStr(ctx, options, "port");
-    int port;
-    CHECK_EQ(JS_ToInt32(ctx, &port, js_port), 0);
-    JS_FreeValue(ctx, js_port);
-
     JSValue js_listen_ip = JS_GetPropertyStr(ctx, options, "listenIp");
     const char *listen_ip = JS_ToCString(ctx, js_listen_ip);
     CHECK_NOT_NULL(listen_ip);
