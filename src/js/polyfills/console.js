@@ -67,7 +67,7 @@ function createConsole({
         }
 
         if (data === null || typeof data !== 'object') {
-            return _printer('table', data);
+            return _printer('table', [ data ]);
         }
 
         function getProperties(data) {
@@ -112,7 +112,7 @@ function createConsole({
                 const row = addIndex ? [ i ] : [];
 
                 for (const p of properties) {
-                    row.push(normalize(data[i][p] || ''));
+                    row.push(normalize(data[i]?.[p] || ''));
                 }
 
                 rows.push(row);
