@@ -1,0 +1,91 @@
+Let the host provide the memory of an instance. WAMR allocated a new one for
+every instance, also for an imported memory, so that a WebAssembly.Memory could
+not be shared.
+
+The host sets `host_memory` in the memory type before it instantiates the
+module, and clears it afterwards. An import that has one counts as linked.
+
+Upstream has no such interface.
+
+diff --git a/core/iwasm/interpreter/wasm.h b/core/iwasm/interpreter/wasm.h
+index 0dd73958..7db2b8f5 100644
+--- a/core/iwasm/interpreter/wasm.h
++++ b/core/iwasm/interpreter/wasm.h
+@@ -570,6 +570,9 @@ typedef struct WASMMemory {
+     uint32 num_bytes_per_page;
+     uint32 init_page_count;
+     uint32 max_page_count;
++    /* Memory of the next instance, provided by the host, which keeps the
++       ownership: is_host_memory must be set in it */
++    struct WASMMemoryInstance *host_memory;
+ } WASMMemory;
+ #ifndef WASM_MEMORY_T_DEFINED
+ #define WASM_MEMORY_T_DEFINED
+diff --git a/core/iwasm/interpreter/wasm_runtime.c b/core/iwasm/interpreter/wasm_runtime.c
+index b4aa483d..acfbdf5a 100644
+--- a/core/iwasm/interpreter/wasm_runtime.c
++++ b/core/iwasm/interpreter/wasm_runtime.c
+@@ -248,6 +248,9 @@ memories_deinstantiate(WASMModuleInstance *module_inst,
+                     continue;
+                 }
+ #endif
++                if (memories[i]->is_host_memory) {
++                    continue;
++                }
+ #if WASM_ENABLE_SHARED_MEMORY != 0
+                 if (shared_memory_is_shared(memories[i])) {
+                     uint32 ref_count = shared_memory_dec_reference(memories[i]);
+@@ -530,6 +533,11 @@ memories_instantiate(const WASMModule *module, WASMModuleInstance *module_inst,
+         uint32 flags = import->u.memory.mem_type.flags;
+         uint32 actual_heap_size = heap_size;
+ 
++        if (import->u.memory.mem_type.host_memory) {
++            memories[mem_index++] = import->u.memory.mem_type.host_memory;
++            continue;
++        }
++
+ #if WASM_ENABLE_MULTI_MODULE != 0
+         if (import->u.memory.import_module != NULL) {
+             WASMModuleInstance *module_inst_linked;
+@@ -564,6 +572,11 @@ memories_instantiate(const WASMModule *module, WASMModuleInstance *module_inst,
+ 
+     /* instantiate memories from memory section */
+     for (i = 0; i < module->memory_count; i++, memory++) {
++        if (module->memories[i].host_memory) {
++            memories[mem_index++] = module->memories[i].host_memory;
++            continue;
++        }
++
+         uint32 max_page_count = wasm_runtime_get_max_mem(
+             max_memory_pages, module->memories[i].init_page_count,
+             module->memories[i].max_page_count);
+@@ -2016,7 +2029,8 @@ check_linked_symbol(WASMModuleInstance *module_inst, char *error_buf,
+     for (i = 0; i < module->import_memory_count; i++) {
+         WASMMemoryImport *memory = &((module->import_memories + i)->u.memory);
+ 
+-        if (!wasm_runtime_is_built_in_module(memory->module_name)
++        if (!memory->mem_type.host_memory
++            && !wasm_runtime_is_built_in_module(memory->module_name)
+ #if WASM_ENABLE_MULTI_MODULE != 0
+             && !memory->import_memory_linked
+ #endif
+diff --git a/core/iwasm/interpreter/wasm_runtime.h b/core/iwasm/interpreter/wasm_runtime.h
+index 16c670f0..6ff7273c 100644
+--- a/core/iwasm/interpreter/wasm_runtime.h
++++ b/core/iwasm/interpreter/wasm_runtime.h
+@@ -124,9 +124,12 @@ struct WASMMemoryInstance {
+          0: non-shared memory, > 0: shared memory */
+     bh_atomic_16_t ref_count;
+ 
+-    /* Four-byte paddings to ensure the layout of WASMMemoryInstance is the same
+-     * in both 64-bit and 32-bit */
+-    uint8 _paddings[4];
++    /* Whether the host owns the memory, so that it outlives the instances */
++    uint8 is_host_memory;
++
++    /* Three-byte paddings to ensure the layout of WASMMemoryInstance is the
++     * same in both 64-bit and 32-bit */
++    uint8 _paddings[3];
+ 
+     /* Number bytes per page */
+     uint32 num_bytes_per_page;

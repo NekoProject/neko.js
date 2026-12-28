@@ -132,6 +132,10 @@ class MessagePort extends EventTarget {
                     throw new DOMException('Cannot transfer an immutable ArrayBuffer', 'DataCloneError');
                 }
 
+                if (core.isUndetachableArrayBuffer(t)) {
+                    throw new DOMException('Cannot transfer the buffer of a WebAssembly.Memory', 'DataCloneError');
+                }
+
                 buffers.push(t);
             } else {
                 throw new DOMException('Value is not transferable', 'DataCloneError');

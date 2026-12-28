@@ -178,6 +178,7 @@ The following are **not** currently supported:
 - **Reference types in imported functions** — `externref` / `funcref` as parameters or results of JS-backed imported functions.
 - **Importing a `Global` of type `externref` or `funcref`** — the module links, but it doesn't see the value. Numeric types work, and a mutable `Global` is shared with every instance that imports it.
 - **Multi-value returns from imported functions** — multi-value returns from *exported* functions work.
+- **A `memory.buffer` of 2 GiB or more** — the memory itself can grow to 4 GiB and the module can use all of it, but reading `buffer` throws a `RangeError` from 2 GiB on.
 
 To run WASI modules, see [`neko:wasi`](../api/neko-wasi.md).
 

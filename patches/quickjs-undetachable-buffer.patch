@@ -1,0 +1,79 @@
+Add ArrayBuffers that JS code cannot detach, for the `buffer` of a
+WebAssembly.Memory. transfer() gave its address to another ArrayBuffer, which
+kept pointing there after the memory had grown and moved.
+
+It is the [[ArrayBufferDetachKey]] of the specification, for a single key that
+only C code has.
+
+Upstream has no such interface.
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..b455eb2 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -943,6 +943,7 @@ typedef struct JSArrayBuffer {
+     int max_byte_length; /* -1 if not resizable; >= byte_length otherwise */
+     uint8_t detached;
+     uint8_t immutable;
++    uint8_t undetachable; /* JS code cannot detach the array buffer */
+     uint8_t shared; /* if shared, the array buffer cannot be detached */
+     uint8_t *data; /* NULL if detached */
+     struct list_head array_list;
+@@ -59261,6 +59262,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
+     init_list_head(&abuf->array_list);
+     abuf->detached = false;
+     abuf->immutable = false;
++    abuf->undetachable = false;
+     abuf->shared = (class_id == JS_CLASS_SHARED_ARRAY_BUFFER);
+     abuf->opaque = opaque;
+     abuf->realloc_func = realloc_func;
+@@ -59554,6 +59556,23 @@ int JS_SetImmutableArrayBuffer(JSValueConst obj, bool immutable)
+     return 0;
+ }
+ 
++int JS_IsUndetachableArrayBuffer(JSValueConst obj)
++{
++    JSArrayBuffer *abuf = JS_GetOpaque(obj, JS_CLASS_ARRAY_BUFFER);
++    if (!abuf)
++        return -1;
++    return abuf->undetachable;
++}
++
++int JS_SetUndetachableArrayBuffer(JSValueConst obj)
++{
++    JSArrayBuffer *abuf = JS_GetOpaque(obj, JS_CLASS_ARRAY_BUFFER);
++    if (!abuf)
++        return -1;
++    abuf->undetachable = true;
++    return 0;
++}
++
+ /* get an ArrayBuffer or SharedArrayBuffer */
+ static JSArrayBuffer *js_get_array_buffer(JSContext *ctx, JSValueConst obj)
+ {
+@@ -59663,6 +59682,8 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
+         return JS_ThrowTypeErrorImmutableArrayBuffer(ctx);
+     if (abuf->detached)
+         return JS_ThrowTypeErrorDetachedArrayBuffer(ctx);
++    if (abuf->undetachable)
++        return JS_ThrowTypeError(ctx, "ArrayBuffer cannot be detached");
+     pmax_len = NULL;
+     if (magic == JS_ARRAY_BUFFER_TRANSFER) {
+         if (array_buffer_is_resizable(abuf)) { // carry over maxByteLength
+diff --git a/quickjs.h b/quickjs.h
+index d0f8a7f..109d82d 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1104,6 +1104,12 @@ JS_EXTERN bool JS_IsArrayBuffer(JSValueConst obj);
+ JS_EXTERN int JS_IsImmutableArrayBuffer(JSValueConst obj);
+ // returns 0 if obj is an ArrayBuffer, -1 otherwise
+ JS_EXTERN int JS_SetImmutableArrayBuffer(JSValueConst obj, bool immutable);
++// returns true or false if obj is an ArrayBuffer, -1 otherwise
++JS_EXTERN int JS_IsUndetachableArrayBuffer(JSValueConst obj);
++// transfer() and the like throw a TypeError from now on, but
++// JS_DetachArrayBuffer() still detaches the buffer
++// returns 0 if obj is an ArrayBuffer, -1 otherwise
++JS_EXTERN int JS_SetUndetachableArrayBuffer(JSValueConst obj);
+ JS_EXTERN uint8_t *JS_GetUint8Array(JSContext *ctx, size_t *psize, JSValueConst obj);
+ 
+ typedef enum JSTypedArrayEnum {

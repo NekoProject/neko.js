@@ -26,6 +26,8 @@ const funcWrappers = new WeakMap();
 // reach the corresponding `#private` method without exposing it.
 let isModule;
 let getNativeModule;
+let isMemory;
+let getNativeMemory;
 let bindMemory;
 let bindGlobal;
 let isGlobal;
@@ -165,9 +167,9 @@ function validateFuncref(value, where) {
     return value;
 }
 
-function buildInstance(mod, funcDescs, globals) {
+function buildInstance(mod, funcDescs, globals, memory) {
     try {
-        return wasm.buildInstance(mod, funcDescs, globals);
+        return wasm.buildInstance(mod, funcDescs, globals, memory);
     } catch (e) {
         if (e.wasmError) {
             throw getWasmError(e);
@@ -272,7 +274,9 @@ class Instance {
         // Validate and collect imports from importObject
         const moduleImports = Module.imports(module);
         const funcDescs = [];
-        const memoryImports = [];
+        // A module has at most one memory: this is the imported one, or else its own,
+        // from the first export on.
+        let memory;
         // By position among the global imports, because a module can declare the same name
         // twice. One that is skipped here has no entry.
         const globalTypes = wasm.getGlobalImportTypes(nativeModule);
@@ -294,8 +298,8 @@ class Instance {
                 throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name} module not found`);
             }
 
-            // Skip WASI namespaces (resolved by WAMR internally)
-            if (getWasiHooks(ns)) {
+            // Skip WASI namespaces (resolved by WAMR internally, except for a memory)
+            if (imp.kind !== 'memory' && getWasiHooks(ns)) {
                 continue;
             }
 
@@ -315,20 +319,15 @@ class Instance {
                     importedGlobals[globalIndex] = value;
                 }
             } else if (imp.kind === 'memory') {
-                if (!(value instanceof Memory)) {
+                if (!isMemory(value)) {
                     throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name} is not a memory`);
                 }
 
-                memoryImports.push(value);
+                memory = value;
             }
         }
 
-        const instance = buildInstance(nativeModule, funcDescs, globals);
-
-        // Wire up imported Memory objects to the WAMR instance
-        for (const mem of memoryImports) {
-            bindMemory(mem, instance);
-        }
+        const instance = buildInstance(nativeModule, funcDescs, globals, memory && getNativeMemory(memory));
 
         if (wasiHooks) {
             wasiHooks.postInstantiate(instance);
@@ -356,10 +355,12 @@ class Instance {
 
                 exports[item.name] = fn;
             } else if (item.kind === 'memory') {
-                const mem = new Memory({ initial: 0 });
+                if (!memory) {
+                    memory = new Memory({ initial: 0 });
+                    bindMemory(memory, wasm.getInstanceMemory(instance));
+                }
 
-                bindMemory(mem, instance);
-                exports[item.name] = mem;
+                exports[item.name] = memory;
             } else if (item.kind === 'global') {
                 const info = wasm.getGlobalInfo(instance, item.name);
                 const imported = importedGlobals[info.importIndex];
@@ -390,13 +391,10 @@ class Instance {
     }
 }
 
-const WASM_PAGE_SIZE = 65536;
+const MAX_MEMORY_PAGES = 65536;
 
 class Memory {
-    #instance = null;
-    #buffer;
-    #initial;
-    #maximum;
+    #native;
 
     constructor(descriptor) {
         if (typeof descriptor !== 'object' || descriptor === null) {
@@ -413,6 +411,10 @@ class Memory {
             throw new TypeError('WebAssembly.Memory(): Property \'initial\' must be a non-negative integer');
         }
 
+        if (initial > MAX_MEMORY_PAGES) {
+            throw new RangeError(`WebAssembly.Memory(): Property 'initial' must be <= ${MAX_MEMORY_PAGES}`);
+        }
+
         const maximum = descriptor.maximum;
 
         if (maximum !== undefined) {
@@ -420,32 +422,30 @@ class Memory {
                 throw new TypeError('WebAssembly.Memory(): Property \'maximum\' must be a non-negative integer');
             }
 
+            if (maximum > MAX_MEMORY_PAGES) {
+                throw new RangeError(`WebAssembly.Memory(): Property 'maximum' must be <= ${MAX_MEMORY_PAGES}`);
+            }
+
             if (maximum < initial) {
                 throw new RangeError('WebAssembly.Memory(): Property \'maximum\' must be >= \'initial\'');
             }
         }
 
-        // For standalone Memory objects (not yet backed by a WASM instance),
-        // back it with a plain ArrayBuffer. bindMemory() flips it over to
-        // using the WAMR-managed memory.
-        this.#buffer = new ArrayBuffer(initial * WASM_PAGE_SIZE);
-        this.#initial = initial;
-        this.#maximum = maximum;
+        this.#native = wasm.newMemory(initial, maximum);
     }
 
     static {
-        bindMemory = (mem, instance) => {
-            mem.#instance = instance;
-            mem.#buffer = null;
+        // Not instanceof, for the same reason as isGlobal.
+        isMemory = value => typeof value === 'object' && value !== null && #native in value;
+        getNativeMemory = mem => mem.#native;
+
+        bindMemory = (mem, native) => {
+            mem.#native = native;
         };
     }
 
     get buffer() {
-        if (this.#instance) {
-            return wasm.getMemoryBuffer(this.#instance);
-        }
-
-        return this.#buffer;
+        return wasm.getMemoryBuffer(this.#native);
     }
 
     grow(delta) {
@@ -453,25 +453,7 @@ class Memory {
             throw new TypeError('WebAssembly.Memory.grow(): Argument 0 must be a non-negative integer');
         }
 
-        if (this.#instance) {
-            return wasm.growMemory(this.#instance, delta);
-        }
-
-        // Standalone memory
-        const oldByteLength = this.#buffer.byteLength;
-        const oldPages = oldByteLength / WASM_PAGE_SIZE;
-        const newPages = oldPages + delta;
-
-        if (this.#maximum !== undefined && newPages > this.#maximum) {
-            throw new RangeError('WebAssembly.Memory.grow(): Maximum memory size exceeded');
-        }
-
-        const newBuffer = new ArrayBuffer(newPages * WASM_PAGE_SIZE);
-
-        new Uint8Array(newBuffer).set(new Uint8Array(this.#buffer));
-        this.#buffer = newBuffer;
-
-        return oldPages;
+        return wasm.growMemory(this.#native, delta);
     }
 }
 

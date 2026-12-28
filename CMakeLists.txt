@@ -374,6 +374,9 @@ set(WAMR_BUILD_REF_TYPES 1)
 set(WAMR_BUILD_BULK_MEMORY 1)
 set(WAMR_BUILD_LIB_PTHREAD 0)
 set(WAMR_BUILD_MINI_LOADER 0)
+# It rewrites the page counts that a module declares, but imported memories are
+# checked against them, and memory.buffer has that size.
+set(WAMR_BUILD_SHRUNK_MEMORY 0)
 set(WAMR_DISABLE_HW_BOUND_CHECK 1)
 set(WAMR_DISABLE_STACK_HW_BOUND_CHECK 1)
 

@@ -31,6 +31,7 @@
 
 /* Internal WAMR headers for direct access to import/instance structures */
 #include "wasm.h"
+#include "wasm_memory.h"
 #include "wasm_runtime.h"
 
 #define TJS__WASM_MAX_ARGS       32
@@ -144,6 +145,57 @@ static JSClassDef tjs_wasm_module_class = {
     .finalizer = tjs_wasm_module_finalizer,
 };
 
+/* Linear memory. We allocate it instead of WAMR, so that several instances can
+ * use the same one. */
+typedef struct {
+    /* Held by the native Memory object, by each instance that uses the memory
+     * and by the current ArrayBuffer. JS references can't ensure that it
+     * outlives them: finalizers of a GC cycle run in arbitrary order. */
+    uint32_t ref_count;
+    WASMMemoryInstance inst;
+    bool has_maximum;
+    /* The current ArrayBuffer (memory.buffer), or JS_UNDEFINED. The reference
+     * belongs to the native Memory object, which marks and frees it. Detached
+     * and replaced whenever the memory moves or grows. */
+    JSValue buffer;
+    void *buffer_data;
+    size_t buffer_size;
+} TJSWasmMemory;
+
+static void tjs__wasm_memory_unref(JSRuntime *rt, TJSWasmMemory *mem) {
+    CHECK(mem->ref_count > 0);
+    if (--mem->ref_count > 0) {
+        return;
+    }
+    if (mem->inst.memory_data) {
+        wasm_deallocate_linear_memory(&mem->inst);
+    }
+    js_free_rt(rt, mem);
+}
+
+static void tjs_wasm_memory_finalizer(JSRuntime *rt, JSValue val) {
+    TJSWasmMemory *mem = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_WASM_MEMORY));
+    if (mem) {
+        JSValue buffer = mem->buffer;
+        mem->buffer = JS_UNDEFINED;
+        JS_FreeValueRT(rt, buffer);
+        tjs__wasm_memory_unref(rt, mem);
+    }
+}
+
+static void tjs_wasm_memory_mark(JSRuntime *rt, JSValue val, JS_MarkFunc *mark_func) {
+    TJSWasmMemory *mem = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_WASM_MEMORY));
+    if (mem) {
+        JS_MarkValue(rt, mem->buffer, mark_func);
+    }
+}
+
+static JSClassDef tjs_wasm_memory_class = {
+    "Memory",
+    .finalizer = tjs_wasm_memory_finalizer,
+    .gc_mark = tjs_wasm_memory_mark,
+};
+
 struct TJSWasmInstance {
     TJSWasmModule *module;
     wasm_module_inst_t module_inst;
@@ -163,24 +215,27 @@ struct TJSWasmInstance {
     JSValue *externrefs;
     uint32_t externref_count;
     uint32_t externref_capacity;
-    /* Cached ArrayBuffer aliasing WAMR linear memory. Detached and replaced
-     * whenever WAMR moves or resizes the underlying memory. */
-    JSValue memory_buffer;
-    void *memory_buffer_data;
-    size_t memory_buffer_size;
+    /* The memory that the module imports or defines, of which there is at most
+     * one: JS_UNDEFINED and NULL without. The native Memory object keeps the
+     * current ArrayBuffer reachable, which this instance has to detach when it
+     * grows the memory. */
+    JSValue memory_obj;
+    TJSWasmMemory *memory;
 };
 
 static void tjs_wasm_instance_finalizer(JSRuntime *rt, JSValue val) {
     TJSWasmInstance *i = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_WASM_INSTANCE));
     if (i) {
-        if (!JS_IsUndefined(i->memory_buffer)) {
-            JS_FreeValueRT(rt, i->memory_buffer);
-        }
         if (i->exec_env) {
             wasm_runtime_destroy_exec_env(i->exec_env);
         }
         if (i->module_inst) {
             wasm_runtime_deinstantiate(i->module_inst);
+        }
+        /* WAMR looks at the memory once more when it deinstantiates. */
+        JS_FreeValueRT(rt, i->memory_obj);
+        if (i->memory) {
+            tjs__wasm_memory_unref(rt, i->memory);
         }
         for (uint32_t j = 0; j < i->import_count; j++) {
             JS_FreeValueRT(rt, i->import_funcs[j]);
@@ -220,9 +275,7 @@ static void tjs_wasm_instance_mark(JSRuntime *rt, JSValue val, JS_MarkFunc *mark
         for (uint32_t j = 0; j < i->externref_count; j++) {
             JS_MarkValue(rt, i->externrefs[j], mark_func);
         }
-        if (!JS_IsUndefined(i->memory_buffer)) {
-            JS_MarkValue(rt, i->memory_buffer, mark_func);
-        }
+        JS_MarkValue(rt, i->memory_obj, mark_func);
     }
 }
 
@@ -312,7 +365,7 @@ static JSValue tjs_new_wasm_instance(JSContext *ctx) {
         return JS_EXCEPTION;
     }
 
-    i->memory_buffer = JS_UNDEFINED;
+    i->memory_obj = JS_UNDEFINED;
 
     JS_SetOpaque(obj, i);
     return obj;
@@ -407,41 +460,82 @@ static JSValue tjs__wasm_val_to_js(JSContext *ctx, const wasm_val_t *val) {
     }
 }
 
-/* Detach the cached memory.buffer ArrayBuffer (if any) and clear the cache. */
-static void tjs__wasm_drop_memory_buffer(JSContext *ctx, TJSWasmInstance *i) {
-    if (JS_IsUndefined(i->memory_buffer)) {
-        return;
+static JSValue tjs_new_wasm_memory(JSContext *ctx, uint32_t initial, uint32_t maximum, bool has_maximum) {
+    TJSWasmMemory *mem;
+    JSValue obj;
+
+    obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_WASM_MEMORY));
+    if (JS_IsException(obj)) {
+        return obj;
     }
 
-    JS_DetachArrayBuffer(ctx, i->memory_buffer);
-    JS_FreeValue(ctx, i->memory_buffer);
-    i->memory_buffer = JS_UNDEFINED;
-    i->memory_buffer_data = NULL;
-    i->memory_buffer_size = 0;
+    mem = js_mallocz(ctx, sizeof(*mem));
+    if (!mem) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+
+    /* As memory_instantiate() in WAMR does it, without an app heap. */
+    WASMMemoryInstance *inst = &mem->inst;
+    if (wasm_allocate_linear_memory(&inst->memory_data,
+                                    false,
+                                    false,
+                                    DEFAULT_NUM_BYTES_PER_PAGE,
+                                    initial,
+                                    maximum,
+                                    &inst->memory_data_size) != BHT_OK) {
+        js_free(ctx, mem);
+        JS_FreeValue(ctx, obj);
+        return JS_ThrowRangeError(ctx, "could not allocate the WebAssembly memory");
+    }
+    inst->module_type = Wasm_Module_Bytecode;
+    inst->is_host_memory = 1;
+    inst->num_bytes_per_page = DEFAULT_NUM_BYTES_PER_PAGE;
+    inst->cur_page_count = initial;
+    inst->max_page_count = maximum;
+    /* Without pages there is no address. */
+    if (inst->memory_data) {
+        inst->memory_data_end = inst->memory_data + inst->memory_data_size;
+        inst->heap_data = inst->memory_data_end;
+        inst->heap_data_end = inst->memory_data_end;
+    }
+
+    mem->ref_count = 1;
+    mem->has_maximum = has_maximum;
+    mem->buffer = JS_UNDEFINED;
+
+    JS_SetOpaque(obj, mem);
+    return obj;
 }
 
-/* Drop the cached ArrayBuffer if WAMR linear memory has moved or resized
- * since we handed it out. Must be called after any operation that could
- * trigger growth — both the JS-side grow API and the WASM `memory.grow`
- * instruction executed inside a wasm_runtime_call_wasm_a call. */
-static void tjs__wasm_drop_memory_buffer_if_changed(JSContext *ctx, TJSWasmInstance *i) {
-    if (JS_IsUndefined(i->memory_buffer)) {
-        return;
-    }
+static TJSWasmMemory *tjs_wasm_memory_get(JSContext *ctx, JSValue obj) {
+    return JS_GetOpaque2(ctx, obj, tjs__class_id(ctx, TJS_CLASS_WASM_MEMORY));
+}
 
-    wasm_memory_inst_t mem = wasm_runtime_get_default_memory(i->module_inst);
-    if (!mem) {
-        tjs__wasm_drop_memory_buffer(ctx, i);
-        return;
-    }
+static size_t tjs__wasm_memory_size(const TJSWasmMemory *mem) {
+    return (size_t) mem->inst.cur_page_count * mem->inst.num_bytes_per_page;
+}
 
-    void *base = wasm_memory_get_base_address(mem);
-    uint64_t page_count = wasm_memory_get_cur_page_count(mem);
-    uint64_t bytes_per_page = wasm_memory_get_bytes_per_page(mem);
-    size_t byte_length = (size_t) (page_count * bytes_per_page);
+/* Whether the memory has moved or grown since the current ArrayBuffer was created. */
+static bool tjs__wasm_memory_changed(const TJSWasmMemory *mem) {
+    return mem->inst.memory_data != mem->buffer_data || tjs__wasm_memory_size(mem) != mem->buffer_size;
+}
 
-    if (base != i->memory_buffer_data || byte_length != i->memory_buffer_size) {
-        tjs__wasm_drop_memory_buffer(ctx, i);
+/* Detach the current ArrayBuffer, if any. */
+static void tjs__wasm_drop_memory_buffer(JSContext *ctx, TJSWasmMemory *mem) {
+    JSValue buffer = mem->buffer;
+    mem->buffer = JS_UNDEFINED;
+    JS_DetachArrayBuffer(ctx, buffer);
+    JS_FreeValue(ctx, buffer);
+}
+
+/* Drop the current ArrayBuffer if it no longer matches the memory. Has to be
+ * called each time after wasm code ran, before any JS code does: a
+ * `memory.grow` instruction can move the memory, whichever of the instances
+ * that share it executes the instruction. */
+static void tjs__wasm_drop_memory_buffer_if_changed(JSContext *ctx, TJSWasmMemory *mem) {
+    if (mem && tjs__wasm_memory_changed(mem)) {
+        tjs__wasm_drop_memory_buffer(ctx, mem);
     }
 }
 
@@ -584,7 +678,7 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
      * the old base via a cached memory.buffer; detach it now if base/size
      * changed so the stale view reads/writes become inert instead of aliasing
      * freed memory. */
-    tjs__wasm_drop_memory_buffer_if_changed(ctx, inst);
+    tjs__wasm_drop_memory_buffer_if_changed(ctx, inst->memory);
 
     uint32_t param_count = wasm_func_type_get_param_count(func_type);
     uint32_t result_count = wasm_func_type_get_result_count(func_type);
@@ -975,7 +1069,7 @@ static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
     /* WASM code may have run `memory.grow` while we were inside the call,
      * invalidating any ArrayBuffer we previously handed out. Detach now so
      * stale views can no longer dereference moved-or-freed storage. */
-    tjs__wasm_drop_memory_buffer_if_changed(ctx, inst);
+    tjs__wasm_drop_memory_buffer_if_changed(ctx, inst->memory);
 
     if (!ok) {
         /* If an imported JS function threw, re-throw the original JS exception */
@@ -1325,8 +1419,85 @@ static bool tjs__wasm_link_globals(JSContext *ctx, TJSWasmModule *m, TJSWasmInst
     return true;
 }
 
+/* What the module declares about its memory, or NULL if it has none. WAMR
+ * doesn't load a module with more than one. */
+static WASMMemory *tjs__wasm_memory_type(TJSWasmModule *m) {
+    WASMModule *module = (WASMModule *) m->module;
+    if (module->import_memory_count > 0) {
+        return &module->import_memories[0].u.memory.mem_type;
+    }
+    return module->memory_count > 0 ? &module->memories[0] : NULL;
+}
+
+/* Check the imported memory against the declaration of the module, by the rules
+ * of the specification. Throws and returns false if it doesn't match. */
+static bool tjs__wasm_check_memory_import(JSContext *ctx, TJSWasmModule *m, const TJSWasmMemory *mem) {
+    const WASMMemoryImport *imp = &((WASMModule *) m->module)->import_memories[0].u.memory;
+    const WASMMemory *type = &imp->mem_type;
+    char reason[128];
+    char msg[TJS__WASM_ERROR_BUF_SIZE];
+
+    if (!mem) {
+        snprintf(reason, sizeof(reason), "is not a memory");
+    } else if (mem->inst.cur_page_count < type->init_page_count) {
+        snprintf(reason,
+                 sizeof(reason),
+                 "has %u pages, but the module needs at least %u",
+                 (unsigned) mem->inst.cur_page_count,
+                 (unsigned) type->init_page_count);
+    } else if ((type->flags & MAX_PAGE_COUNT_FLAG) && !mem->has_maximum) {
+        snprintf(reason,
+                 sizeof(reason),
+                 "has no maximum, but the module declares one of %u pages",
+                 (unsigned) type->max_page_count);
+    } else if ((type->flags & MAX_PAGE_COUNT_FLAG) && mem->inst.max_page_count > type->max_page_count) {
+        snprintf(reason,
+                 sizeof(reason),
+                 "has a maximum of %u pages, but the module declares one of %u",
+                 (unsigned) mem->inst.max_page_count,
+                 (unsigned) type->max_page_count);
+    } else {
+        return true;
+    }
+
+    snprintf(msg, sizeof(msg), "WebAssembly.Instance(): Import #%s#%s %s", imp->module_name, imp->field_name, reason);
+    tjs_throw_wasm_error(ctx, "LinkError", msg);
+    return false;
+}
+
+/* Give the instance its memory: the imported one, or a new one of the declared size. */
+static bool tjs__wasm_init_memory(JSContext *ctx, TJSWasmModule *m, TJSWasmInstance *inst, JSValue import) {
+    const WASMMemory *type = tjs__wasm_memory_type(m);
+    if (!type) {
+        return true;
+    }
+
+    if (((WASMModule *) m->module)->import_memory_count > 0) {
+        TJSWasmMemory *mem = NULL;
+        if (!JS_IsUndefined(import)) {
+            mem = tjs_wasm_memory_get(ctx, import);
+            CHECK_NOT_NULL(mem);
+        }
+        if (!tjs__wasm_check_memory_import(ctx, m, mem)) {
+            return false;
+        }
+        inst->memory_obj = JS_DupValue(ctx, import);
+    } else {
+        JSValue obj =
+            tjs_new_wasm_memory(ctx, type->init_page_count, type->max_page_count, type->flags & MAX_PAGE_COUNT_FLAG);
+        if (JS_IsException(obj)) {
+            return false;
+        }
+        inst->memory_obj = obj;
+    }
+
+    inst->memory = tjs_wasm_memory_get(ctx, inst->memory_obj);
+    inst->memory->ref_count++;
+    return true;
+}
+
 /*
- * buildInstance(module, funcDescs, globals)
+ * buildInstance(module, funcDescs, globals, memory)
  *
  * funcDescs is an array of { module: string, name: string, func: Function }.
  *
@@ -1335,6 +1506,8 @@ static bool tjs__wasm_link_globals(JSContext *ctx, TJSWasmModule *m, TJSWasmInst
  *  - a number or BigInt: the value of an immutable import;
  *  - null: a reference type, which cannot be passed yet;
  *  - undefined: JS has nothing for it, and WAMR fails to link it.
+ *
+ * memory is the native Memory to import, or undefined.
  */
 static JSValue tjs_wasm_buildinstance(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSWasmModule *m = tjs_wasm_module_get(ctx, argv[0]);
@@ -1441,9 +1614,16 @@ static JSValue tjs_wasm_buildinstance(JSContext *ctx, JSValue this_val, int argc
     wasm_runtime_resolve_symbols(m->module);
     uv_mutex_unlock(&tjs__wasm_native_lock);
 
-    if (!tjs__wasm_link_globals(ctx, m, i, argv[2])) {
+    if (!tjs__wasm_link_globals(ctx, m, i, argv[2]) || !tjs__wasm_init_memory(ctx, m, i, argv[3])) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
+    }
+
+    /* WAMR takes the memory from the module, before it runs any code: a start
+     * function can instantiate the module again with another one. */
+    WASMMemory *memory_type = tjs__wasm_memory_type(m);
+    if (memory_type) {
+        memory_type->host_memory = &i->memory->inst;
     }
 
     // Instantiate the module. Saved and restored, since a start function can
@@ -1452,6 +1632,11 @@ static JSValue tjs_wasm_buildinstance(JSContext *ctx, JSValue this_val, int argc
     m->instantiating = i;
     i->module_inst = wasm_runtime_instantiate(m->module, stack_size, 0, error_buf, sizeof(error_buf));
     m->instantiating = prev_instantiating;
+    if (memory_type) {
+        memory_type->host_memory = NULL;
+    }
+    /* A start function may have grown the memory, even if it failed later. */
+    tjs__wasm_drop_memory_buffer_if_changed(ctx, i->memory);
     if (!i->module_inst) {
         JSValue err;
         if (i->has_pending_exception) {
@@ -1547,49 +1732,81 @@ static JSValue tjs_wasm_parsemodule(JSContext *ctx, JSValue this_val, int argc, 
     return obj;
 }
 
-static JSValue tjs_wasm_getmemorybuffer(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+/* newMemory(initial, maximum): maximum is undefined if the Memory has none. */
+static JSValue tjs_wasm_newmemory(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    uint32_t initial;
+    if (JS_ToUint32(ctx, &initial, argv[0])) {
+        return JS_EXCEPTION;
+    }
+
+    uint32_t maximum = DEFAULT_MAX_PAGES;
+    bool has_maximum = !JS_IsUndefined(argv[1]);
+    if (has_maximum && JS_ToUint32(ctx, &maximum, argv[1])) {
+        return JS_EXCEPTION;
+    }
+
+    CHECK_LE(initial, maximum);
+    CHECK_LE(maximum, DEFAULT_MAX_PAGES);
+
+    return tjs_new_wasm_memory(ctx, initial, maximum, has_maximum);
+}
+
+/* getInstanceMemory(instance): the native Memory that the instance uses. */
+static JSValue tjs_wasm_getinstancememory(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSWasmInstance *i = tjs_wasm_instance_get(ctx, argv[0]);
     if (!i) {
         return JS_EXCEPTION;
     }
 
-    wasm_memory_inst_t mem = wasm_runtime_get_default_memory(i->module_inst);
+    return JS_DupValue(ctx, i->memory_obj);
+}
+
+/* Called when the ArrayBuffer is detached or finalized. */
+static void *tjs__wasm_memory_buffer_free(JSRuntime *rt, void *opaque, void *ptr, size_t size) {
+    /* Nothing resizes it: it isn't resizable, and transfer() refuses it. */
+    CHECK_EQ(size, 0);
+    tjs__wasm_memory_unref(rt, opaque);
+    return NULL;
+}
+
+static JSValue tjs_wasm_getmemorybuffer(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSWasmMemory *mem = tjs_wasm_memory_get(ctx, argv[0]);
     if (!mem) {
-        return tjs_throw_wasm_error(ctx, "RuntimeError", "no memory instance");
+        return JS_EXCEPTION;
     }
 
-    void *base = wasm_memory_get_base_address(mem);
-    uint64_t page_count = wasm_memory_get_cur_page_count(mem);
-    uint64_t bytes_per_page = wasm_memory_get_bytes_per_page(mem);
-    size_t byte_length = (size_t) (page_count * bytes_per_page);
-
-    /* Reuse the cached ArrayBuffer while the underlying storage has not moved
-     * or resized — WebAssembly.Memory.prototype.buffer must return the same
-     * object across calls until a successful grow. */
-    if (!JS_IsUndefined(i->memory_buffer)) {
-        if (base == i->memory_buffer_data && byte_length == i->memory_buffer_size) {
-            return JS_DupValue(ctx, i->memory_buffer);
-        }
-        tjs__wasm_drop_memory_buffer(ctx, i);
+    /* WebAssembly.Memory.prototype.buffer must return the same object across
+     * calls until a successful grow. */
+    if (!JS_IsUndefined(mem->buffer)) {
+        CHECK(!tjs__wasm_memory_changed(mem));
+        return JS_DupValue(ctx, mem->buffer);
     }
 
-    /* NULL realloc callback: WAMR owns the linear memory, so the runtime must
-     * never free or resize it. */
-    JSValue buffer = JS_NewArrayBuffer(ctx, (uint8_t *) base, byte_length, 0, NULL, NULL, false);
+    uint8_t *data = mem->inst.memory_data;
+    size_t size = tjs__wasm_memory_size(mem);
+    JSValue buffer = JS_NewArrayBuffer(ctx, data, size, 0, tjs__wasm_memory_buffer_free, mem, false);
     if (JS_IsException(buffer)) {
         return buffer;
     }
+    /* Without an address (no pages) QuickJS allocates a placeholder, and frees
+     * that instead of calling us. */
+    if (data) {
+        mem->ref_count++;
+    }
+    /* A copy of the address in another ArrayBuffer would escape
+     * tjs__wasm_drop_memory_buffer. */
+    CHECK_EQ(JS_SetUndetachableArrayBuffer(buffer), 0);
 
-    i->memory_buffer = JS_DupValue(ctx, buffer);
-    i->memory_buffer_data = base;
-    i->memory_buffer_size = byte_length;
+    mem->buffer = JS_DupValue(ctx, buffer);
+    mem->buffer_data = data;
+    mem->buffer_size = size;
 
     return buffer;
 }
 
 static JSValue tjs_wasm_growmemory(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSWasmInstance *i = tjs_wasm_instance_get(ctx, argv[0]);
-    if (!i) {
+    TJSWasmMemory *mem = tjs_wasm_memory_get(ctx, argv[0]);
+    if (!mem) {
         return JS_EXCEPTION;
     }
 
@@ -1598,27 +1815,21 @@ static JSValue tjs_wasm_growmemory(JSContext *ctx, JSValue this_val, int argc, J
         return JS_EXCEPTION;
     }
 
-    wasm_memory_inst_t mem = wasm_runtime_get_default_memory(i->module_inst);
-    if (!mem) {
-        return tjs_throw_wasm_error(ctx, "RuntimeError", "no memory instance");
+    uint32_t old_pages = mem->inst.cur_page_count;
+
+    if (delta > mem->inst.max_page_count - old_pages) {
+        return JS_ThrowRangeError(ctx, "WebAssembly.Memory.grow(): Maximum memory size exceeded");
     }
 
-    uint64_t old_pages = wasm_memory_get_cur_page_count(mem);
-
-    if (delta == 0) {
-        /* Per the JS API spec, a successful grow (including delta == 0)
-         * detaches the existing buffer. */
-        tjs__wasm_drop_memory_buffer(ctx, i);
-        return JS_NewUint32(ctx, (uint32_t) old_pages);
+    if (!wasm_memory_enlarge(&mem->inst, delta)) {
+        return JS_ThrowRangeError(ctx, "WebAssembly.Memory.grow(): Unable to grow the memory");
     }
 
-    if (!wasm_memory_enlarge(mem, delta)) {
-        return JS_ThrowRangeError(ctx, "failed to grow memory");
-    }
+    /* Per the JS API spec, a successful grow (including delta == 0) detaches
+     * the existing buffer. */
+    tjs__wasm_drop_memory_buffer(ctx, mem);
 
-    tjs__wasm_drop_memory_buffer(ctx, i);
-
-    return JS_NewUint32(ctx, (uint32_t) old_pages);
+    return JS_NewUint32(ctx, old_pages);
 }
 
 /* newGlobal(type, value): the storage of a mutable numeric Global that JS created. */
@@ -2140,7 +2351,7 @@ static JSValue tjs_wasm_runwasistart(JSContext *ctx, JSValue this_val, int argc,
     }
 
     bool ok = wasm_runtime_call_wasm_a(i->exec_env, start, 0, NULL, 0, NULL);
-    tjs__wasm_drop_memory_buffer_if_changed(ctx, i);
+    tjs__wasm_drop_memory_buffer_if_changed(ctx, i->memory);
 
     if (ok) {
         return JS_NewUint32(ctx, 0);
@@ -2204,19 +2415,21 @@ static JSValue tjs_wasm_validate(JSContext *ctx, JSValue this_val, int argc, JSV
 }
 
 static const JSCFunctionListEntry tjs_wasm_funcs[] = {
-    TJS_CFUNC_DEF("buildInstance", 3, tjs_wasm_buildinstance),
+    TJS_CFUNC_DEF("buildInstance", 4, tjs_wasm_buildinstance),
     TJS_CFUNC_DEF("callFuncByIndex", 3, tjs_wasm_callfuncbyindex),
     TJS_CFUNC_DEF("getFuncIndex", 2, tjs_wasm_getfuncindex),
     TJS_CFUNC_DEF("getGlobal", 1, tjs_wasm_getglobal),
     TJS_CFUNC_DEF("getGlobalImportTypes", 1, tjs_wasm_getglobalimporttypes),
     TJS_CFUNC_DEF("getGlobalInfo", 2, tjs_wasm_getglobalinfo),
     TJS_CFUNC_DEF("getInstanceGlobal", 2, tjs_wasm_getinstanceglobal),
+    TJS_CFUNC_DEF("getInstanceMemory", 1, tjs_wasm_getinstancememory),
     TJS_CFUNC_DEF("getMemoryBuffer", 1, tjs_wasm_getmemorybuffer),
     TJS_CFUNC_DEF("getTableInfo", 2, tjs_wasm_gettableinfo),
     TJS_CFUNC_DEF("growMemory", 2, tjs_wasm_growmemory),
     TJS_CFUNC_DEF("moduleExports", 1, tjs_wasm_moduleexports),
     TJS_CFUNC_DEF("moduleImports", 1, tjs_wasm_moduleimports),
     TJS_CFUNC_DEF("newGlobal", 2, tjs_wasm_newglobal),
+    TJS_CFUNC_DEF("newMemory", 2, tjs_wasm_newmemory),
     TJS_CFUNC_DEF("parseModule", 1, tjs_wasm_parsemodule),
     TJS_CFUNC_DEF("runWasiStart", 1, tjs_wasm_runwasistart),
     TJS_CFUNC_DEF("setGlobal", 2, tjs_wasm_setglobal),
@@ -2240,6 +2453,10 @@ void tjs__mod_wasm_init(JSContext *ctx, JSValue ns) {
     /* Global object */
     CHECK_EQ(tjs__class_register(ctx, TJS_CLASS_WASM_GLOBAL, &tjs_wasm_global_class), 0);
     JS_SetClassProto(ctx, tjs__class_id(ctx, TJS_CLASS_WASM_GLOBAL), JS_NULL);
+
+    /* Memory object */
+    CHECK_EQ(tjs__class_register(ctx, TJS_CLASS_WASM_MEMORY, &tjs_wasm_memory_class), 0);
+    JS_SetClassProto(ctx, tjs__class_id(ctx, TJS_CLASS_WASM_MEMORY), JS_NULL);
 
     /* Instance object */
     CHECK_EQ(tjs__class_register(ctx, TJS_CLASS_WASM_INSTANCE, &tjs_wasm_instance_class), 0);

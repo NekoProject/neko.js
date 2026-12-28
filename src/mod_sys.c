@@ -118,6 +118,10 @@ static JSValue tjs_isImmutableArrayBuffer(JSContext *ctx, JSValue this_val, int 
     return JS_NewBool(ctx, JS_IsImmutableArrayBuffer(argv[0]) == 1);
 }
 
+static JSValue tjs_isUndetachableArrayBuffer(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    return JS_NewBool(ctx, JS_IsUndetachableArrayBuffer(argv[0]) == 1);
+}
+
 static JSValue tjs_detachArrayBuffer(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     /* A buffer pinned by an in-flight native request is marked immutable;
      * JS_DetachArrayBuffer ignores that flag and would free memory the
@@ -211,6 +215,7 @@ static const JSCFunctionListEntry tjs_sys_funcs[] = {
     TJS_CFUNC_DEF("runRepl", 0, tjs_runRepl),
     TJS_CFUNC_DEF("isArrayBuffer", 1, tjs_isArrayBuffer),
     TJS_CFUNC_DEF("isImmutableArrayBuffer", 1, tjs_isImmutableArrayBuffer),
+    TJS_CFUNC_DEF("isUndetachableArrayBuffer", 1, tjs_isUndetachableArrayBuffer),
     TJS_CFUNC_DEF("detachArrayBuffer", 1, tjs_detachArrayBuffer),
     TJS_CFUNC_MAGIC_DEF("stdoutPrint", 1, tjs_print, 0),
     TJS_CFUNC_MAGIC_DEF("stderrPrint", 1, tjs_print, 1),

@@ -6,6 +6,10 @@ function checkTransferable(t) {
     if (core.isImmutableArrayBuffer(t)) {
         throw new DOMException('Cannot transfer an immutable ArrayBuffer', 'DataCloneError');
     }
+
+    if (core.isUndetachableArrayBuffer(t)) {
+        throw new DOMException('Cannot transfer the buffer of a WebAssembly.Memory', 'DataCloneError');
+    }
 }
 
 /**

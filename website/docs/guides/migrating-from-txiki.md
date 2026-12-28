@@ -239,6 +239,17 @@ As in Node.js, what you pass for a global import has to match its declaration in
 
 A mutable `WebAssembly.Global` is shared: when a module changes it, JS and every other instance that imports it see the new value. In txiki.js each instance has a copy. To keep that, create a `Global` for each instance.
 
+The same goes for a `WebAssembly.Memory`: its contents, size and `maximum` stay as they are when a module imports it. In txiki.js every instance gets a new, empty memory. The instantiation throws a `LinkError` if the memory has fewer pages than the module declares, or if the module declares a maximum and that of the memory is larger or missing.
+
+`memory.buffer` cannot be transferred. `transfer()` throws a `TypeError`, and `structuredClone()` and `postMessage()` throw a `DataCloneError`. Byte streams transfer the views you give them, so you cannot read from one into the memory directly. Read into another buffer and copy the data:
+
+```js
+const reader = response.body.getReader({ mode: 'byob' });
+const { value } = await reader.read(new Uint8Array(4096));
+
+new Uint8Array(memory.buffer).set(value, offset);
+```
+
 ## Assertions
 
 `tjs:assert` is stricter than in txiki.js, so a test that passed there can fail. `equal()` and its other names, such as `deepEqual()`, compare by the rules of `deepStrictEqual()` in Node.js. They notice different contents in a `Map`, a `Set`, an `ArrayBuffer` or a `DataView`, different properties of errors and class instances, and `0` in place of `-0`.
