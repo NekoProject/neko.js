@@ -11,7 +11,7 @@ async function handleConnection(conn) {
     console.log('connection closed!');
 }
 
-const server = new PipeServerSocket(neko.args[2] || '/tmp/fooPipe');
+const server = new PipeServerSocket(neko.args[3] || '/tmp/fooPipe');
 const { readable, localAddress } = await server.opened;
 
 console.log(`Listening on ${localAddress}`);
