@@ -1,0 +1,293 @@
+Let the host number the externrefs, and tell it where they are, so that it can
+free a value that no WASM code can get at any more. WAMR gave each value a
+number that lasted as long as the instance, and looked for it in a list of all
+values of the process for each argument and result.
+
+- wasm_externref_obj2ref() and wasm_externref_ref2obj() only convert between the
+  pointers of the public API and the numbers in globals, tables and frames. The
+  host passes its number as the pointer, and NULL for a null reference. WAMR's
+  own list stays empty.
+- The host counts in how many globals and table elements each number is. It
+  stores the value of global.set itself, and is told about the elements before
+  and after they are written: by table.set, table.fill, table.copy, table.init
+  and table.grow, and by element segments, which can overwrite what an imported
+  table has. A host that adds another way to write them has to count it, too.
+
+This is a patch of its own, whose name comes after wamr-host-table.patch and
+which stays away from the lines around the changes of that one. Otherwise CMake
+doesn't recognize that as applied when it configures again: table.grow is
+counted by the interpreter for this reason, not in wasm_enlarge_table().
+
+Only the fast interpreter is changed, which is the one that we build.
+
+Upstream has no such interface.
+
+--- a/core/iwasm/common/wasm_runtime_common.c
++++ b/core/iwasm/common/wasm_runtime_common.c
+@@ -6534,94 +6534,29 @@
+     return ok;
+ }
+ 
++WASMHostExternrefs wasm_host_externrefs;
++
+ bool
+ wasm_externref_obj2ref(WASMModuleInstanceCommon *module_inst, void *extern_obj,
+                        uint32 *p_externref_idx)
+ {
+-    LookupExtObj_UserData lookup_user_data = { 0 };
+-    ExternRefMapNode *node;
+-    uint32 externref_idx;
+-
+-    /*
+-     * to catch a parameter from `wasm_application_execute_func`,
+-     * which represents a string 'null'
+-     */
+-#if UINTPTR_MAX == UINT32_MAX
+-    if ((uint32)-1 == (uintptr_t)extern_obj) {
+-#else
+-    if ((uint64)-1LL == (uintptr_t)extern_obj) {
+-#endif
+-        *p_externref_idx = NULL_REF;
+-        return true;
+-    }
+-
+-    /* in a wrapper, extern_obj could be any value */
+-    lookup_user_data.node.extern_obj = extern_obj;
+-    lookup_user_data.node.module_inst = module_inst;
+-    lookup_user_data.found = false;
+-
+-    os_mutex_lock(&externref_lock);
+-
+-    /* Lookup hashmap firstly */
+-    bh_hash_map_traverse(externref_map, lookup_extobj_callback,
+-                         (void *)&lookup_user_data);
+-    if (lookup_user_data.found) {
+-        *p_externref_idx = lookup_user_data.externref_idx;
+-        os_mutex_unlock(&externref_lock);
+-        return true;
+-    }
+-
+-    /* Not found in hashmap */
+-    if (externref_global_id == NULL_REF || externref_global_id == 0) {
+-        goto fail1;
+-    }
+-
+-    if (!(node = wasm_runtime_malloc(sizeof(ExternRefMapNode)))) {
+-        goto fail1;
+-    }
+-
+-    memset(node, 0, sizeof(ExternRefMapNode));
+-    node->extern_obj = extern_obj;
+-    node->module_inst = module_inst;
+-    node->cleanup = NULL;
+-
+-    externref_idx = externref_global_id;
+-
+-    if (!bh_hash_map_insert(externref_map, (void *)(uintptr_t)externref_idx,
+-                            (void *)node)) {
+-        goto fail2;
+-    }
+-
+-    externref_global_id++;
+-    *p_externref_idx = externref_idx;
+-    os_mutex_unlock(&externref_lock);
++    (void)module_inst;
++    *p_externref_idx =
++        extern_obj ? (uint32)(uintptr_t)extern_obj : (uint32)NULL_REF;
+     return true;
+-fail2:
+-    wasm_runtime_free(node);
+-fail1:
+-    os_mutex_unlock(&externref_lock);
+-    return false;
+ }
+ 
+ bool
+ wasm_externref_ref2obj(uint32 externref_idx, void **p_extern_obj)
+ {
+-    ExternRefMapNode *node;
+-
+-    /* catch a `ref.null` variable */
+-    if (externref_idx == NULL_REF) {
+-        *p_extern_obj = NULL;
+-        return true;
+-    }
+-
+-    os_mutex_lock(&externref_lock);
+-    node = bh_hash_map_find(externref_map, (void *)(uintptr_t)externref_idx);
+-    os_mutex_unlock(&externref_lock);
+-
+-    if (!node)
++    /* Not a reference: the value of an imported global that the host didn't
++       provide */
++    if (externref_idx == 0)
+         return false;
+ 
+-    *p_extern_obj = node->extern_obj;
++    *p_extern_obj = externref_idx == NULL_REF
++                        ? NULL
++                        : (void *)(uintptr_t)externref_idx;
+     return true;
+ }
+ 
+--- a/core/iwasm/interpreter/wasm_interp_fast.c
++++ b/core/iwasm/interpreter/wasm_interp_fast.c
+@@ -2001,7 +2001,13 @@
+                     goto got_exception;
+                 }
+ 
++#if WASM_ENABLE_GC == 0
++                wasm_release_elems(tbl_inst, elem_idx, 1);
++                tbl_inst->elems[elem_idx] = elem_val;
++                wasm_retain_elems(tbl_inst, elem_idx, 1);
++#else
+                 tbl_inst->elems[elem_idx] = elem_val;
++#endif
+                 HANDLE_OP_END();
+             }
+ 
+@@ -3669,7 +3675,11 @@
+                 addr1 = GET_OFFSET();
+                 /* clang-format off */
+ #if WASM_ENABLE_GC == 0
+-                *(int32 *)global_addr = frame_lp[addr1];
++                if (global->type == VALUE_TYPE_EXTERNREF)
++                    wasm_host_externrefs.set_global(
++                        module, (uint32 *)global_addr, frame_lp[addr1]);
++                else
++                    *(int32 *)global_addr = frame_lp[addr1];
+ #else
+                 if (!wasm_is_type_reftype(global->type))
+                     *(int32 *)global_addr = frame_lp[addr1];
+@@ -5348,7 +5358,9 @@
+ 
+                         table_elems = tbl_inst->elems + d;
+                         init_values = tbl_seg_init_values + s;
+-#if WASM_ENABLE_GC != 0
++#if WASM_ENABLE_GC == 0
++                        wasm_release_elems(tbl_inst, d, n);
++#else
+                         SYNC_ALL_TO_FRAME();
+ #endif
+                         for (i = 0; i < n; i++) {
+@@ -5379,6 +5391,9 @@
+                             }
+ #endif
+                         }
++#if WASM_ENABLE_GC == 0
++                        wasm_retain_elems(tbl_inst, d, n);
++#endif
+ 
+                         break;
+                     }
+@@ -5419,6 +5434,9 @@
+                             goto got_exception;
+                         }
+ 
++#if WASM_ENABLE_GC == 0
++                        wasm_release_elems(dst_tbl_inst, d, n);
++#endif
+                         /* if s >= d, copy from front to back */
+                         /* if s < d, copy from back to front */
+                         /* merge all together */
+@@ -5431,6 +5449,9 @@
+                                          + offsetof(WASMTableInstance, elems)
+                                          + s * sizeof(table_elem_type_t),
+                                      (uint32)(n * sizeof(table_elem_type_t)));
++#if WASM_ENABLE_GC == 0
++                        wasm_retain_elems(dst_tbl_inst, d, n);
++#endif
+                         break;
+                     }
+                     case WASM_OP_TABLE_GROW:
+@@ -5457,6 +5478,12 @@
+                             PUSH_I32(-1);
+                         }
+                         else {
++#if WASM_ENABLE_GC == 0
++                            /* It can have moved. */
++                            wasm_retain_elems(
++                                wasm_get_table_inst(module, tbl_idx),
++                                orig_tbl_sz, n);
++#endif
+                             PUSH_I32(orig_tbl_sz);
+                         }
+ 
+@@ -5501,9 +5528,17 @@
+                             goto got_exception;
+                         }
+ 
++#if WASM_ENABLE_GC == 0
++                        wasm_release_elems(tbl_inst, i, n);
++                        for (uint32 j = 0; j < n; j++) {
++                            tbl_inst->elems[i + j] = fill_val;
++                        }
++                        wasm_retain_elems(tbl_inst, i, n);
++#else
+                         for (; n != 0; i++, n--) {
+                             tbl_inst->elems[i] = fill_val;
+                         }
++#endif
+ 
+                         break;
+                     }
+--- a/core/iwasm/interpreter/wasm_runtime.c
++++ b/core/iwasm/interpreter/wasm_runtime.c
+@@ -3109,6 +3109,9 @@
+             goto fail;
+         }
+ 
++#if WASM_ENABLE_GC == 0
++        wasm_release_elems(table, (uint32)offset_value.i32, length);
++#endif
+         for (j = 0; j < length; j++) {
+             InitializerExpression *init_expr = &table_seg->init_values[j];
+             uint8 flag = init_expr->init_expr_type;
+@@ -3294,6 +3297,9 @@
+ 
+             *(table_data + offset_value.i32 + j) = (table_elem_type_t)ref;
+         }
++#if WASM_ENABLE_GC == 0
++        wasm_retain_elems(table, (uint32)offset_value.i32, length);
++#endif
+     }
+ 
+     /* Initialize the thread related data */
+--- a/core/iwasm/interpreter/wasm_runtime.h
++++ b/core/iwasm/interpreter/wasm_runtime.h
+@@ -714,6 +714,35 @@
+     return (mode & 0x3) == 0x3;
+ }
+ 
++#if WASM_ENABLE_GC == 0
++/* Provided by the host, which counts in how many globals and table elements each
++   externref is. Called while no other code can look at them. */
++typedef struct WASMHostExternrefs {
++    /* Store ref in a global of module_inst. */
++    void (*set_global)(WASMModuleInstance *module_inst, uint32 *global_addr,
++                       uint32 ref);
++    /* These elements are about to be overwritten, or have been written. */
++    void (*release_elems)(WASMTableInstance *table, uint32 start, uint32 count);
++    void (*retain_elems)(WASMTableInstance *table, uint32 start, uint32 count);
++} WASMHostExternrefs;
++
++extern WASMHostExternrefs wasm_host_externrefs;
++
++static inline void
++wasm_release_elems(WASMTableInstance *table, uint32 start, uint32 count)
++{
++    if (table->elem_type == VALUE_TYPE_EXTERNREF)
++        wasm_host_externrefs.release_elems(table, start, count);
++}
++
++static inline void
++wasm_retain_elems(WASMTableInstance *table, uint32 start, uint32 count)
++{
++    if (table->elem_type == VALUE_TYPE_EXTERNREF)
++        wasm_host_externrefs.retain_elems(table, start, count);
++}
++#endif
++
+ bool
+ wasm_enlarge_table(WASMModuleInstance *module_inst, uint32 table_idx,
+                    uint32 inc_entries, table_elem_type_t init_val);

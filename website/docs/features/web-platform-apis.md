@@ -179,7 +179,7 @@ The following are **not** currently supported:
 - **Multi-value returns from imported functions** — multi-value returns from *exported* functions work.
 - **A `memory.buffer` of 2 GiB or more** — the memory itself can grow to 4 GiB and the module can use all of it, but reading `buffer` throws a `RangeError` from 2 GiB on.
 
-A `Table` keeps every instance that has imported or exported it in memory, for as long as the table itself is in use. That includes instances whose functions are no longer in the table. If your program keeps creating instances, give them a new table from time to time.
+A `Table` of `funcref` keeps every instance that has imported or exported it in memory, for as long as the table itself is in use. That includes instances whose functions are no longer in the table. If your program keeps creating instances, give them a new table from time to time.
 
 To run WASI modules, see [`neko:wasi`](../api/neko-wasi.md).
 

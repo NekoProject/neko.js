@@ -662,8 +662,7 @@ class Table {
                 const values = table.#values;
                 const native = wasm.newTable(table.#element, values.length, table.#maximum);
 
-                // One call for equal neighbours: they are common, because of the initial value,
-                // and each call keeps an externref until the table is gone.
+                // One call for equal neighbours: they are common, because of the initial value.
                 for (let start = 0, end; start < values.length; start = end) {
                     end = start + 1;
 
