@@ -96,6 +96,18 @@ import cert from './cert.pem' with { type: 'bytes' };
 
 All three types expose their value as the `default` export.
 
+## `import.meta`
+
+| Property | Value |
+|---|---|
+| `url` | URL of the module, but only its file name in programs compiled with `neko compile` |
+| `main` | `true` in the module the program was started with, `false` in all others and in Workers |
+| `dirname` | Absolute path of the directory the module is in |
+| `basename` | File name of the module |
+| `path` | Absolute path of the module |
+
+Only modules loaded from a file have `dirname`, `basename` and `path`. In modules imported from an HTTP URL, in Workers started from a `blob:` URL and in programs compiled with [`neko compile`](standalone-executables.md), they are `undefined`. The TypeScript types declare them as `string` everywhere, as the types of Node.js do with `dirname`, so check them yourself in code that also runs there.
+
 ## Import maps
 
 [Import maps](https://github.com/WICG/import-maps) let you map bare specifiers (like `"lodash"`) to file paths or URLs. Without an import map, bare specifiers fail because they don't resolve to a file path.

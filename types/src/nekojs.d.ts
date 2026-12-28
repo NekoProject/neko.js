@@ -1503,6 +1503,25 @@ declare global {
         function setImportMap(map: ImportMap, baseDir: string): void;
     }
 
+    // TypeScript rejects a property that @types/node declares with another type or modifier, so
+    // `dirname` can't be optional here. `basename` and `path` follow it.
+    interface ImportMeta {
+        /** Whether this is the module the program was started with. Always `false` in a Worker. */
+        main: boolean;
+        /**
+         * Absolute path of the directory the module is in, with symbolic links resolved.
+         * `undefined` if the module was not loaded from a file.
+         */
+        dirname: string;
+        /** File name of the module. `undefined` if the module was not loaded from a file. */
+        basename: string;
+        /**
+         * Absolute path of the module, with symbolic links resolved. `undefined` if the module was
+         * not loaded from a file.
+         */
+        path: string;
+    }
+
     // Direct Sockets API
     // See https://wicg.github.io/direct-sockets/
 
