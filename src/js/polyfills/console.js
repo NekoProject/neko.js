@@ -70,26 +70,32 @@ function createConsole({
             return _printer('table', [ data ]);
         }
 
-        function getProperties(data) {
-            const props = [];
-            const propsS = new Set();
+        // As in Node.js, a function is shown by its properties, not as a value.
+        function isPrimitive(item) {
+            return item === null || (typeof item !== 'object' && typeof item !== 'function');
+        }
+
+        function getColumns(data) {
+            const props = new Set();
+            let hasValues = false;
 
             for (const i in data) {
-                if (typeof data[i] === 'object') {
+                if (isPrimitive(data[i])) {
+                    hasValues = true;
+                } else {
                     for (const key in data[i]) {
-                        if (!propsS.has(key)) {
-                            props.push(key);
-                            propsS.add(key);
-                        }
+                        props.add(key);
                     }
                 }
             }
 
-            return props;
+            return { properties: [ ...props ], hasValues };
         }
 
+        let hasValues = false;
+
         if (!properties) {
-            properties = getProperties(data);
+            ({ properties, hasValues } = getColumns(data));
         }
 
         function normalize(data) {
@@ -103,16 +109,26 @@ function createConsole({
             return encoder.encode(str).byteLength;
         }
 
-        function getTableData(data, properties, addIndex = true) {
+        function getTableData(data, properties, hasValues) {
             const rows = [
-                addIndex ? [ '(index)', ...properties ] : [ ...properties ]
+                [ '(index)', ...properties ]
             ];
 
+            if (hasValues) {
+                rows[0].push('Values');
+            }
+
             for (const i in data) {
-                const row = addIndex ? [ i ] : [];
+                const item = data[i];
+                const primitive = isPrimitive(item);
+                const row = [ i ];
 
                 for (const p of properties) {
-                    row.push(normalize(data[i]?.[p] || ''));
+                    row.push(!primitive && p in item ? normalize(item[p]) : '');
+                }
+
+                if (hasValues) {
+                    row.push(primitive ? normalize(item) : '');
                 }
 
                 rows.push(row);
@@ -121,7 +137,7 @@ function createConsole({
             return rows;
         }
 
-        const rows = getTableData(data, properties);
+        const rows = getTableData(data, properties, hasValues);
 
         const cols = [];
 
