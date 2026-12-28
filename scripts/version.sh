@@ -15,16 +15,31 @@ part() {
 }
 
 major="$(part MAJOR)" minor="$(part MINOR)" patch="$(part PATCH)" suffix="$(part SUFFIX)"
+current="$major.$minor.$patch$suffix"
+
+# npm drops leading zeros, so it would publish 27.01.0 as 27.1.0, and bash reads 08 as an octal number.
+number='(0|[1-9][0-9]*)'
+identifier="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+
+# Leaves the parts of the version in BASH_REMATCH.
+check() {
+    if [[ ! "$1" =~ ^$number\.$number\.$number(-$identifier(\.$identifier)*)?$ ]]; then
+        echo "not a version (YY.MM.MICRO, without leading zeros): $1" >&2
+        exit 1
+    fi
+}
 
 case "${1-}" in
     release)
-        version="$major.$minor.$patch$suffix"
+        version="$current"
         if [ "${2-}" != "$version" ]; then
             echo "cannot release ${2-}: CMakeLists.txt has version $version" >&2
             exit 1
         fi
+        check "$version"
         ;;
     snapshot)
+        check "$current"
         time="$(TZ=UTC git show -s --date=format-local:%Y%m%d%H%M%S --format=%cd HEAD)"
         commit="$(git rev-parse HEAD)"
         # The `g` keeps an all-digit hash from being a number, which semver does not let start with 0.
@@ -32,10 +47,7 @@ case "${1-}" in
         ;;
     set)
         version="${2-}"
-        if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "not a version: $version" >&2
-            exit 1
-        fi
+        check "$version"
         sed -E \
             -e "s/^(set\(TJS__VERSION_MAJOR) .*/\1 ${BASH_REMATCH[1]})/" \
             -e "s/^(set\(TJS__VERSION_MINOR) .*/\1 ${BASH_REMATCH[2]})/" \
