@@ -83,10 +83,10 @@
 
           buildFlags = [ "tjs-cli" ];
 
-          # CMakeLists.txt has no install() rules.
+          # The default `make install` would build the test libraries first.
           installPhase = ''
             runHook preInstall
-            install -Dm755 neko -t $out/bin
+            cmake --install .
             runHook postInstall
           '';
 

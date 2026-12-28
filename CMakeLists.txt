@@ -224,6 +224,8 @@ elseif(WIN32)
     target_link_options(tjs-cli PRIVATE "-Wl,--stack,8388608")
 endif()
 
+install(TARGETS tjs-cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
 if(BUILD_WITH_STRIP AND CMAKE_STRIP)
     add_custom_command(TARGET tjs-cli POST_BUILD
         COMMAND ${CMAKE_STRIP} $<TARGET_FILE:tjs-cli>

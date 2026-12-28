@@ -211,10 +211,9 @@ let
 
       ninjaFlags = [ "tjs-cli" "ffi-test" "sqlite-test" ];
 
-      # CMakeLists.txt has no install() rules.
       installPhase = ''
         runHook preInstall
-        install -Dm755 neko${exe} -t $out/bin
+        cmake --install .
         install -Dm755 lib{ffi,sqlite}-test.${sharedLibrary} -t $testlibs
         runHook postInstall
       '';
