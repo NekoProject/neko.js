@@ -380,6 +380,96 @@ static inline void tjs__normalize_pathsep(char *name) {
 #endif
 }
 
+/* Whether a name is a path. URLs and the names of builtin modules start with a scheme. */
+bool tjs__is_module_path(const char *name) {
+    size_t len = strcspn(name, ":/" TJS__PATHSEP_STR);
+
+    /* C: is a drive. */
+    return name[len] != ':' || len == 1;
+}
+
+/* The length of what '..' can't remove: '/', and on Windows also 'C:\', 'C:' and '\\server\share\'. */
+static size_t tjs__path_root_len(const char *path) {
+    size_t len = 0;
+
+#if defined(_WIN32)
+    if (path[0] == TJS__PATHSEP && path[1] == TJS__PATHSEP) {
+        len = 2 + strcspn(path + 2, TJS__PATHSEP_STR);
+        if (path[len]) {
+            len++;
+        }
+        len += strcspn(path + len, TJS__PATHSEP_STR);
+    } else if (path[0] && path[1] == ':') {
+        len = 2;
+    }
+#endif
+
+    return path[len] == TJS__PATHSEP ? len + 1 : len;
+}
+
+/* QuickJS caches modules by name, so all paths of a file have to become the same one. As in
+ * Node, x/.. goes away without a look at the disk, where x can be a symlink or missing. */
+void tjs__normalize_module_path(char *path) {
+    if (!path[0]) {
+        return;
+    }
+
+    tjs__normalize_pathsep(path);
+
+    size_t root_len = tjs__path_root_len(path);
+    bool rooted = root_len > 0 && path[root_len - 1] == TJS__PATHSEP;
+    char *start = path + root_len;
+    char *in = start, *out = start;
+    char *floor = start; /* the end of the leading '..' that have to stay */
+    char *first = start; /* where the first segment that stays was */
+    bool is_dir = false;
+
+    while (*in) {
+        size_t len = strcspn(in, TJS__PATHSEP_STR);
+        bool is_dot = len == 0 || (len == 1 && in[0] == '.');
+        bool is_dotdot = len == 2 && in[0] == '.' && in[1] == '.';
+
+        if (is_dotdot && out > floor) {
+            do {
+                out--;
+            } while (out > floor && *out != TJS__PATHSEP);
+        } else if (!is_dot && !(is_dotdot && rooted)) {
+            if (out == start) {
+                first = in;
+            } else {
+                *out++ = TJS__PATHSEP;
+            }
+            memmove(out, in, len);
+            out += len;
+            if (is_dotdot) {
+                floor = out;
+            }
+        }
+
+        in += len;
+        is_dir = is_dot || is_dotdot || *in;
+        if (*in) {
+            in++;
+        }
+    }
+
+    /* once.js/ and once.js/. must not load once.js. */
+    if (is_dir && out > floor) {
+        *out++ = TJS__PATHSEP;
+    }
+    if (out == path) {
+        *out++ = '.';
+    }
+    *out = '\0';
+
+    /* ./tjs:x and x/../http://host are files, not what they look like without the start. */
+    if (root_len == 0 && first > start && path[strcspn(path, ":" TJS__PATHSEP_STR)] == ':') {
+        memmove(path + 2, path, out - path + 1);
+        path[0] = '.';
+        path[1] = TJS__PATHSEP;
+    }
+}
+
 bool tjs__is_file_url(const char *s) {
     return strncasecmp(s, "file://", 7) == 0;
 }
@@ -457,12 +547,8 @@ char *tjs__file_url_to_path(JSContext *ctx, const char *url) {
     if (out[0] == '/' && tjs__is_drive_letter(out + 1)) {
         memmove(out, out + 1, strlen(out));
     }
-    for (q = out; *q; q++) {
-        if (*q == '/') {
-            *q = '\\';
-        }
-    }
 #endif
+    tjs__normalize_module_path(out);
 
     return out;
 }
@@ -486,10 +572,9 @@ static char *tjs__http_module_name(JSContext *ctx, const char *url, const char *
 
 /* The name of a module whose specifier is not relative. QuickJS caches modules by it,
  * so all specifiers of a module have to become the same one: file: URLs become native
- * paths, paths get native separators, and neko:x becomes tjs:x. */
+ * paths, paths are normalized, and neko:x becomes tjs:x. */
 static char *tjs__module_name(JSContext *ctx, const char *name) {
     static const char neko_prefix[] = "neko:";
-    const char *colon;
     char *ret;
 
     if (tjs__is_file_url(name)) {
@@ -508,11 +593,8 @@ static char *tjs__module_name(JSContext *ctx, const char *name) {
     }
 
     ret = js_strdup(ctx, name);
-
-    /* Only a drive letter has a colon in a path. */
-    colon = strchr(name, ':');
-    if (ret && (!colon || colon == name + 1)) {
-        tjs__normalize_pathsep(ret);
+    if (ret && tjs__is_module_path(ret)) {
+        tjs__normalize_module_path(ret);
     }
 
     return ret;
@@ -528,8 +610,6 @@ static void tjs__throw_internal_module(JSContext *ctx, const char *name) {
 
 static char *tjs__resolve_module(JSContext *ctx, const char *base_name, const char *name, void *opaque) {
     char *filename, *p;
-    const char *r;
-    bool rooted;
 
     /* Modules under the tjs:internal/ namespace are only importable from
      * other tjs: modules (the bundled polyfills/bootstrap/run-main/
@@ -592,7 +672,7 @@ static char *tjs__resolve_module(JSContext *ctx, const char *base_name, const ch
         return tjs__http_module_name(ctx, name, base_name);
     }
 
-    int filename_size = strlen(base_name) + 1 + strlen(name) + 1;
+    int filename_size = strlen(base_name) + strlen(name) + 1;
     filename = js_malloc(ctx, filename_size);
     if (!filename) {
         return NULL;
@@ -600,56 +680,10 @@ static char *tjs__resolve_module(JSContext *ctx, const char *base_name, const ch
     tjs__pstrcpy(filename, filename_size, base_name);
     /* The importer can have posix separators on Windows too, e.g. in a name given to compile(). */
     tjs__normalize_pathsep(filename);
-    rooted = filename[0] == TJS__PATHSEP;
     p = strrchr(filename, TJS__PATHSEP);
-    *(p ? p : filename) = '\0';
-
-    /* we only normalize the leading '..' or '.' */
-    r = name;
-    for (;;) {
-        if (r[0] == '.' && r[1] == TJS__PATHSEP_POSIX) {
-            r += 2;
-        } else if (r[0] == '.' && r[1] == '.' && r[2] == TJS__PATHSEP_POSIX) {
-            /* remove the last path element of filename, except if "."
-               or ".." */
-            if (filename[0] == '\0') {
-                break;
-            }
-            p = strrchr(filename, TJS__PATHSEP);
-            if (!p) {
-                p = filename;
-            } else {
-                p++;
-            }
-            if (!strcmp(p, ".") || !strcmp(p, "..")) {
-                break;
-            }
-            if (p > filename) {
-                p--;
-            }
-            *p = '\0';
-            r += 3;
-        } else {
-            break;
-        }
-    }
-    if (filename[0] != '\0' || rooted) {
-        tjs__pstrcat(filename, filename_size, TJS__PATHSEP_STR);
-    }
-    tjs__pstrcat(filename, filename_size, r);
-
-    /* './tjs:internal/x' in code without a file, e.g. from `neko eval`, ends up here,
-     * because the importer's name has no directory to put in front. */
-    if (tjs__is_internal_module(filename)) {
-        tjs__throw_internal_module(ctx, filename);
-        js_free(ctx, filename);
-        return NULL;
-    }
-
-    /* Re-normalize the path. The name part will have posix style paths, so
-     * normalize it to the platform native separator.
-     */
-    tjs__normalize_pathsep(filename);
+    *(p ? p + 1 : filename) = '\0';
+    tjs__pstrcat(filename, filename_size, name);
+    tjs__normalize_module_path(filename);
 
     return filename;
 }
