@@ -1150,8 +1150,13 @@ declare global {
         function createConsole(opts: {
             /** function to print messages to somewhere, see https://console.spec.whatwg.org/#printer */
             printer: (logLevel: string, args: unknown[], options: ConsolePrinterOptions) => void,
-            /** function to handle normal log messages, see https://console.spec.whatwg.org/#logger */
-            logger?: (logLevel: string, args: unknown[], options: ConsolePrinterOptions) => void,
+            /**
+            * function to handle normal log messages, see https://console.spec.whatwg.org/#logger
+            *
+            * `options` is only passed for warnings of the console itself, such as an unknown timer. The
+            * indentation is only passed to `printer`.
+            */
+            logger?: (logLevel: string, args: unknown[], options?: { isWarn?: boolean }) => void,
             /** function to clear the console, e.g. send the ASCII ctrl character */
             clearConsole?: () => void,
             /** format given values, either by using a format string as first param or otherwise display values in a well readable format, see https://console.spec.whatwg.org/#formatter */
