@@ -146,6 +146,16 @@ static TJSUdp *tjs_udp_get(JSContext *ctx, JSValue obj) {
     return JS_GetOpaque2(ctx, obj, tjs__class_id(ctx, TJS_CLASS_UDP));
 }
 
+/* For whatever needs a socket: libuv opens a new one for a closed handle, and nothing closes that. */
+static TJSUdp *tjs_udp_get_open(JSContext *ctx, JSValue obj) {
+    TJSUdp *u = tjs_udp_get(ctx, obj);
+    if (u && uv_is_closing((uv_handle_t *) &u->udp)) {
+        JS_ThrowPlainError(ctx, "socket is closed");
+        return NULL;
+    }
+    return u;
+}
+
 static JSValue tjs_udp_callback_get(JSContext *ctx, JSValue this_val, int magic) {
     TJSUdp *u = tjs_udp_get(ctx, this_val);
     if (!u) {
@@ -229,7 +239,7 @@ static void uv__udp_recv_cb(uv_udp_t *handle,
 }
 
 static JSValue tjs_udp_start_recv(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSUdp *u = tjs_udp_get(ctx, this_val);
+    TJSUdp *u = tjs_udp_get_open(ctx, this_val);
     if (!u) {
         return JS_EXCEPTION;
     }
@@ -284,7 +294,7 @@ static void uv__udp_send_cb(uv_udp_send_t *req, int status) {
 }
 
 static JSValue tjs_udp_send(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSUdp *u = tjs_udp_get(ctx, this_val);
+    TJSUdp *u = tjs_udp_get_open(ctx, this_val);
     if (!u) {
         return JS_EXCEPTION;
     }
@@ -441,7 +451,7 @@ static JSValue tjs_udp_getsockpeername(JSContext *ctx, JSValue this_val, int arg
 }
 
 static JSValue tjs_udp_connect(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSUdp *u = tjs_udp_get(ctx, this_val);
+    TJSUdp *u = tjs_udp_get_open(ctx, this_val);
     if (!u) {
         return JS_EXCEPTION;
     }
@@ -462,7 +472,7 @@ static JSValue tjs_udp_connect(JSContext *ctx, JSValue this_val, int argc, JSVal
 }
 
 static JSValue tjs_udp_bind(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSUdp *u = tjs_udp_get(ctx, this_val);
+    TJSUdp *u = tjs_udp_get_open(ctx, this_val);
     if (!u) {
         return JS_EXCEPTION;
     }
@@ -488,7 +498,7 @@ static JSValue tjs_udp_bind(JSContext *ctx, JSValue this_val, int argc, JSValue 
 }
 
 static JSValue tjs_udp_set_membership(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSUdp *u = tjs_udp_get(ctx, this_val);
+    TJSUdp *u = tjs_udp_get_open(ctx, this_val);
     if (!u) {
         return JS_EXCEPTION;
     }
@@ -527,7 +537,7 @@ static JSValue tjs_udp_set_membership(JSContext *ctx, JSValue this_val, int argc
 }
 
 static JSValue tjs_udp_set_multicast_loop(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSUdp *u = tjs_udp_get(ctx, this_val);
+    TJSUdp *u = tjs_udp_get_open(ctx, this_val);
     if (!u) {
         return JS_EXCEPTION;
     }
@@ -542,7 +552,7 @@ static JSValue tjs_udp_set_multicast_loop(JSContext *ctx, JSValue this_val, int 
 }
 
 static JSValue tjs_udp_set_broadcast(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSUdp *u = tjs_udp_get(ctx, this_val);
+    TJSUdp *u = tjs_udp_get_open(ctx, this_val);
     if (!u) {
         return JS_EXCEPTION;
     }
@@ -557,7 +567,7 @@ static JSValue tjs_udp_set_broadcast(JSContext *ctx, JSValue this_val, int argc,
 }
 
 static JSValue tjs_udp_set_multicast_ttl(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSUdp *u = tjs_udp_get(ctx, this_val);
+    TJSUdp *u = tjs_udp_get_open(ctx, this_val);
     if (!u) {
         return JS_EXCEPTION;
     }
@@ -576,7 +586,7 @@ static JSValue tjs_udp_set_multicast_ttl(JSContext *ctx, JSValue this_val, int a
 }
 
 static JSValue tjs_udp_set_multicast_interface(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    TJSUdp *u = tjs_udp_get(ctx, this_val);
+    TJSUdp *u = tjs_udp_get_open(ctx, this_val);
     if (!u) {
         return JS_EXCEPTION;
     }

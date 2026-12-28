@@ -145,6 +145,12 @@ export class UDPSocket {
 
         return new WritableStream({
             write: async (chunk, controller) => {
+                // Outside of the try block, which reports an error only through
+                // the stream and lets this write succeed.
+                if (!this.#active) {
+                    throw new Error('socket is closed');
+                }
+
                 try {
                     let addr;
 
