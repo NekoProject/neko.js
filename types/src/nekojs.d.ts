@@ -1244,8 +1244,11 @@ declare global {
         interface WebSocketHandlers {
             /** Called when a WebSocket connection is established. */
             open?(ws: ServerWebSocket): void;
-            /** Called when a message is received. */
-            message?(ws: ServerWebSocket, data: string): void;
+            /**
+             * Called when a message is received. `data` is a string for a text message and an
+             * `ArrayBuffer` for a binary one.
+             */
+            message?(ws: ServerWebSocket, data: string | ArrayBuffer): void;
             /**
              * Called when the WebSocket connection is closed. `code` and `reason` are what the
              * client's Close frame says, whoever closed the connection. The code is `1005` if the
@@ -1267,7 +1270,7 @@ declare global {
             /** Send a text message. */
             sendText(data: string): void;
             /** Send a binary message. */
-            sendBinary(data: Uint8Array): void;
+            sendBinary(data: ArrayBuffer | Uint8Array): void;
             /**
              * Close the connection, after the messages sent so far. A client that takes none of
              * them, or does not answer, for 15 seconds is cut off.

@@ -118,9 +118,11 @@ The connection object passed to the handlers exposes:
 | Member | Description |
 |--------|-------------|
 | `ws.sendText(string)` | Send a text message |
-| `ws.sendBinary(Uint8Array)` | Send a binary message |
+| `ws.sendBinary(data)` | Send a binary message, given as an `ArrayBuffer` or a `Uint8Array` |
 | `ws.close(code?, reason?)` | Close the connection, after the messages sent so far. The code is `1000` by default |
 | `ws.data` | Arbitrary data associated at upgrade time via `server.upgrade(request, { data })` |
+
+The `message` handler gets a string for a text message and an `ArrayBuffer` for a binary one, which `ws.sendBinary()` can send back as it is. Check `typeof data === 'string'` before using it as text, because the client decides which kind it sends.
 
 The `close` handler gets the code and the reason that the client's Close frame has, also when it is the answer to `ws.close()`. The code is `1005` if the frame has none, and `1006` if the connection ended without a Close frame.
 
