@@ -1449,7 +1449,12 @@ static void tjs__ecdsa_verify_work_cb(uv_work_t *req) {
     }
 
     /* Read r and s from signature (IEEE P1363: r || s). */
-    int key_size = curve_byte_sizes[vr->curve];
+    size_t key_size = curve_byte_sizes[vr->curve];
+    if (vr->sig_ref.size != 2 * key_size) {
+        vr->r = MBEDTLS_ERR_ECP_VERIFY_FAILED;
+        goto cleanup;
+    }
+
     ret = mbedtls_mpi_read_binary(&r_mpi, vr->sig_ref.data, key_size);
     if (ret != 0) {
         vr->r = ret;
@@ -1545,11 +1550,6 @@ static JSValue tjs_webcrypto_ecdsa_verify(JSContext *ctx, JSValue this_val, int 
     }
 
     if (tjs_buf_ref_get(ctx, argv[3], &vr->sig_ref) != 0) {
-        goto fail;
-    }
-
-    if (vr->sig_ref.size < (size_t) (2 * curve_byte_sizes[vr->curve])) {
-        JS_ThrowTypeError(ctx, "signature too short for curve");
         goto fail;
     }
 
@@ -2070,6 +2070,12 @@ static void tjs__rsa_oaep_decrypt_work_cb(uv_work_t *req) {
     mbedtls_rsa_context *rsa = mbedtls_pk_rsa(pk);
     mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V21, digest_to_md_type[dr->hash_type]);
 
+    /* mbedtls does not know the length of the input, it always reads as many bytes as the modulus has. */
+    if (dr->data_ref.size != mbedtls_rsa_get_len(rsa)) {
+        ret = MBEDTLS_ERR_RSA_BAD_INPUT_DATA;
+        goto cleanup;
+    }
+
     dr->output_alloc = mbedtls_rsa_get_len(rsa);
     dr->output = tjs__malloc(dr->output_alloc);
     if (!dr->output) {
@@ -2399,6 +2405,12 @@ static void tjs__rsa_verify_work_cb(uv_work_t *req) {
     }
 
     mbedtls_rsa_context *rsa = mbedtls_pk_rsa(pk);
+
+    /* mbedtls does not know the length of the signature, it always reads as many bytes as the modulus has. */
+    if (vr->sig_ref.size != mbedtls_rsa_get_len(rsa)) {
+        ret = MBEDTLS_ERR_RSA_VERIFY_FAILED;
+        goto cleanup;
+    }
 
     if (vr->padding_mode == RSA_PADDING_PSS) {
         mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V21, md_type);
