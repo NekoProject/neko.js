@@ -1,0 +1,34 @@
+Find the end of the main thread's stack with musl. pthread_getattr_np() only
+reports the part that is mapped by then, about 130 KB, although the kernel
+enlarges it up to the limit. WAMR took that for the whole stack: functions of a
+module failed with "native stack overflow" when JS called them from a recursion
+of 90 calls, and instances could hardly call each other.
+
+glibc and bionic report the whole stack.
+
+diff --git a/core/shared/platform/common/posix/posix_thread.c b/core/shared/platform/common/posix/posix_thread.c
+index 80b7d65..a3437ba 100644
+--- a/core/shared/platform/common/posix/posix_thread.c
++++ b/core/shared/platform/common/posix/posix_thread.c
+@@ -452,6 +452,21 @@ os_thread_get_stack_boundary()
+         pthread_attr_getstack(&attr, (void **)&addr, &stack_size);
+         pthread_attr_getguardsize(&attr, &guard_size);
+         pthread_attr_destroy(&attr);
++#if !defined(__GLIBC__) && !defined(__BIONIC__)
++        if (getpid() == gettid()) {
++            struct rlimit limit;
++            size_t usable = max_stack_size;
++
++            if (getrlimit(RLIMIT_STACK, &limit) == 0
++                && limit.rlim_cur < max_stack_size)
++                usable = (size_t)limit.rlim_cur;
++            /* The arguments and the environment are above the start of the
++               stack that musl reports. The kernel lets them have a quarter. */
++            usable -= usable / 4;
++            addr = addr + stack_size - usable;
++            stack_size = usable;
++        }
++#endif
+         if (stack_size > max_stack_size)
+             addr = addr + stack_size - max_stack_size;
+         addr += guard_size;
