@@ -36,6 +36,7 @@
 #include "wasm_runtime.h"
 
 #define TJS__WASM_MAX_ARGS       32
+#define TJS__WASM_STACK_ARGS     32
 #define TJS__WASM_ERROR_BUF_SIZE 256
 
 /* Guards WAMR's process-global native symbol list, which WAMR itself does not
@@ -1209,9 +1210,18 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
     uint32_t param_count = wasm_func_type_get_param_count(func_type);
     uint32_t result_count = wasm_func_type_get_result_count(func_type);
 
-    /* Convert WASM args to JS values */
-    JSValue js_args[TJS__WASM_MAX_ARGS];
-    for (uint32_t i = 0; i < param_count && i < TJS__WASM_MAX_ARGS; i++) {
+    JSValue ret = JS_EXCEPTION;
+
+    /* Convert WASM args to JS values. The module decides how many there are. */
+    JSValue stack_args[TJS__WASM_STACK_ARGS];
+    JSValue *js_args = stack_args;
+    if (param_count > countof(stack_args)) {
+        js_args = js_malloc(ctx, sizeof(*js_args) * param_count);
+        if (!js_args) {
+            goto exception;
+        }
+    }
+    for (uint32_t i = 0; i < param_count; i++) {
         wasm_valkind_t kind = wasm_func_type_get_param_valkind(func_type, i);
         wasm_val_t val;
         val.kind = kind;
@@ -1249,11 +1259,14 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
 
     /* Call the JS function */
     JSValue global_obj = JS_GetGlobalObject(ctx);
-    JSValue ret = JS_Call(ctx, func, global_obj, param_count, js_args);
+    ret = JS_Call(ctx, func, global_obj, param_count, js_args);
     JS_FreeValue(ctx, global_obj);
 
     for (uint32_t i = 0; i < param_count; i++) {
         JS_FreeValue(ctx, js_args[i]);
+    }
+    if (js_args != stack_args) {
+        js_free(ctx, js_args);
     }
 
     if (JS_IsException(ret)) {
