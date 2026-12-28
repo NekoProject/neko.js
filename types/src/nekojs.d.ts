@@ -1506,7 +1506,10 @@ declare global {
     // TypeScript rejects a property that @types/node declares with another type or modifier, so
     // `dirname` can't be optional here. `basename` and `path` follow it.
     interface ImportMeta {
-        /** Whether this is the module the program was started with. Always `false` in a Worker. */
+        /**
+         * Whether this is the module the program was started with. Always `false` in a Worker, and
+         * in the file given to `neko serve`.
+         */
         main: boolean;
         /**
          * Absolute path of the directory the module is in, with symbolic links resolved.
