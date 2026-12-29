@@ -344,7 +344,11 @@ In code that you pass to `eval()`, a function can't have the name of an earlier 
 
 A block can't declare a name with `var` and again with `let`, `const`, `class` or `function`. This applies to all code, also in functions. txiki.js runs it if the name also has a `var` before the block, or is a parameter: `var x; { var x; let x; }`
 
+In any function, `let`, `const` and `class` can't have the name of a parameter that is destructured: `function f({ x }) { let x; }`
+
 Rename one of the two. In a block, you can also write `let` instead of `var` if only the block uses the variable.
+
+A function in a block doesn't replace a destructured parameter with the same name: in `function f({ x }) { { function x() {} } return x; }`, `f({ x: 3 })` returns `3`. In txiki.js, it returns the function.
 
 Outside of blocks, a function with a label is declared like one without, as in Node.js: after `x = 1; l: function x() {}`, `x` is `1`. In txiki.js, `x` is the function if you run this code with `tjs eval`.
 

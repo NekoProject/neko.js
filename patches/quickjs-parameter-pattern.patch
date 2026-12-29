@@ -1,0 +1,68 @@
+Treat the names in a destructured parameter like those of other parameters. They are
+variables of the function instead of arguments, so the checks for parameter names
+missed them:
+
+- `function f({ x }) { let x; }` ran although it is a syntax error, also with `const`,
+  `class` or `using`
+- in `function f({ x }) { { function x() {} } return x; }`, the function in the block
+  replaced the value of the parameter. A function in a block only becomes a variable
+  of the function around it if no parameter has that name (annex B.3.2.1 of the
+  specification)
+
+Upstream has the same bugs (2605c2af).
+
+diff --git a/quickjs.c b/quickjs.c
+index d39e74b..fe01586 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -22360,6 +22360,8 @@ typedef struct JSFunctionDef {
+     uint32_t *vars_htab; // indexes into vars[]
+     int var_size; /* allocated size for vars[] */
+     int var_count;
++    int param_var_count; /* number of entries of vars[] that the parameter
++                            list added, 0 while it is parsed */
+     JSVarDef *args;
+     int arg_size; /* allocated size for args[] */
+     int arg_count; /* number of arguments */
+@@ -24323,6 +24325,15 @@ not_found:
+     return find_arg(ctx, fd, name);
+ }
+ 
++/* Unlike find_arg(), it also finds the names in a destructuring pattern, which
++   are not in args[]. Only valid in the function body. */
++static bool is_parameter_name(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
++{
++    int idx = find_var(ctx, fd, name);
++
++    return idx >= 0 && ((idx & ARGUMENT_VAR_OFFSET) || idx < fd->param_var_count);
++}
++
+ /* find a variable declaration in a given scope */
+ static int find_var_in_scope(JSContext *ctx, JSFunctionDef *fd,
+                              JSAtom name, int scope_level)
+@@ -24674,7 +24685,7 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+         if (var_def_type != JS_VAR_DEF_FUNCTION_DECL &&
+             var_def_type != JS_VAR_DEF_NEW_FUNCTION_DECL &&
+             fd->scope_level == fd->body_scope &&
+-            find_arg(ctx, fd, name) >= 0) {
++            is_parameter_name(ctx, fd, name)) {
+             /* lexical variable redefines a parameter name */
+             return js_parse_error(s, "invalid redefinition of parameter name");
+         }
+@@ -37661,7 +37672,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+         if (!fd->is_strict_mode
+         && func_kind == JS_FUNC_NORMAL
+         &&  find_lexical_decl(ctx, fd, func_name, fd->scope_first, false) < 0
+-        &&  !((func_idx = find_var(ctx, fd, func_name)) >= 0 && (func_idx & ARGUMENT_VAR_OFFSET))
++        &&  !is_parameter_name(ctx, fd, func_name)
+         &&  !(func_name == JS_ATOM_arguments && fd->has_arguments_binding)) {
+             create_func_var = true;
+         }
+@@ -37946,6 +37957,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+         fd->scope_level = 0;
+         fd->scope_first = fd->scopes[fd->scope_level].first;
+     }
++    fd->param_var_count = fd->var_count;
+ 
+     if (next_token(s))
+         goto fail;
