@@ -43,12 +43,12 @@ assert.eq(typeof bigVal, 'bigint', 'i64 global returns BigInt');
 assert.eq(bigVal, 9007199254740993n, 'i64 initial value');
 
 exports.g_i64_mut.value = 42n;
-assert.eq(exports.g_i64_mut.value, 42, 'i64 set with BigInt');
-assert.eq(exports.get_i64_mut(), 42, 'i64 WASM sees BigInt set');
+assert.eq(exports.g_i64_mut.value, 42n, 'i64 set with BigInt');
+assert.eq(exports.get_i64_mut(), 42n, 'i64 WASM sees BigInt set');
 
 // i64: set with small number (auto-converted).
 exports.g_i64_mut.value = 123;
-assert.eq(exports.get_i64_mut(), 123, 'i64 set with small number');
+assert.eq(exports.get_i64_mut(), 123n, 'i64 set with small number');
 
 // f64 mutable global.
 exports.g_f64_mut.value = 2.718;

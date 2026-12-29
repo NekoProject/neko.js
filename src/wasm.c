@@ -754,11 +754,7 @@ static JSValue tjs__wasm_val_to_js(JSContext *ctx, const wasm_val_t *val) {
         case WASM_I32:
             return JS_NewInt32(ctx, val->of.i32);
         case WASM_I64:
-            if (val->of.i64 == (int32_t) val->of.i64) {
-                return JS_NewInt32(ctx, (int32_t) val->of.i64);
-            } else {
-                return JS_NewBigInt64(ctx, val->of.i64);
-            }
+            return JS_NewBigInt64(ctx, val->of.i64);
         case WASM_F32:
             return JS_NewFloat64(ctx, (double) val->of.f32);
         case WASM_F64:
@@ -1230,7 +1226,8 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
             }
             case WASM_I64: {
                 int64_t i64;
-                /* JS gets a small i64 as a Number, so it can return one. */
+                /* Not in Node.js, but functions written for txiki.js return one: there, a
+                 * small i64 is a Number. */
                 if (JS_IsNumber(ret)) {
                     int32_t i32;
                     JS_ToInt32(ctx, &i32, ret);
@@ -2681,10 +2678,6 @@ static JSValue tjs_wasm_getglobal(JSContext *ctx, JSValue this_val, int argc, JS
         default: {
             wasm_val_t val = { .kind = tjs__wasm_value_type(g->global->type)->kind };
             memcpy(&val.of, data, wasm_value_type_size(g->global->type));
-            /* Always a BigInt, as before the Global was imported. */
-            if (g->host && val.kind == WASM_I64) {
-                return JS_NewBigInt64(ctx, val.of.i64);
-            }
             return tjs__wasm_val_to_js(ctx, &val);
         }
     }

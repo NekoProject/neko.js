@@ -44,8 +44,7 @@ for (const [ type, mutable ] of declarations) {
 for (const type of [ 'i32', 'i64', 'f32', 'f64' ]) {
     const [ right, wrong ] = type === 'i64' ? [ 3n, 3 ] : [ 3, 3n ];
 
-    // The value of a small i64 that a module exports is a Number.
-    assert.eq(Number(link(moduleFor(type, false), right)), 3, `${typeof right} for ${type}`);
+    assert.eq(link(moduleFor(type, false), right), right, `${typeof right} for ${type}`);
     assert.throws(() => link(moduleFor(type, false), wrong), WebAssembly.LinkError, `${typeof wrong} for ${type}`);
 }
 

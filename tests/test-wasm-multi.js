@@ -7,6 +7,6 @@ const { exports } = instance;
 
 const v = exports.round_trip_many(1, 5, 42);
 assert.ok(Array.isArray(v), 'return value is an array');
-assert.eq(v[0], 1, '1st arg matches');
-assert.eq(v[1], 5, '2nd arg matches');
-assert.eq(v[2], 42, '3rd arg matches');
+assert.eq(v[0], 1n, '1st arg matches');
+assert.eq(v[1], 5n, '2nd arg matches');
+assert.eq(v[2], 42n, '3rd arg matches');

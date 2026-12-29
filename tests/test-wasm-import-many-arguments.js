@@ -34,7 +34,7 @@ const section = (id, items) => {
 const name = s => vector([ ...encoder.encode(s) ]);
 
 // The type, the constant and the value of argument n. All values differ, and an i64
-// is too large for a Number.
+// needs more than 32 bits.
 const kinds = [
     n => [ 127, [ 65, ...signed(BigInt(-1 - n)) ], -1 - n ],
     n => [ 126, [ 66, ...signed(2n ** 40n + BigInt(n)) ], 2n ** 40n + BigInt(n) ],

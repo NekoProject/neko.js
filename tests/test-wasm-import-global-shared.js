@@ -46,15 +46,13 @@ for (const [ type, list ] of Object.entries(values)) {
         assert.is(g.value, first, `${type}: ${first} before it is imported`);
 
         const { get, set } = await link(type, g);
-        // The result of a function is a Number if it is a small i64.
-        const read = () => type === 'i64' ? BigInt(get()) : get();
 
         assert.is(g.value, first, `${type}: ${first} after it is imported`);
-        assert.is(read(), first, `${type}: the module starts with ${first}`);
+        assert.is(get(), first, `${type}: the module starts with ${first}`);
 
         for (const value of list) {
             g.value = value;
-            assert.is(read(), value, `${type}: the module reads ${value}`);
+            assert.is(get(), value, `${type}: the module reads ${value}`);
             assert.is(g.value, value, `${type}: JS reads back ${value}`);
         }
 
