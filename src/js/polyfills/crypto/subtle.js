@@ -82,6 +82,30 @@ function normalizeLength(length) {
     return number;
 }
 
+// In the order in which `key.usages` lists them.
+const recognizedUsages = [
+    'encrypt', 'decrypt', 'sign', 'verify', 'deriveKey', 'deriveBits', 'wrapKey', 'unwrapKey',
+];
+
+function normalizeUsages(usages) {
+    const given = [ ...usages ].map(String);
+
+    for (const usage of given) {
+        if (!recognizedUsages.includes(usage)) {
+            throw new TypeError(`Unrecognized key usage: ${usage}`);
+        }
+    }
+
+    return recognizedUsages.filter(usage => given.includes(usage));
+}
+
+// The standard checks this last, so that any other mistake is the one reported.
+function requireUsages(key) {
+    if (key.type !== 'public' && key.usages.length === 0) {
+        throw new DOMException(`Usages cannot be empty for a ${key.type} key`, 'SyntaxError');
+    }
+}
+
 const kCtor = Symbol('kCtor');
 
 export class SubtleCrypto {
@@ -187,7 +211,7 @@ export class SubtleCrypto {
     async deriveKey(algorithm, baseKey, derivedKeyType, extractable, keyUsages) {
         algorithm = normalizeAlgorithm(algorithm);
         derivedKeyType = normalizeAlgorithm(derivedKeyType);
-        keyUsages = [ ...keyUsages ];
+        keyUsages = normalizeUsages(keyUsages);
 
         let length;
 
@@ -246,61 +270,86 @@ export class SubtleCrypto {
 
     async generateKey(algorithm, extractable, keyUsages) {
         algorithm = normalizeAlgorithm(algorithm);
-        keyUsages = [ ...keyUsages ];
+        keyUsages = normalizeUsages(keyUsages);
+
+        let result;
 
         switch (algorithm.name) {
             case 'HMAC':
-                return hmacGenerateKey(algorithm, extractable, keyUsages);
+                result = await hmacGenerateKey(algorithm, extractable, keyUsages);
+                break;
             case 'AES-CBC':
             case 'AES-CTR':
             case 'AES-GCM':
             case 'AES-KW':
-                return aesGenerateKey(algorithm, extractable, keyUsages);
+                result = await aesGenerateKey(algorithm, extractable, keyUsages);
+                break;
             case 'ECDSA':
             case 'ECDH':
-                return ecGenerateKey(algorithm, extractable, keyUsages);
+                result = await ecGenerateKey(algorithm, extractable, keyUsages);
+                break;
             case 'Ed25519':
-                return ed25519GenerateKey(algorithm, extractable, keyUsages);
+                result = await ed25519GenerateKey(algorithm, extractable, keyUsages);
+                break;
             case 'X25519':
-                return x25519GenerateKey(algorithm, extractable, keyUsages);
+                result = await x25519GenerateKey(algorithm, extractable, keyUsages);
+                break;
             case 'RSA-OAEP':
             case 'RSA-PSS':
             case 'RSASSA-PKCS1-v1_5':
-                return rsaGenerateKey(algorithm, extractable, keyUsages);
+                result = await rsaGenerateKey(algorithm, extractable, keyUsages);
+                break;
             default:
                 throw new DOMException(`Unrecognized algorithm name: ${algorithm.name}`, 'NotSupportedError');
         }
+
+        requireUsages(result.privateKey ?? result);
+
+        return result;
     }
 
     async importKey(format, keyData, algorithm, extractable, keyUsages) {
         algorithm = normalizeAlgorithm(algorithm);
-        keyUsages = [ ...keyUsages ];
+        keyUsages = normalizeUsages(keyUsages);
+
+        let key;
 
         switch (algorithm.name) {
             case 'HMAC':
-                return hmacImportKey(format, keyData, algorithm, extractable, keyUsages);
+                key = hmacImportKey(format, keyData, algorithm, extractable, keyUsages);
+                break;
             case 'AES-CBC':
             case 'AES-CTR':
             case 'AES-GCM':
             case 'AES-KW':
-                return aesImportKey(format, keyData, algorithm, extractable, keyUsages);
+                key = aesImportKey(format, keyData, algorithm, extractable, keyUsages);
+                break;
             case 'PBKDF2':
             case 'HKDF':
-                return kdfImportKey(format, keyData, algorithm, extractable, keyUsages);
+                key = kdfImportKey(format, keyData, algorithm, extractable, keyUsages);
+                break;
             case 'ECDSA':
             case 'ECDH':
-                return ecImportKey(format, keyData, algorithm, extractable, keyUsages);
+                key = ecImportKey(format, keyData, algorithm, extractable, keyUsages);
+                break;
             case 'Ed25519':
-                return ed25519ImportKey(format, keyData, algorithm, extractable, keyUsages);
+                key = ed25519ImportKey(format, keyData, algorithm, extractable, keyUsages);
+                break;
             case 'X25519':
-                return x25519ImportKey(format, keyData, algorithm, extractable, keyUsages);
+                key = x25519ImportKey(format, keyData, algorithm, extractable, keyUsages);
+                break;
             case 'RSA-OAEP':
             case 'RSA-PSS':
             case 'RSASSA-PKCS1-v1_5':
-                return rsaImportKey(format, keyData, algorithm, extractable, keyUsages);
+                key = rsaImportKey(format, keyData, algorithm, extractable, keyUsages);
+                break;
             default:
                 throw new DOMException(`Unrecognized algorithm name: ${algorithm.name}`, 'NotSupportedError');
         }
+
+        requireUsages(key);
+
+        return key;
     }
 
     async wrapKey(format, key, wrappingKey, wrapAlgorithm) {
@@ -341,7 +390,7 @@ export class SubtleCrypto {
         wrappedKey = copyBufferSource(wrappedKey);
         unwrapAlgorithm = normalizeAlgorithm(unwrapAlgorithm);
         unwrappedKeyAlgorithm = normalizeAlgorithm(unwrappedKeyAlgorithm);
-        keyUsages = [ ...keyUsages ];
+        keyUsages = normalizeUsages(keyUsages);
 
         if (!unwrappingKey?.usages?.includes('unwrapKey')) {
             throw new DOMException('Key does not support the "unwrapKey" operation', 'InvalidAccessError');
