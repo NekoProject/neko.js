@@ -234,4 +234,5 @@ Files inside `./legacy/` resolve `pkg` to v1, while everything else gets v2. The
 - Only one import map can be active at a time.
 - The import map must be set before any modules are loaded.
 - `neko:*` built-in modules are not affected by import maps unless explicitly mapped.
+- The map applies to imports, not to the paths given to `neko run`, `neko serve`, `--preload` and `new Worker()`.
 - Unmatched specifiers fall through to default resolution.

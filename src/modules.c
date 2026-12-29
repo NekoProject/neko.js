@@ -669,6 +669,7 @@ static void tjs__throw_internal_module(JSContext *ctx, const char *name) {
 }
 
 static char *tjs__resolve_module(JSContext *ctx, const char *base_name, const char *name, void *opaque) {
+    bool from_builtin = strncmp(base_name, "tjs:", 4) == 0;
     char *filename, *p;
 
     /* Modules under the tjs:internal/ namespace are only importable from
@@ -678,20 +679,19 @@ static char *tjs__resolve_module(JSContext *ctx, const char *base_name, const ch
      * name). User code must never get such a name: compile() refuses it, and
      * a file that is run goes by its absolute path. */
     if (tjs__is_internal_module(name)) {
-        if (base_name && strncmp(base_name, "tjs:", 4) != 0) {
+        if (!from_builtin) {
             tjs__throw_internal_module(ctx, name);
             return NULL;
         }
-        /* User code writes the import map, so it doesn't apply here: neko:path exports
-         * what it imports from tjs:internal/path, and a builtin module that fails to
-         * load aborts the process. */
         return js_strdup(ctx, name);
     }
 
     if (name[0] != '.') {
-        /* Check import map resolver before passing bare specifiers through. */
+        /* Check import map resolver before passing bare specifiers through. The map is for user
+         * code. Builtin modules import each other, and one that fails to load aborts the process.
+         * They also import the files given to --preload and 'neko serve', by absolute path. */
         TJSRuntime *qrt = opaque;
-        if (qrt && JS_IsFunction(ctx, qrt->builtins.import_map_resolver)) {
+        if (!from_builtin && qrt && JS_IsFunction(ctx, qrt->builtins.import_map_resolver)) {
             JSValue args[2] = { JS_NewString(ctx, name), JS_NewString(ctx, base_name) };
             JSValue result = JS_Call(ctx, qrt->builtins.import_map_resolver, JS_UNDEFINED, 2, args);
             JS_FreeValue(ctx, args[0]);
