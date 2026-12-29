@@ -210,6 +210,12 @@ export class SubtleCrypto {
                 break;
             }
 
+            // Any secret is a key for these, so they take all of it.
+            case 'HKDF':
+            case 'PBKDF2':
+                length = null;
+                break;
+
             default:
                 throw new DOMException(`Unrecognized derived key type: ${derivedKeyType.name}`, 'NotSupportedError');
         }
