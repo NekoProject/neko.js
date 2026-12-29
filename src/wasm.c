@@ -2595,9 +2595,15 @@ static JSValue tjs_wasm_buildinstance(JSContext *ctx, JSValue this_val, int argc
 /* Get the bytes of an ArrayBuffer or a typed array, valid until JS runs again. A buffer
  * that is detached or too short for its view has none, which isn't an error: it's then
  * up to the caller to reject 0 bytes, as for an empty buffer. Returns -1 with an
- * exception pending for anything else. DataViews are refused as in Node.js. */
+ * exception pending for anything else. As in Node.js, that includes DataViews and
+ * SharedArrayBuffers, but not typed arrays of shared memory. */
 static int tjs__wasm_get_bytes(JSContext *ctx, JSValue val, const uint8_t **data, size_t *len) {
     bool is_view = JS_GetTypedArrayType(val) >= 0;
+    if (!is_view && !JS_IsArrayBuffer(val)) {
+        JS_ThrowTypeError(ctx, "the bytes of a module must be an ArrayBuffer or a typed array");
+        return -1;
+    }
+
     size_t offset = 0;
     size_t view_len = 0;
     size_t size = 0;
@@ -2608,10 +2614,6 @@ static int tjs__wasm_get_bytes(JSContext *ctx, JSValue val, const uint8_t **data
 
     if (JS_HasException(ctx)) {
         JS_FreeValue(ctx, JS_GetException(ctx));
-        if (!is_view && !JS_IsArrayBuffer(val)) {
-            JS_ThrowTypeError(ctx, "the bytes of a module must be an ArrayBuffer or a typed array");
-            return -1;
-        }
     }
 
     /* An empty buffer may have no memory either. */
