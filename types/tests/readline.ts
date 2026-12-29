@@ -7,6 +7,7 @@ const sameType: alias.ReadlineInterface = rl;
 const disposable: Disposable = rl;
 const answer: string | null = await rl.question('Name? ');
 for await (const line of rl) rl.write(line.toUpperCase());
+rl.writeAbove('A message');
 rl.close();
 
 {
