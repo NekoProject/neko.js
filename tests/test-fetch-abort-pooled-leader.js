@@ -1,7 +1,7 @@
 // Fetches issued while another fetch to the same origin is setting up its TLS
 // connection are queued on that connection. Aborting that first fetch (the
-// leader) closes it, but the queued fetches were never sent: each must get a
-// connection of its own and succeed, not fail with "Network request failed".
+// leader) closes it, but the queued fetches were never sent: they must go over
+// other connections and succeed, not fail with "Network request failed".
 import assert from 'tjs:assert';
 
 import { withWatchdog } from './helpers/delayed-h1-server.js';

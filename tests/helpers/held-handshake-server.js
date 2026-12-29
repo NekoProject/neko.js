@@ -1,21 +1,22 @@
-// neko.serve over TLS, HTTP/1.1 only, answering each request with "ok <path>",
-// behind a TCP relay that holds back what the server sends on the first
-// connection until release(). Requests made meanwhile wait on that connection,
-// since the server may turn out to speak HTTP/2, which they could share.
+// neko.serve over TLS, HTTP/1.1 only unless `alpn` says otherwise, answering each
+// request with "ok <path>", behind a TCP relay that holds back what the server
+// sends on the first connection until release(). Requests made meanwhile wait on
+// that connection, since the server may turn out to speak HTTP/2, which they
+// could share.
 //
 // `connections` counts the connections of the client, `paths` lists what the
 // server was asked for, and `handshaking` settles once there is something held.
 import cert from '../fixtures/server-cert.pem' with { type: 'text' };
 import key from '../fixtures/server-key.pem' with { type: 'text' };
 
-export async function startHeldHandshakeServer() {
+export async function startHeldHandshakeServer(alpn = [ 'http/1.1' ]) {
     const { promise: handshaking, resolve: onHeld } = Promise.withResolvers();
     const { promise: released, resolve: release } = Promise.withResolvers();
     const state = { connections: 0, paths: [], handshaking, release };
     const server = neko.serve({
         port: 0,
         listenIp: '127.0.0.1',
-        tls: { cert, key, alpn: [ 'http/1.1' ] },
+        tls: { cert, key, alpn },
         fetch: req => {
             const { pathname } = new URL(req.url);
 

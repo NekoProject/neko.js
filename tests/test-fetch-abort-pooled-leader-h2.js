@@ -1,7 +1,7 @@
 // HTTP/2: fetches issued while the first fetch to an origin is still setting
 // up the connection wait for it (the protocol is not known before ALPN).
 // Aborting that first fetch closes the connection before any of them was
-// sent: each must get a connection of its own and succeed.
+// sent: they must go over another one and succeed.
 import assert from 'tjs:assert';
 
 import cert from './fixtures/server-cert.pem' with { type: 'text' };

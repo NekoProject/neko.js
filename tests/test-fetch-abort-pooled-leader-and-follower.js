@@ -1,5 +1,5 @@
-// A queued fetch whose leader's connection was aborted gets one more attempt
-// on a connection of its own. Aborting it around that point, in the same tick
+// A queued fetch whose leader's connection was aborted looks for another
+// connection. Aborting it around that point, in the same tick
 // as the leader or shortly after, must reject only that fetch: the others
 // still succeed.
 import assert from 'tjs:assert';
