@@ -287,7 +287,6 @@ function resolveGlobalImport(value, { type, mutable }, where) {
  * - externref/funcref params and returns in imported functions are not
  *   supported due to WAMR bugs in invoke_native_raw for externref.
  *   externref works fine for exported functions, globals, and tables.
- * - Multi-value returns from imported functions are not supported.
  */
 class Instance {
     #instance;

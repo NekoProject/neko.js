@@ -181,6 +181,71 @@ static void tjs_dump_obj(JSContext *ctx, FILE *f, JSValue val) {
     }
 }
 
+int tjs_iterate(JSContext *ctx, JSValue iterable, JSValue method, TJSIterateFn fn, void *arg) {
+    JSValue iter = JS_Call(ctx, method, iterable, 0, NULL);
+    if (JS_IsException(iter)) {
+        return -1;
+    }
+    if (!JS_IsObject(iter)) {
+        JS_FreeValue(ctx, iter);
+        JS_ThrowTypeError(ctx, "Result of the Symbol.iterator method is not an object");
+        return -1;
+    }
+
+    int ret = -1;
+    JSValue next = JS_GetPropertyStr(ctx, iter, "next");
+    if (JS_IsException(next)) {
+        goto end;
+    }
+
+    for (;;) {
+        JSValue result = JS_Call(ctx, next, iter, 0, NULL);
+        if (JS_IsException(result)) {
+            goto end;
+        }
+        if (!JS_IsObject(result)) {
+            JS_FreeValue(ctx, result);
+            JS_ThrowTypeError(ctx, "Iterator result is not an object");
+            goto end;
+        }
+
+        JSValue done_val = JS_GetPropertyStr(ctx, result, "done");
+        int done = JS_ToBool(ctx, done_val);
+        JS_FreeValue(ctx, done_val);
+        if (done) {
+            JS_FreeValue(ctx, result);
+            ret = done < 0 ? -1 : 0;
+            goto end;
+        }
+
+        JSValue item = JS_GetPropertyStr(ctx, result, "value");
+        JS_FreeValue(ctx, result);
+        if (JS_IsException(item)) {
+            goto end;
+        }
+
+        int r = fn(ctx, item, arg);
+        JS_FreeValue(ctx, item);
+        if (r < 0) {
+            break;
+        }
+    }
+
+    /* The iterator can clean up, but what it throws now doesn't replace the exception of fn. */
+    JSValue exc = JS_GetException(ctx);
+    JSValue return_func = JS_GetPropertyStr(ctx, iter, "return");
+    if (JS_IsFunction(ctx, return_func)) {
+        JS_FreeValue(ctx, JS_Call(ctx, return_func, iter, 0, NULL));
+    }
+    JS_FreeValue(ctx, return_func);
+    JS_Throw(ctx, exc);
+
+end:
+    JS_FreeValue(ctx, next);
+    JS_FreeValue(ctx, iter);
+    return ret;
+}
+
 void tjs_dump_error(JSContext *ctx) {
     JSValue exception_val = JS_GetException(ctx);
     tjs_dump_error1(ctx, exception_val);

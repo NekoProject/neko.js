@@ -152,6 +152,12 @@ void tjs_call_handler(JSContext *ctx, JSValue func, int argc, JSValue *argv);
 void tjs_dump_error(JSContext *ctx);
 void tjs_dump_error1(JSContext *ctx, JSValue exception_val);
 
+typedef int (*TJSIterateFn)(JSContext *ctx, JSValue item, void *arg);
+
+/* for (const item of iterable) fn(item): QuickJS has no public API for it. method is
+ * iterable[Symbol.iterator]. Stops when fn returns -1 with an exception pending. */
+int tjs_iterate(JSContext *ctx, JSValue iterable, JSValue method, TJSIterateFn fn, void *arg);
+
 typedef struct {
     JSValue p;
     JSValue rfuncs[2];

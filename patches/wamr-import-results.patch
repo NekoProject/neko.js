@@ -1,0 +1,107 @@
+Let a native function with the raw calling convention return several results: it
+writes result i to args[i]. WAMR gave the module only the first one, and left
+the others as they were in the caller's frame.
+
+- The array of the arguments has room for the results as well.
+- wasm_runtime_invoke_native_raw() writes all results to argv_ret. In the fast
+  interpreter that is the caller's frame, where the results of a WASM function
+  go, too.
+
+Only the fast interpreter is changed, which is the one that we build. The classic
+one still has room for a single result.
+
+Upstream has the same bug.
+
+--- a/core/iwasm/common/wasm_runtime_common.c
++++ b/core/iwasm/common/wasm_runtime_common.c
+@@ -4752,7 +4752,10 @@
+     uint32 arg_i32;
+     bool ret = false;
+ 
+-    argc1 = func_type->param_count;
++    /* The results take the place of the arguments. */
++    argc1 = func_type->param_count > func_type->result_count
++                ? func_type->param_count
++                : func_type->result_count;
+     if (argc1 > sizeof(argv_buf) / sizeof(uint64)) {
+         size = sizeof(uint64) * (uint64)argc1;
+         if (!(argv1 = runtime_malloc((uint32)size, exec_env->module_inst, NULL,
+@@ -4908,21 +4911,24 @@
+     invoke_native_raw(exec_env, argv1);
+     exec_env->attachment = NULL;
+ 
+-    if (func_type->result_count > 0) {
+-        switch (func_type->types[func_type->param_count]) {
++    argv_dst = argv1;
++
++    for (i = 0; i < func_type->result_count; i++, argv_dst++) {
++        switch (func_type->types[func_type->param_count + i]) {
+             case VALUE_TYPE_I32:
+ #if WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0
+             case VALUE_TYPE_FUNCREF:
+ #endif
+-                argv_ret[0] = *(uint32 *)argv1;
++                *argv_ret++ = *(uint32 *)argv_dst;
+                 break;
+             case VALUE_TYPE_F32:
+-                *(float32 *)argv_ret = *(float32 *)argv1;
++                *(float32 *)argv_ret++ = *(float32 *)argv_dst;
+                 break;
+             case VALUE_TYPE_I64:
+             case VALUE_TYPE_F64:
+-                bh_memcpy_s(argv_ret, sizeof(uint32) * 2, argv1,
++                bh_memcpy_s(argv_ret, sizeof(uint32) * 2, argv_dst,
+                             sizeof(uint64));
++                argv_ret += 2;
+                 break;
+ #if WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0
+             case VALUE_TYPE_EXTERNREF:
+@@ -4930,14 +4936,14 @@
+                 uint32 externref_idx;
+                 uint64 externref_obj;
+ 
+-                bh_memcpy_s(&externref_obj, sizeof(uint64), argv1,
++                bh_memcpy_s(&externref_obj, sizeof(uint64), argv_dst,
+                             sizeof(uint64));
+ 
+                 if (!wasm_externref_obj2ref(exec_env->module_inst,
+                                             (void *)(uintptr_t)externref_obj,
+                                             &externref_idx))
+                     goto fail;
+-                argv_ret[0] = externref_idx;
++                *argv_ret++ = externref_idx;
+                 break;
+             }
+ #endif
+@@ -4961,8 +4967,9 @@
+             case REF_TYPE_STRINGVIEWITER:
+ #endif
+             {
+-                bh_memcpy_s(argv_ret, sizeof(uintptr_t), argv1,
++                bh_memcpy_s(argv_ret, sizeof(uintptr_t), argv_dst,
+                             sizeof(uintptr_t));
++                argv_ret += sizeof(uintptr_t) / sizeof(uint32);
+                 break;
+             }
+ #endif
+--- a/core/iwasm/interpreter/wasm_interp_fast.c
++++ b/core/iwasm/interpreter/wasm_interp_fast.c
+@@ -1201,7 +1201,7 @@
+         cur_func->param_cell_num > 2 ? cur_func->param_cell_num : 2;
+     unsigned all_cell_num;
+     WASMInterpFrame *frame;
+-    uint32 argv_ret[2], cur_func_index;
++    uint32 argv_ret_buf[2], *argv_ret = argv_ret_buf, cur_func_index;
+     void *native_func_pointer = NULL;
+     bool ret;
+ #if WASM_ENABLE_GC != 0
+@@ -1269,6 +1269,9 @@
+             cur_func->param_cell_num, argv_ret);
+     }
+     else {
++        /* The caller's frame has room for all results. */
++        if (cur_func->ret_cell_num > 0)
++            argv_ret = prev_frame->lp + prev_frame->ret_offset;
+         ret = wasm_runtime_invoke_native_raw(
+             exec_env, native_func_pointer, func_import->func_type,
+             func_import->signature, func_import->attachment, frame->lp,

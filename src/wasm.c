@@ -27,6 +27,7 @@
 #include "tjs.h"
 #include "utils.h"
 
+#include <inttypes.h>
 #include <string.h>
 #include <wasm_export.h>
 #ifndef _WIN32
@@ -1269,6 +1270,107 @@ static JSValue tjs_new_wasm_table(JSContext *ctx,
     return obj;
 }
 
+/* Convert what an imported JS function returned to a type that tjs__wasm_has_number_types
+ * accepts, in the form in which WAMR takes it. */
+static bool tjs__wasm_result_from_js(JSContext *ctx, JSValue val, wasm_valkind_t type, uint64_t *result) {
+    switch (type) {
+        case WASM_I32: {
+            int32_t i32;
+            if (JS_ToInt32(ctx, &i32, val)) {
+                return false;
+            }
+            *result = (uint64_t) (uint32_t) i32;
+            return true;
+        }
+        case WASM_I64: {
+            int64_t i64;
+            if (JS_ToBigInt64(ctx, &i64, val)) {
+                return false;
+            }
+            *result = (uint64_t) i64;
+            return true;
+        }
+        case WASM_F32: {
+            double f64;
+            if (JS_ToFloat64(ctx, &f64, val)) {
+                return false;
+            }
+            union {
+                uint32_t i;
+                float f;
+            } u;
+            u.f = (float) f64;
+            *result = u.i;
+            return true;
+        }
+        case WASM_F64: {
+            double f64;
+            if (JS_ToFloat64(ctx, &f64, val)) {
+                return false;
+            }
+            union {
+                uint64_t i;
+                double f;
+            } u;
+            u.f = f64;
+            *result = u.i;
+            return true;
+        }
+        default:
+            abort();
+    }
+}
+
+typedef struct {
+    JSValue values;
+    uint32_t capacity;
+    uint64_t count;
+} TJSWasmResultList;
+
+static int tjs__wasm_add_result(JSContext *ctx, JSValue item, void *arg) {
+    TJSWasmResultList *list = arg;
+    if (list->count < list->capacity &&
+        JS_DefinePropertyValueUint32(ctx, list->values, (uint32_t) list->count, JS_DupValue(ctx, item), JS_PROP_C_W_E) <
+            0) {
+        return -1;
+    }
+    list->count++;
+    return 0;
+}
+
+/* The same for a function with several results, which returns an iterable of them. All of
+ * them are read before the first one is converted, also if they are too many. */
+static bool tjs__wasm_results_from_js(JSContext *ctx, JSValue iterable, wasm_func_type_t type, uint64_t *results) {
+    uint32_t count = wasm_func_type_get_result_count(type);
+    JSValue method = JS_UNDEFINED;
+    if (!JS_IsUndefined(iterable) && !JS_IsNull(iterable)) {
+        method = JS_GetProperty(ctx, iterable, TJS_GetRuntime(ctx)->builtins.symbol_iterator);
+        if (JS_IsException(method)) {
+            return false;
+        }
+    }
+    if (!JS_IsFunction(ctx, method)) {
+        JS_FreeValue(ctx, method);
+        JS_ThrowTypeError(ctx, "an imported function with %u results must return an iterable", (unsigned) count);
+        return false;
+    }
+
+    TJSWasmResultList list = { JS_NewArray(ctx), count, 0 };
+    bool ok = !JS_IsException(list.values) && tjs_iterate(ctx, iterable, method, tjs__wasm_add_result, &list) == 0;
+    JS_FreeValue(ctx, method);
+    if (ok && list.count != count) {
+        JS_ThrowTypeError(ctx, "an imported function with %u results returned %" PRIu64, (unsigned) count, list.count);
+        ok = false;
+    }
+    for (uint32_t i = 0; ok && i < count; i++) {
+        JSValue val = JS_GetPropertyUint32(ctx, list.values, i);
+        ok = tjs__wasm_result_from_js(ctx, val, wasm_func_type_get_result_valkind(type, i), &results[i]);
+        JS_FreeValue(ctx, val);
+    }
+    JS_FreeValue(ctx, list.values);
+    return ok;
+}
+
 /* Raw native trampoline: called by WAMR, forwards to a JS function.
  *
  * NOTE: externref/funcref params and returns are not supported in import
@@ -1360,56 +1462,12 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
         goto exception;
     }
 
-    /* Convert return value back to WASM */
-    if (result_count > 0) {
-        wasm_valkind_t ret_kind = wasm_func_type_get_result_valkind(func_type, 0);
-        switch (ret_kind) {
-            case WASM_I32: {
-                int32_t i32;
-                if (JS_ToInt32(ctx, &i32, ret)) {
-                    goto exception;
-                }
-                args[0] = (uint64_t) (uint32_t) i32;
-                break;
-            }
-            case WASM_I64: {
-                int64_t i64;
-                if (JS_ToBigInt64(ctx, &i64, ret)) {
-                    goto exception;
-                }
-                args[0] = (uint64_t) i64;
-                break;
-            }
-            case WASM_F32: {
-                double f64;
-                if (JS_ToFloat64(ctx, &f64, ret)) {
-                    goto exception;
-                }
-                union {
-                    uint32_t i;
-                    float f;
-                } u;
-                u.f = (float) f64;
-                args[0] = u.i;
-                break;
-            }
-            case WASM_F64: {
-                double f64;
-                if (JS_ToFloat64(ctx, &f64, ret)) {
-                    goto exception;
-                }
-                union {
-                    uint64_t i;
-                    double f;
-                } u;
-                u.f = f64;
-                args[0] = u.i;
-                break;
-            }
-            default:
-                args[0] = 0;
-                break;
+    if (result_count == 1) {
+        if (!tjs__wasm_result_from_js(ctx, ret, wasm_func_type_get_result_valkind(func_type, 0), &args[0])) {
+            goto exception;
         }
+    } else if (result_count > 1 && !tjs__wasm_results_from_js(ctx, ret, func_type, args)) {
+        goto exception;
     }
 
     JS_FreeValue(ctx, ret);
@@ -1915,10 +1973,9 @@ static JSValue tjs_wasm_moduleimports(JSContext *ctx, JSValue this_val, int argc
 }
 
 /* Whether WAMR can call a JS function with this type. If not, the import stays unlinked,
- * and a call to it traps. Of several results, WAMR only looks at the first one. */
+ * and a call to it traps. */
 static bool tjs__wasm_has_number_types(const WASMFuncType *type) {
-    uint32_t count = type->param_count + (type->result_count > 0 ? 1 : 0);
-    for (uint32_t j = 0; j < count; j++) {
+    for (uint32_t j = 0; j < (uint32_t) type->param_count + type->result_count; j++) {
         if (type->types[j] < VALUE_TYPE_F64 || type->types[j] > VALUE_TYPE_I32) {
             return false;
         }
