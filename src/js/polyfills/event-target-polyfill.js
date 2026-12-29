@@ -1,6 +1,14 @@
 import core from 'tjs:internal/core';
 
-import { defineEventAttribute, observeListeners, EventTarget, Event, CustomEvent } from './event-target.js';
+import {
+    defineEventAttribute,
+    dispatchError,
+    observeListeners,
+    EventTarget,
+    Event,
+    CustomEvent,
+    ErrorEvent
+} from './event-target.js';
 
 class CloseEvent extends Event {
     #code;
@@ -25,44 +33,6 @@ class CloseEvent extends Event {
 
     get wasClean() {
         return this.#wasClean;
-    }
-}
-
-class ErrorEvent extends Event {
-    #message;
-    #filename;
-    #lineno;
-    #colno;
-    #error;
-
-    constructor(type, init = {}) {
-        super(type, init);
-
-        this.#message = init.message ?? '';
-        this.#filename = init.filename ?? '';
-        this.#lineno = init.lineno ?? 0;
-        this.#colno = init.colno ?? 0;
-        this.#error = init.error;
-    }
-
-    get message() {
-        return this.#message;
-    }
-
-    get filename() {
-        return this.#filename;
-    }
-
-    get lineno() {
-        return this.#lineno;
-    }
-
-    get colno() {
-        return this.#colno;
-    }
-
-    get error() {
-        return this.#error;
     }
 }
 
@@ -215,3 +185,4 @@ defineEventAttribute(globalProto, 'unhandledrejection');
 // user code via the global EventTarget.
 core.defineEventAttribute = defineEventAttribute;
 core.observeListeners = observeListeners;
+core.dispatchError = dispatchError;

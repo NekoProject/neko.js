@@ -139,6 +139,16 @@ declare module 'neko:readline' {
          */
         write(text: string): void;
 
+        /**
+         * Write a message above the prompt and what is being typed, which move below it.
+         *
+         * The message gets a line of its own. Without a prompt on the terminal, it is
+         * written like {@link write} does.
+         *
+         * @param text The message. A newline is added if it does not end with one.
+         */
+        writeAbove(text: string): void;
+
         /** Clear the current line on the terminal. No-op if not a terminal. */
         clearLine(): void;
 

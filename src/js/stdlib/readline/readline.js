@@ -244,6 +244,27 @@ class ReadlineInterface {
         }
     }
 
+    writeAbove(text) {
+        text = String(text);
+
+        if (!text.endsWith('\n')) {
+            text += '\n';
+        }
+
+        if (!this.#prompted) {
+            this.write(text);
+
+            return;
+        }
+
+        const beforeLine = this.#beforeLine;
+
+        this.clearLine();
+        this.write(text);
+        this.#printPrompt(beforeLine);
+        this.#update();
+    }
+
     clearLine() {
         if (!this.#terminal) {
             return;

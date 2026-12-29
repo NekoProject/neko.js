@@ -323,6 +323,22 @@ function print(val) {
     puts(inspect(val, { depth: showDepth, colors: showColors, showHidden }) + '\n');
 }
 
+/**
+ * Prints an error that no command can print, because it came later. Never throws.
+ */
+function printUncaught(error) {
+    let text;
+
+    try {
+        text = inspect(error, { depth: showDepth, colors: showColors, showHidden });
+    } catch {
+        // Such as a Proxy whose handler throws.
+        text = '(an error that can\'t be shown)';
+    }
+
+    rl.writeAbove(`Uncaught ${text}`);
+}
+
 // --- Directives ---
 
 function handleDirective(a) {
@@ -556,6 +572,12 @@ function getPrompt() {
 // Avoid aborting in unhandled promises on the REPL.
 globalThis.addEventListener('unhandledrejection', event => {
     event.preventDefault();
+});
+
+// The mistake of a line must not end the session, also when it only shows later.
+globalThis.addEventListener('error', event => {
+    event.preventDefault();
+    printUncaught(event.error);
 });
 
 loadConfig();
