@@ -2,6 +2,7 @@ import { resolveAddress } from '../lookup.js';
 
 import {
     core,
+    endStreams,
     silentClose,
 } from './utils.js';
 
@@ -52,6 +53,8 @@ export class UDPSocket {
     #closedReject;
     #pendingSend = null;
     #active = true;
+    #readableController = null;
+    #writableController = null;
 
     constructor(options = {}) {
         const hasRemote = options.remoteAddress !== undefined && options.remotePort !== undefined;
@@ -96,7 +99,9 @@ export class UDPSocket {
         let receiving = false;
 
         return new ReadableStream({
-            start(controller) {
+            start: controller => {
+                this.#readableController = controller;
+
                 handle.onrecv = (msg, error) => {
                     if (error) {
                         handle.stopRecv();
@@ -144,11 +149,10 @@ export class UDPSocket {
         const handle = this.#handle;
 
         return new WritableStream({
+            start: controller => {
+                this.#writableController = controller;
+            },
             write: async chunk => {
-                if (!this.#active) {
-                    throw new Error('socket is closed');
-                }
-
                 let addr;
 
                 if (!isConnected) {
@@ -257,7 +261,9 @@ export class UDPSocket {
         }
 
         this.#active = false;
+        this.#handle.onrecv = null;
         silentClose(this.#handle);
+        endStreams(this.#readableController, this.#writableController);
         this.#closedResolve();
     }
 

@@ -17,6 +17,20 @@ export function silentClose(handle) {
     }
 }
 
+/**
+ * Ends the streams of a socket that is closed from this side. The user usually holds their
+ * locks, so only the controllers can do it.
+ */
+export function endStreams(readableController, writableController) {
+    try {
+        readableController?.close();
+    } catch {
+        // It ended or failed before.
+    }
+
+    writableController?.error(new DOMException('The socket was closed', 'AbortError'));
+}
+
 
 export class BaseStreamSocket {
     #handle;
@@ -29,6 +43,8 @@ export class BaseStreamSocket {
     #writableActive = true;
     #readableError = null;
     #writableError = null;
+    #readableController = null;
+    #writableController = null;
 
     constructor(handle) {
         this._init(handle);
@@ -185,6 +201,8 @@ export class BaseStreamSocket {
 
         return new ReadableStream({
             start: controller => {
+                this.#readableController = controller;
+
                 handle.onread = (data, error) => {
                     if (error) {
                         handle.stopRead();
@@ -231,6 +249,9 @@ export class BaseStreamSocket {
 
     _createWritableStream() {
         return new WritableStream({
+            start: controller => {
+                this.#writableController = controller;
+            },
             write: chunk => this._doWrite(chunk),
             close: () => {
                 try {
@@ -271,7 +292,9 @@ export class BaseStreamSocket {
     close() {
         this.#readableActive = false;
         this.#writableActive = false;
+        this.#handle.onread = null;
         silentClose(this.#handle);
+        endStreams(this.#readableController, this.#writableController);
         this.#closedResolve();
     }
 

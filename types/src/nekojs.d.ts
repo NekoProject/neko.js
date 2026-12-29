@@ -1576,6 +1576,9 @@ declare global {
         /**
         * Initiates close. Use {@link closed} to await full teardown.
         *
+        * Ends the streams, even if they are locked: reading ends once the data that
+        * has arrived is read, and writing fails with an `AbortError`.
+        *
         * The class is also async-disposable: at the end of an
         * `await using s = new TCPSocket(...)` scope the socket is closed and
         * {@link closed} is awaited.
@@ -1679,6 +1682,9 @@ declare global {
         readonly closed: Promise<void>;
         /**
         * Initiates close. Use {@link closed} to await full teardown.
+        *
+        * Ends the streams, even if they are locked: reading ends once the data that
+        * has arrived is read, and writing fails with an `AbortError`.
         *
         * Also async-disposable: at the end of an
         * `await using s = new TLSSocket(...)` scope the socket is closed and
@@ -1830,6 +1836,9 @@ declare global {
         /**
         * Initiates close. Use {@link closed} to await full teardown.
         *
+        * Ends the streams, even if they are locked: reading ends once the data that
+        * has arrived is read, and writing fails with an `AbortError`.
+        *
         * Also async-disposable: at the end of an
         * `await using s = new UDPSocket(...)` scope the socket is closed and
         * {@link closed} is awaited.
@@ -1857,6 +1866,9 @@ declare global {
         readonly closed: Promise<void>;
         /**
         * Initiates close. Use {@link closed} to await full teardown.
+        *
+        * Ends the streams, even if they are locked: reading ends once the data that
+        * has arrived is read, and writing fails with an `AbortError`.
         *
         * Also async-disposable: at the end of an
         * `await using s = new PipeSocket(...)` scope the socket is closed and

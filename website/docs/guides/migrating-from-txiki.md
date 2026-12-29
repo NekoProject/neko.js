@@ -19,6 +19,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [`WebSocket`](#websocket)
 - [`neko.serve()`](#http-server)
 - [Host names](#host-names)
+- [Sockets](#sockets)
 - [TLS sockets](#tls-sockets)
 - [`UDPSocket`](#udp-sockets)
 - [Unhandled rejections](#unhandled-rejections)
@@ -205,6 +206,26 @@ The table leaves out the scheme and the host. Take the parts from `new URL(reque
 ## Host names
 
 As in Node.js, a host name or address with a null byte (`\0`) is refused with a `TypeError`. This applies to `neko.connect()`, `neko.listen()`, `neko.lookup()`, `TCPSocket`, `TLSSocket`, `UDPSocket`, `TCPServerSocket` and `TLSServerSocket`. txiki.js ignores the null byte and what follows it, so for `evil.example\0.trusted.example` it connects to `evil.example` and also accepts the certificate of that server.
+
+## Sockets
+
+After you call `close()` on a socket, `read()` returns `done: true` and a `for await` loop ends. In txiki.js both wait forever.
+
+The `writable` fails, so these promises are rejected. In txiki.js they succeed or stay pending. If your program doesn't handle the error, it ends with exit code 1:
+
+- `writer.close()`, if it still waits for an earlier `write()`, or if you call it after `socket.close()`
+- a `pipeTo()` into the socket that has not finished
+- with UDP, a `write()` that still waits for an earlier one, or that comes after `socket.close()`
+
+Call `await writer.close()` before `socket.close()`:
+
+```js
+writer.write(data);
+await writer.close();
+socket.close();
+```
+
+For a `pipeTo()`, wait until it has finished or handle its error.
 
 ## TLS sockets
 

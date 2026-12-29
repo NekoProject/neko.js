@@ -27,6 +27,8 @@ const { readable, writable, remoteAddress, remotePort } = await sock.opened;
 | `closed` | Promise that resolves once the socket is fully torn down |
 | `close()` | Initiates close; `await socket.closed` to wait for full teardown |
 
+`close()` also ends the streams, even while you hold a reader or a writer. Data that has already arrived can still be read; after that `read()` returns `done: true` and a `for await` loop ends. The `writable` fails with an `AbortError`: later writes are rejected, and so are a `write()` and a `writer.close()` that have not finished. Data that has not been sent yet is lost. To send everything and close without an error, call `await writer.close()` first.
+
 Client sockets resolve `opened` to a duplex pair: a `readable` (a `ReadableStream<Uint8Array>`) and a `writable` (a `WritableStream<Uint8Array>`). **Server** sockets resolve `opened` to a `readable` whose chunks are *accepted client sockets* — you iterate it to accept connections.
 
 All socket classes implement `AsyncDisposable`, so `await using` closes them automatically at the end of the scope (see [Auto-close with `await using`](#auto-close-with-await-using)).
