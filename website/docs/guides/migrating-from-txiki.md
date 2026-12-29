@@ -234,7 +234,7 @@ The table leaves out the scheme and the host. Take the parts from `new URL(reque
 
 ## Host names
 
-As in Node.js, a host name or address with a null byte (`\0`) is refused with a `TypeError`. This applies to `neko.connect()`, `neko.listen()`, `neko.lookup()`, `TCPSocket`, `TLSSocket`, `UDPSocket`, `TCPServerSocket` and `TLSServerSocket`. txiki.js ignores the null byte and what follows it, so for `evil.example\0.trusted.example` it connects to `evil.example` and also accepts the certificate of that server.
+As in Node.js, a host name or address with a null byte (`\0`) is refused with a `TypeError`. This applies to `neko.connect()`, `neko.listen()`, `neko.lookup()`, `TCPSocket`, `TLSSocket`, `UDPSocket`, `TCPServerSocket`, `TLSServerSocket` and the `listenIp` of `neko.serve()`. txiki.js ignores the null byte and what follows it, so for `evil.example\0.trusted.example` it connects to `evil.example` and also accepts the certificate of that server.
 
 ## Sockets
 
@@ -383,7 +383,7 @@ A `bigint` parameter that doesn't fit in 64 bits throws a `TypeError`; txiki.js 
 
 As in Node.js, `neko.open()` rejects with a `TypeError` for the flag `x` without `w` or `a`. txiki.js opens the file if it exists. To create a new file, use `wx`; to open one that exists, leave out the `x`.
 
-A path with a null byte (`\0`) is refused with a `TypeError`, by the file functions as in Node.js, and also by `neko.watch()`, `neko.chdir()`, `new Database()` and the `preopens` of a `WASI` object. txiki.js ignores the null byte and what follows it, so writing to `uploads/x.html\0.png` creates `uploads/x.html`.
+A path with a null byte (`\0`) is refused with a `TypeError`, by the file functions and `import` as in Node.js, and also by `neko.watch()`, `neko.chdir()`, `new Database()`, `loadExtension()`, `dlopen()` and the `preopens` of a `WASI` object. `new Worker()` reports it with an `error` event, like a file that is missing. txiki.js ignores the null byte and what follows it, so writing to `uploads/x.html\0.png` creates `uploads/x.html`.
 
 ## Paths
 
@@ -397,7 +397,7 @@ Only letters name a drive. In txiki.js, `isAbsolute('_:/x')` is `true` too.
 
 On Windows, `neko.spawn()` throws an `EINVAL` error for `.bat` and `.cmd` files such as `npm.cmd`, as Node.js does. txiki.js runs them, together with any command contained in the arguments. See [how to run a batch file](child-processes.md#running-a-batch-file-on-windows).
 
-As in Node.js, `neko.spawn()` throws a `TypeError` if the program, an argument or `cwd` contains a null byte (`\0`). So does `neko.exec()`. In txiki.js, the child process gets only what is before it.
+As in Node.js, `neko.spawn()` throws a `TypeError` if the program, an argument, `cwd` or a name or value in `env` contains a null byte (`\0`). So does `neko.exec()`. In txiki.js, the child process gets only what is before it.
 
 ## Stdout and stderr
 

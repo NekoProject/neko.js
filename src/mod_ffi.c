@@ -1024,11 +1024,15 @@ static const JSCFunctionListEntry js_ffi_cif_proto_funcs[] = {
 
 static JSValue js_uv_lib_create(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJS_CHECK_ARG_RET(ctx, JS_IsString(argv[0]), 0, "string");
+    const char *dlname = tjs_to_cstring_without_nul(ctx, argv[0], "path");
+    if (!dlname) {
+        return JS_EXCEPTION;
+    }
     JSValue obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_UV_LIB));
     if (JS_IsException(obj)) {
+        JS_FreeCString(ctx, dlname);
         return obj;
     }
-    const char *dlname = JS_ToCString(ctx, argv[0]);
     uv_lib_t *lib = js_malloc(ctx, sizeof(uv_lib_t));
     int ret = uv_dlopen(dlname, lib);
     JS_FreeCString(ctx, dlname);
@@ -1059,12 +1063,17 @@ static JSValue js_uv_lib_dlsym(JSContext *ctx, JSValue this_val, int argc, JSVal
         return JS_EXCEPTION;
     }
 
+    const char *sym = tjs_to_cstring_without_nul(ctx, argv[0], "symbol");
+    if (!sym) {
+        return JS_EXCEPTION;
+    }
+
     JSValue obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_UV_DLSYM));
     if (JS_IsException(obj)) {
+        JS_FreeCString(ctx, sym);
         return obj;
     }
 
-    const char *sym = JS_ToCString(ctx, argv[0]);
     void *ptr;
     int ret = uv_dlsym(lib, sym, &ptr);
     JS_FreeCString(ctx, sym);

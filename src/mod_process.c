@@ -278,21 +278,25 @@ static JSValue tjs_spawn(JSContext *ctx, JSValue this_val, int argc, JSValue *ar
                     JS_FreeValue(ctx, js_env);
                     goto fail;
                 }
-                const char *key = JS_AtomToCString(ctx, ptab[i].atom);
-                const char *value = JS_ToCString(ctx, prop);
+                JSValue name = JS_AtomToValue(ctx, ptab[i].atom);
+                const char *key = tjs_to_cstring_without_nul(ctx, name, "name in env");
+                const char *value = key ? tjs_to_cstring_without_nul(ctx, prop, "value in env") : NULL;
+                JS_FreeValue(ctx, name);
                 JS_FreeValue(ctx, prop);
-                size_t len = strlen(key) + strlen(value) + 2; /* KEY=VALUE\0 */
-                options.env[i] = js_malloc(ctx, len);
+                if (value) {
+                    size_t len = strlen(key) + strlen(value) + 2; /* KEY=VALUE\0 */
+                    options.env[i] = js_malloc(ctx, len);
+                    if (options.env[i]) {
+                        snprintf(options.env[i], len, "%s=%s", key, value);
+                    }
+                }
+                JS_FreeCString(ctx, key);
+                JS_FreeCString(ctx, value);
                 if (!options.env[i]) {
-                    JS_FreeCString(ctx, key);
-                    JS_FreeCString(ctx, value);
                     JS_FreePropertyEnum(ctx, ptab, plen);
                     JS_FreeValue(ctx, js_env);
                     goto fail;
                 }
-                snprintf(options.env[i], len, "%s=%s", key, value);
-                JS_FreeCString(ctx, key);
-                JS_FreeCString(ctx, value);
             }
             JS_FreePropertyEnum(ctx, ptab, plen);
         }

@@ -932,7 +932,7 @@ static char *tjs__resolve_module(JSContext *ctx, const char *base_name, const ch
                 return NULL;
             }
             if (JS_IsString(result)) {
-                const char *resolved = JS_ToCString(ctx, result);
+                const char *resolved = tjs_to_cstring_without_nul(ctx, result, "module specifier");
                 JS_FreeValue(ctx, result);
                 if (!resolved) {
                     return NULL;

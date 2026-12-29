@@ -134,6 +134,11 @@ export async function makeDir(path, options = { mode: 0o777, recursive: false })
         return;
     }
 
+    // core.mkdir() refuses it too, but only after the directories before it have been made.
+    if (path.includes('\0')) {
+        throw new TypeError('path must be a string without null bytes');
+    }
+
     await makeDir(parent, options);
 
     try {

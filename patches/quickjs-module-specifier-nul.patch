@@ -1,0 +1,65 @@
+Refuse an import whose specifier contains a null byte.
+
+QuickJS gives the specifier to the host as a C string, which ends at the first null
+byte. For import('./x.js\0.png'), the host was asked for ./x.js and could not know
+better. Node.js throws a TypeError as well.
+
+Upstream has the same bug (7b5f588e).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..3845ef6 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -30828,6 +30828,19 @@ static JSModuleDef *js_host_resolve_imported_module(JSContext *ctx,
+     return m;
+ }
+ 
++/* The host would load another module than the one that was asked for, because
++   it reads the specifier up to the first null byte. Frees it on error. */
++static const char *js_check_module_specifier(JSContext *ctx, const char *cname,
++                                             size_t len)
++{
++    if (cname && strlen(cname) != len) {
++        JS_FreeCString(ctx, cname);
++        JS_ThrowTypeError(ctx, "module specifier must be a string without null bytes");
++        return NULL;
++    }
++    return cname;
++}
++
+ static JSModuleDef *js_host_resolve_imported_module_atom(JSContext *ctx,
+                                                          JSAtom base_module_name,
+                                                          JSAtom module_name1,
+@@ -30835,11 +30848,13 @@ static JSModuleDef *js_host_resolve_imported_module_atom(JSContext *ctx,
+ {
+     const char *base_cname, *cname;
+     JSModuleDef *m;
++    size_t len;
+ 
+     base_cname = JS_AtomToCString(ctx, base_module_name);
+     if (!base_cname)
+         return NULL;
+-    cname = JS_AtomToCString(ctx, module_name1);
++    cname = JS_AtomToCStringLen(ctx, &len, module_name1);
++    cname = js_check_module_specifier(ctx, cname, len);
+     if (!cname) {
+         JS_FreeCString(ctx, base_cname);
+         return NULL;
+@@ -31911,6 +31926,7 @@ static JSValue js_dynamic_import_job(JSContext *ctx,
+     JSValueConst attributes = argv[4];
+     JSValue ret, err, token = JS_UNDEFINED;
+     const char *basename = NULL, *filename = NULL;
++    size_t len;
+ 
+     if (!JS_IsString(basename_val)) {
+         JS_ThrowTypeError(ctx, "no function filename for import()");
+@@ -31919,7 +31935,8 @@ static JSValue js_dynamic_import_job(JSContext *ctx,
+     basename = JS_ToCString(ctx, basename_val);
+     if (!basename)
+         goto exception;
+-    filename = JS_ToCString(ctx, specifier);
++    filename = JS_ToCStringLen(ctx, &len, specifier);
++    filename = js_check_module_specifier(ctx, filename, len);
+     if (!filename)
+         goto exception;
+     if (rt->dynamic_import) {

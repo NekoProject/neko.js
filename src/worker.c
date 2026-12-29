@@ -108,7 +108,10 @@ void tjs__worker_post_error(JSContext *ctx, JSValueConst error) {
 }
 
 typedef struct {
+    /* With its length, because the worker refuses one with a null byte. As in Node.js, that is an
+     * 'error' event, the same as for a file that is missing. */
     const char *specifier;
+    size_t specifier_len;
     const char *source;
     /* Borrowed from the parent runtime; valid until the worker posts sem. */
     const char *cookie_jar_path;
@@ -140,7 +143,7 @@ static JSValue worker_eval(JSContext *ctx, int argc, JSValue *argv) {
     const char *specifier;
     JSValue ret;
 
-    specifier = JS_ToCString(ctx, argv[0]);
+    specifier = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!specifier) {
         goto error;
     }
@@ -263,7 +266,7 @@ static void worker_entry(void *arg) {
     CHECK_EQ(tjs__eval_bytecode(ctx, tjs__worker_bootstrap, tjs__worker_bootstrap_size, true, NULL), 0);
 
     /* Load and eval the specifier when the loop runs. */
-    JSValue specifier = JS_NewString(ctx, wd->specifier);
+    JSValue specifier = JS_NewStringLen(ctx, wd->specifier, wd->specifier_len);
     JSValue source = wd->source ? JS_NewString(ctx, wd->source) : JS_UNDEFINED;
     JSValue args[2] = { specifier, source };
 
@@ -415,7 +418,8 @@ static JSValue tjs_new_worker(JSContext *ctx, TJSMailbox *rx, TJSMailbox *tx) {
 }
 
 static JSValue tjs_worker_constructor(JSContext *ctx, JSValue new_target, int argc, JSValue *argv) {
-    const char *specifier = JS_ToCString(ctx, argv[0]);
+    size_t specifier_len;
+    const char *specifier = JS_ToCStringLen(ctx, &specifier_len, argv[0]);
     if (!specifier) {
         return JS_EXCEPTION;
     }
@@ -448,6 +452,7 @@ static JSValue tjs_worker_constructor(JSContext *ctx, JSValue new_target, int ar
     worker_data_t worker_data = { .rx = m1, /* worker side: receives on m1, sends to m0 */
                                   .tx = m0,
                                   .specifier = specifier,
+                                  .specifier_len = specifier_len,
                                   .source = source,
                                   .cookie_jar_path = qrt->lws.cookie_jar_path,
                                   .ca_bundle_path = qrt->lws.ca_bundle_path,

@@ -229,14 +229,14 @@ static JSValue tjs_sqlite3_load_extension(JSContext *ctx, JSValue this_val, int 
         return JS_EXCEPTION;
     }
 
-    const char *zFile = JS_ToCString(ctx, argv[1]);
+    const char *zFile = tjs_to_cstring_without_nul(ctx, argv[1], "path");
     if (!zFile) {
         return JS_EXCEPTION;
     }
 
     const char *zProc = NULL;
     if (!JS_IsUndefined(argv[2])) {
-        zProc = JS_ToCString(ctx, argv[2]);
+        zProc = tjs_to_cstring_without_nul(ctx, argv[2], "entrypoint");
         if (!zProc) {
             JS_FreeCString(ctx, zFile);
             return JS_EXCEPTION;

@@ -1397,13 +1397,22 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
         return JS_EXCEPTION;
     }
 
+    JSValue js_listen_ip = JS_GetPropertyStr(ctx, options, "listenIp");
+    const char *listen_ip = tjs_to_cstring_without_nul(ctx, js_listen_ip, "listenIp");
+    JS_FreeValue(ctx, js_listen_ip);
+    if (!listen_ip) {
+        return JS_EXCEPTION;
+    }
+
     JSValue obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_HTTPSERVER));
     if (JS_IsException(obj)) {
+        JS_FreeCString(ctx, listen_ip);
         return obj;
     }
 
     TJSHttpServer *s = js_mallocz(ctx, sizeof(*s));
     if (!s) {
+        JS_FreeCString(ctx, listen_ip);
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
@@ -1426,11 +1435,6 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     s->alpn = NULL;
 
     /* Required properties — JS layer guarantees these. */
-    JSValue js_listen_ip = JS_GetPropertyStr(ctx, options, "listenIp");
-    const char *listen_ip = JS_ToCString(ctx, js_listen_ip);
-    CHECK_NOT_NULL(listen_ip);
-    JS_FreeValue(ctx, js_listen_ip);
-
     JSValue js_callback = JS_GetPropertyStr(ctx, options, "onRequest");
     CHECK(JS_IsFunction(ctx, js_callback));
     s->callback = js_callback; /* already a new reference from GetPropertyStr */
