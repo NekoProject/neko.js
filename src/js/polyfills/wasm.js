@@ -52,8 +52,11 @@ class RuntimeError extends Error {
 }
 
 
+// What the caller gets for something that native code threw: an instance of the class that it
+// names in `wasmError`, or else the very value. That one can be anything, because an imported
+// function and the valueOf() of an argument or a result throw what they like.
 function getWasmError(e) {
-    switch (e.wasmError) {
+    switch (Error.isError(e) ? e.wasmError : undefined) {
         case 'CompileError':
             return new CompileError(e.message);
         case 'LinkError':
@@ -61,7 +64,7 @@ function getWasmError(e) {
         case 'RuntimeError':
             return new RuntimeError(e.message);
         default:
-            return new TypeError(`Invalid WASM error: ${e.wasmError}`);
+            return e;
     }
 }
 
@@ -71,11 +74,7 @@ function callWasmFunction(name, ...args) {
     try {
         return instance.callFunction(name, ...args);
     } catch (e) {
-        if (e.wasmError) {
-            throw getWasmError(e);
-        } else {
-            throw e;
-        }
+        throw getWasmError(e);
     }
 }
 
@@ -83,11 +82,7 @@ function callWasmFuncByIndex(instance, funcIndex, ...args) {
     try {
         return wasm.callFuncByIndex(instance, funcIndex, ...args);
     } catch (e) {
-        if (e.wasmError) {
-            throw getWasmError(e);
-        } else {
-            throw e;
-        }
+        throw getWasmError(e);
     }
 }
 
@@ -196,11 +191,7 @@ function buildInstance(mod, funcs, globals, memory, tables, wasiOptions, wrapper
     try {
         return wasm.buildInstance(mod, funcs, globals, memory, tables, wasiOptions, wrappers);
     } catch (e) {
-        if (e.wasmError) {
-            throw getWasmError(e);
-        } else {
-            throw e;
-        }
+        throw getWasmError(e);
     }
 }
 
@@ -208,11 +199,7 @@ function parseModule(buf) {
     try {
         return wasm.parseModule(buf);
     } catch (e) {
-        if (e.wasmError) {
-            throw getWasmError(e);
-        } else {
-            throw e;
-        }
+        throw getWasmError(e);
     }
 }
 
