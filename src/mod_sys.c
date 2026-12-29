@@ -123,11 +123,8 @@ static JSValue tjs_isUndetachableArrayBuffer(JSContext *ctx, JSValue this_val, i
 }
 
 static JSValue tjs_detachArrayBuffer(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    /* A buffer pinned by an in-flight native request is marked immutable;
-     * JS_DetachArrayBuffer ignores that flag and would free memory the
-     * request still reads. */
-    if (JS_IsImmutableArrayBuffer(argv[0]) == 1) {
-        return JS_ThrowTypeError(ctx, "Cannot transfer an immutable ArrayBuffer");
+    if (!tjs__check_buf_transfer(ctx, argv[0])) {
+        return JS_EXCEPTION;
     }
 
     JS_DetachArrayBuffer(ctx, argv[0]);

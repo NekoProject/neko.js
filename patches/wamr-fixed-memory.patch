@@ -1,0 +1,20 @@
+Never move the memory that the host provides (wamr-host-memory.patch) when it
+grows. The host reserves the address space for max_page_count pages, so more of
+them only have to be made accessible, as WAMR does for shared memory. Native
+requests that the host started use the address of the memory in the meantime.
+
+Upstream has no such interface.
+
+diff --git a/core/iwasm/common/wasm_memory.c b/core/iwasm/common/wasm_memory.c
+index 59d478c..4569974 100644
+--- a/core/iwasm/common/wasm_memory.c
++++ b/core/iwasm/common/wasm_memory.c
+@@ -1556,7 +1556,7 @@ wasm_enlarge_memory_internal(WASMModuleInstanceCommon *module,
+ #elif WASM_ENABLE_SHARED_MEMORY != 0
+     full_size_mmaped = shared_memory_is_shared(memory);
+ #else
+-    full_size_mmaped = false;
++    full_size_mmaped = memory->is_host_memory;
+ #endif
+ 
+     memory_data_old = memory->memory_data;

@@ -280,19 +280,27 @@ void tjs_buf_ref_init(TJSBufferRef *ref) {
     ref->counted = false;
 }
 
-/* An ArrayBuffer stays immutable while any native request uses it, so overlapping
- * requests on one buffer share a pin count and only the last release clears the
- * flag. An entry exists only while its count is > 0, and every counted ref holds a
- * strong reference to the ArrayBuffer, so the object (and the pointer used as the
- * key) can't be freed or reused while its entry exists. All gets and releases run
- * on the runtime's loop thread (threadpool requests release in their after-work
- * callbacks), so the table needs no locking. */
+/* An ArrayBuffer stays immutable while any native request uses it, so that JS can't
+ * detach it. Overlapping requests on one buffer share a pin count, and only the last
+ * release clears the flag. The buffer of a WebAssembly.Memory stays mutable: JS can't
+ * detach it anyway, and can change it, as the module does. When it is detached because
+ * the memory grows, see tjs__buf_on_unpin.
+ *
+ * An entry exists only while its count is > 0, and every counted ref holds a strong
+ * reference to the ArrayBuffer, so the object (and the pointer used as the key) can't
+ * be freed or reused while its entry exists. All gets and releases run on the runtime's
+ * loop thread (threadpool requests release in their after-work callbacks), so the table
+ * needs no locking. */
 struct TJSBufPin {
     void *abuf;
     uint32_t count;
+    /* See tjs__buf_on_unpin. NULL if not set. */
+    void (*on_unpin)(JSRuntime *rt, void *opaque);
+    void *opaque;
     UT_hash_handle hh;
 };
 
+/* The JS engine is gone, so on_unpin can't be called any more. What it would free leaks. */
 void tjs__free_buf_pins(TJSRuntime *qrt) {
     TJSBufPin *pin, *tmp;
     HASH_ITER(hh, qrt->buf_pins, pin, tmp) {
@@ -336,14 +344,47 @@ int tjs_buf_ref_get(JSContext *ctx, JSValueConst obj, TJSBufferRef *ref) {
         }
         pin->abuf = key;
         pin->count = 1;
+        pin->on_unpin = NULL;
         HASH_ADD_PTR(qrt->buf_pins, abuf, pin);
-        JS_SetImmutableArrayBuffer(ref->abuf, true);
+        if (JS_IsUndetachableArrayBuffer(ref->abuf) != 1) {
+            JS_SetImmutableArrayBuffer(ref->abuf, true);
+        }
         ref->counted = true;
     }
     /* Otherwise the buffer is immutable for good (transferToImmutable()) and
      * stays that way. */
 
     return 0;
+}
+
+/* Has to be called before JS_DetachArrayBuffer for a buffer that JS transfers. That ignores
+ * both flags and gives the data up, which a native request can still use. The buffer of a
+ * WebAssembly.Memory isn't immutable then, but JS must never detach it. */
+bool tjs__check_buf_transfer(JSContext *ctx, JSValueConst abuf) {
+    if (JS_IsImmutableArrayBuffer(abuf) == 1) {
+        JS_ThrowTypeError(ctx, "Cannot transfer an immutable ArrayBuffer");
+        return false;
+    }
+    if (JS_IsUndetachableArrayBuffer(abuf) == 1) {
+        JS_ThrowTypeError(ctx, "Cannot transfer the buffer of a WebAssembly.Memory");
+        return false;
+    }
+    return true;
+}
+
+/* For a buffer that is about to be detached although requests still use its data, which the
+ * caller keeps alive until `func` is called. Returns false if none does. */
+bool tjs__buf_on_unpin(JSContext *ctx, JSValueConst abuf, void (*func)(JSRuntime *rt, void *opaque), void *opaque) {
+    void *key = JS_VALUE_GET_PTR(abuf);
+    TJSBufPin *pin = NULL;
+    HASH_FIND_PTR(TJS_GetRuntime(ctx)->buf_pins, &key, pin);
+    if (!pin) {
+        return false;
+    }
+    CHECK_NULL(pin->on_unpin);
+    pin->on_unpin = func;
+    pin->opaque = opaque;
+    return true;
 }
 
 void tjs_buf_ref_release(JSContext *ctx, TJSBufferRef *ref) {
@@ -359,6 +400,9 @@ void tjs_buf_ref_release(JSContext *ctx, TJSBufferRef *ref) {
         CHECK_GT(pin->count, 0);
         if (--pin->count == 0) {
             HASH_DEL(qrt->buf_pins, pin);
+            if (pin->on_unpin) {
+                pin->on_unpin(JS_GetRuntime(ctx), pin->opaque);
+            }
             tjs__free(pin);
             /* Before dropping our reference, which may finalize the buffer. */
             JS_SetImmutableArrayBuffer(ref->abuf, false);

@@ -1,10 +1,10 @@
-// Regression: a `memory.grow` instruction executed mid-call relocates and frees
-// WAMR's linear-memory base. If an imported JS function runs later in the same
-// call and touches a TypedArray captured over the pre-grow memory.buffer, it
-// used to read/write freed memory (use-after-free). The import trampoline now
-// detaches any cached buffer whose base/size changed before re-entering JS, so
-// the stale view becomes inert (a detached TypedArray reads undefined and
-// ignores writes) instead of aliasing freed memory.
+// Regression: a `memory.grow` instruction executed mid-call used to relocate and
+// free WAMR's linear-memory base. If an imported JS function ran later in the
+// same call and touched a TypedArray captured over the pre-grow memory.buffer, it
+// read/wrote freed memory (use-after-free). The memory no longer moves, but JS
+// still must not see the old buffer: the import trampoline detaches any cached
+// buffer whose size changed before re-entering JS, so the stale view becomes
+// inert (a detached TypedArray reads undefined and ignores writes).
 
 import assert from 'tjs:assert';
 import data from './wasm/memory-grow-import.wasm' with { type: 'bytes' };

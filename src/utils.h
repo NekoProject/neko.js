@@ -173,6 +173,8 @@ typedef struct {
 void tjs_buf_ref_init(TJSBufferRef *ref);
 int tjs_buf_ref_get(JSContext *ctx, JSValueConst obj, TJSBufferRef *ref);
 void tjs_buf_ref_release(JSContext *ctx, TJSBufferRef *ref);
+bool tjs__check_buf_transfer(JSContext *ctx, JSValueConst abuf);
+bool tjs__buf_on_unpin(JSContext *ctx, JSValueConst abuf, void (*func)(JSRuntime *rt, void *opaque), void *opaque);
 
 extern const char *tjs_signal_map[];
 extern size_t tjs_signal_map_count;
