@@ -2,6 +2,7 @@
 #
 # Downloads the Mozilla CA certificate bundle from curl.se and converts it
 # to a C source file with a const char array for embedding in the binary.
+# The array has only the certificates; their names and fingerprints are comments.
 # The declarations live in src/cacert.h (hand-written).
 #
 
@@ -32,12 +33,14 @@ cat > "$OUTPUT" <<'HEADER'
 const char tjs_cacert_pem[] =
 HEADER
 
-# Convert PEM to C string literal (each line becomes "line\n")
-echo "$PEM" | while IFS= read -r line; do
-    # Escape backslashes and double quotes
-    escaped=$(printf '%s' "$line" | sed 's/\\/\\\\/g; s/"/\\"/g')
-    printf '    "%s\\n"\n' "$escaped" >> "$OUTPUT"
-done
+# mbedTLS reads only what is between BEGIN and END. As comments, the rest takes no space in the
+# executable but still shows in a diff which CA changed.
+echo "$PEM" | awk '
+    /^-----BEGIN /   { cert = 1 }
+    cert             { print "    \"" $0 "\\n\"" }
+    !cert && /[^#=]/ { print "    // " $0 }
+    /^-----END /     { cert = 0 }
+' >> "$OUTPUT"
 
 cat >> "$OUTPUT" <<'FOOTER'
 ;

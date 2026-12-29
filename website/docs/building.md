@@ -145,23 +145,34 @@ cmake --build build-slim
 ## Size-optimized builds
 
 These flags shrink the binary **without removing any feature** — they only change how the
-code is compiled and linked. They are independent of one another and can be combined.
+code is compiled and linked. Choose either `BUILD_WITH_SMALL_COLD_CODE` or `MinSizeRel`; all others
+can be combined freely.
 
-| CMake option                | Default | Effect                                                           |
-|-----------------------------|---------|------------------------------------------------------------------|
-| `BUILD_WITH_STRIP=ON`       | OFF     | Strip the symbol table from the binary after linking             |
-| `BUILD_WITH_LTO=ON`         | OFF     | Enable link-time optimization (smaller/faster code, slower link) |
-| `BUILD_WITH_GC_SECTIONS=ON` | OFF     | Per-function/data sections plus linker dead-code stripping       |
-| `BUILDTYPE=MinSizeRel`      | —       | Standard CMake build type that optimizes for size                |
+| CMake option                    | Default | Effect                                                                               |
+|---------------------------------|---------|--------------------------------------------------------------------------------------|
+| `BUILD_WITH_STRIP=ON`           | OFF     | Strip the symbol table from the binary after linking                                 |
+| `BUILD_WITH_LTO=ON`             | OFF     | Enable link-time optimization (usually faster code, not always smaller; slower link) |
+| `BUILD_WITH_GC_SECTIONS=ON`     | OFF     | Per-function/data sections plus linker dead-code stripping                           |
+| `BUILD_WITH_SMALL_COLD_CODE=ON` | OFF     | Compile SQLite, the networking libraries and most of `src/` with `-Os`               |
+| `BUILDTYPE=MinSizeRel`          | —       | Standard CMake build type that optimizes for size                                    |
 
 Notes:
 
 - `BUILD_WITH_STRIP` runs the toolchain's `strip` as a post-build step. It is skipped where
   `CMAKE_STRIP` is unset (e.g. MSVC).
 - `BUILD_WITH_LTO` falls back to a warning (not an error) if the toolchain cannot do
-  interprocedural optimization.
+  interprocedural optimization. The code is usually faster, but the binary is not always smaller:
+  with Clang it can even grow.
 - `BUILD_WITH_GC_SECTIONS` maps to `-Wl,--gc-sections` (GNU/lld), `-Wl,-dead_strip` (Apple), or
   `/OPT:REF /OPT:ICF` (MSVC).
+- `BUILD_WITH_SMALL_COLD_CODE` is meant for `Release` builds, and the released binaries use it. The
+  JS engine, the WebAssembly interpreter, mimalloc and the cryptography keep their optimization
+  level, so JavaScript runs as fast as without it. Parsing URLs is about 6% slower, and SQLite
+  about 2%.
+- Do not combine `BUILD_WITH_SMALL_COLD_CODE` with `MinSizeRel`. That already compiles everything
+  with `-Os`, so the option would only set `src/text-coding.c` and `src/ed25519.c` back to `-O3` and
+  make the binary larger.
+- `BUILD_WITH_SMALL_COLD_CODE` needs GCC or Clang. With MSVC, configuring fails.
 - `BUILDTYPE=MinSizeRel` needs no extra flag; it is a standard CMake build type. It compiles with
   `-Os` on GCC/Clang and `/O1` on MSVC.
 
@@ -171,7 +182,15 @@ code. Compared to the default `Release` build (`-O2`), compute-heavy JavaScript 
 slower, so prefer it only when binary size matters more than throughput.
 :::
 
-Direct CMake example:
+Direct CMake example, with the same options as the released binaries:
+
+```bash
+cmake -B build-small -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_WITH_SMALL_COLD_CODE=ON -DBUILD_WITH_STRIP=ON -DBUILD_WITH_GC_SECTIONS=ON
+cmake --build build-small
+```
+
+And one that optimizes everything for size:
 
 ```bash
 cmake -B build-min -DCMAKE_BUILD_TYPE=MinSizeRel \

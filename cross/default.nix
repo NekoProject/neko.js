@@ -7,6 +7,7 @@
 , file
 , gitMinimal
 , libffi
+, llvm
 , ninja
 , zig_0_17
 , util-linux
@@ -49,7 +50,12 @@ let
     ];
     # Without the error, a function newer than the version above is a null
     # pointer on that version, and configure checks report it as available.
-    cflags = "-isystem ${./macos/include} -Werror=unguarded-availability-new";
+    cflags = "-isystem ${./macos/include} -Werror=unguarded-availability-new"
+      # Otherwise most functions cannot be described in Apple's compact unwind format, and get a
+      # second description in __eh_frame.
+      + lib.optionalString (arch == "aarch64") " -fno-asynchronous-unwind-tables -fno-omit-frame-pointer";
+    # zig's -s leaves the symbol table in Mach-O files. llvm-strip also renews the ad-hoc signature.
+    strip = true;
     sharedLibrary = "dylib";
     ffiHost = "${arch}-apple-darwin";
     format = "Mach-O 64-bit (arm64|x86_64) executable";
@@ -169,7 +175,7 @@ let
     dontFixup = true;
   };
 
-  mkNeko = name: { triple, cmakeFlags, ffiHost, format, exe ? "", sharedLibrary ? "so", cflags ? "", linkerFlags ? "", postPatch ? "" }@target:
+  mkNeko = name: { triple, cmakeFlags, ffiHost, format, exe ? "", sharedLibrary ? "so", strip ? false, cflags ? "", linkerFlags ? "", postPatch ? "" }@target:
     let
       ffi = mkLibffi name target;
       runsHere = triple == "${stdenvNoCC.hostPlatform.parsed.cpu.name}-linux-musl" && stdenvNoCC.hostPlatform.isLinux;
@@ -200,10 +206,14 @@ let
         (lib.cmakeFeature "CMAKE_FIND_ROOT_PATH_MODE_INCLUDE" "ONLY")
         (lib.cmakeFeature "CMAKE_EXE_LINKER_FLAGS" linkerFlags)
         (lib.cmakeBool "BUILD_WITH_GC_SECTIONS" true)
+        (lib.cmakeBool "BUILD_WITH_SMALL_COLD_CODE" true)
         (lib.cmakeBool "BUILD_WITH_FFI" (ffiHost != null))
         # mimalloc would otherwise require ARMv8.1.
         (lib.cmakeBool "MI_NO_OPT_ARCH" true)
         (lib.cmakeFeature "FETCHCONTENT_SOURCE_DIR_SIMDE" "${simde}")
+      ] ++ lib.optionals strip [
+        (lib.cmakeBool "BUILD_WITH_STRIP" true)
+        (lib.cmakeFeature "CMAKE_STRIP" "${llvm}/bin/llvm-strip")
       ] ++ lib.optionals (ffiHost != null) [
         (lib.cmakeFeature "FFI_LIB" "${ffi}/lib/libffi.a")
         (lib.cmakeFeature "FFI_INCLUDE_DIR" "${ffi}/include")
@@ -231,6 +241,11 @@ let
         file -b $out/bin/neko${exe} | tee /dev/stderr | grep -qE '^${format}'
         if grep -a -o "$NIX_BUILD_TOP/$sourceRoot.\{0,80\}" $out/bin/neko${exe}; then
           echo "neko${exe} contains paths of the build directory" >&2
+          exit 1
+        fi
+      '' + lib.optionalString strip ''
+        if ${llvm}/bin/llvm-nm $out/bin/neko${exe} | grep ' _JS_NewContext$'; then
+          echo "neko${exe} is not stripped" >&2
           exit 1
         fi
       '' + lib.optionalString runsHere ''
