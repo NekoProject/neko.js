@@ -1,4 +1,4 @@
-import { createCryptoKey, CryptoKey, getKeyData } from './crypto-key.js';
+import { createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData } from './crypto-key.js';
 import {
     digestAlgorithms,
     nativeRsaGenerateKey,
@@ -74,7 +74,7 @@ export function rsaOaepEncrypt(algorithm, key, data, requiredUsage = 'encrypt') 
         return Promise.reject(new DOMException('Key must be a public key', 'InvalidAccessError'));
     }
 
-    if (key.algorithm.name !== 'RSA-OAEP') {
+    if (getKeyAlgorithm(key).name !== 'RSA-OAEP') {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -92,7 +92,7 @@ export function rsaOaepEncrypt(algorithm, key, data, requiredUsage = 'encrypt') 
         return Promise.reject(e);
     }
 
-    const hashName = key.algorithm.hash.name;
+    const hashName = getKeyAlgorithm(key).hash.name;
     const hashTypeId = digestAlgorithms[hashName];
     const { promise, resolve, reject } = Promise.withResolvers();
 
@@ -116,7 +116,7 @@ export function rsaOaepDecrypt(algorithm, key, data, requiredUsage = 'decrypt') 
         return Promise.reject(new DOMException('Key must be a private key', 'InvalidAccessError'));
     }
 
-    if (key.algorithm.name !== 'RSA-OAEP') {
+    if (getKeyAlgorithm(key).name !== 'RSA-OAEP') {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -134,7 +134,7 @@ export function rsaOaepDecrypt(algorithm, key, data, requiredUsage = 'decrypt') 
         return Promise.reject(e);
     }
 
-    const hashName = key.algorithm.hash.name;
+    const hashName = getKeyAlgorithm(key).hash.name;
     const hashTypeId = digestAlgorithms[hashName];
     const { promise, resolve, reject } = Promise.withResolvers();
 
@@ -160,7 +160,7 @@ export function rsaSign(algorithm, key, data) {
 
     const algoName = typeof algorithm === 'string' ? algorithm : algorithm?.name;
 
-    if (key.algorithm.name !== algoName) {
+    if (getKeyAlgorithm(key).name !== algoName) {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -179,7 +179,7 @@ export function rsaSign(algorithm, key, data) {
     const paddingMode = algoName === 'RSA-PSS'
         ? nativeRsaSign.RSA_PADDING_PSS
         : nativeRsaSign.RSA_PADDING_PKCS1V15;
-    const hashName = key.algorithm.hash.name;
+    const hashName = getKeyAlgorithm(key).hash.name;
     const hashTypeId = digestAlgorithms[hashName];
     const saltLength = algoName === 'RSA-PSS' ? algorithm.saltLength : 0;
     const { promise, resolve, reject } = Promise.withResolvers();
@@ -206,7 +206,7 @@ export function rsaVerify(algorithm, key, signature, data) {
 
     const algoName = typeof algorithm === 'string' ? algorithm : algorithm?.name;
 
-    if (key.algorithm.name !== algoName) {
+    if (getKeyAlgorithm(key).name !== algoName) {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -226,7 +226,7 @@ export function rsaVerify(algorithm, key, signature, data) {
     const paddingMode = algoName === 'RSA-PSS'
         ? nativeRsaVerify.RSA_PADDING_PSS
         : nativeRsaVerify.RSA_PADDING_PKCS1V15;
-    const hashName = key.algorithm.hash.name;
+    const hashName = getKeyAlgorithm(key).hash.name;
     const hashTypeId = digestAlgorithms[hashName];
     const saltLength = algoName === 'RSA-PSS' ? algorithm.saltLength : 0;
     const { promise, resolve, reject } = Promise.withResolvers();
@@ -365,13 +365,13 @@ export function rsaExportKey(format, key) {
     if (format === 'jwk') {
         const isPrivate = key.type === 'private';
         const components = nativeRsaExportJwk(getKeyData(key), isPrivate);
-        const hashName = key.algorithm.hash.name;
+        const hashName = getKeyAlgorithm(key).hash.name;
 
         const jwk = {
             kty: 'RSA',
             n: base64urlEncode(components.n),
             e: base64urlEncode(components.e),
-            alg: rsaJwkAlg(key.algorithm.name, hashName),
+            alg: rsaJwkAlg(getKeyAlgorithm(key).name, hashName),
             ext: key.extractable,
             key_ops: [ ...key.usages ],
         };

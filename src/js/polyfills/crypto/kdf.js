@@ -1,4 +1,4 @@
-import { createCryptoKey, CryptoKey, getKeyData } from './crypto-key.js';
+import { createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData } from './crypto-key.js';
 import { digestAlgorithms, nativePbkdf2, nativeHkdf, normalizeHashAlgorithm, toUint8Array } from './helpers.js';
 
 const validKdfUsages = [ 'deriveBits', 'deriveKey' ];
@@ -38,7 +38,7 @@ export function pbkdf2DeriveBits(algorithm, baseKey, length, requiredUsage = 'de
         return Promise.reject(new TypeError('baseKey must be a CryptoKey'));
     }
 
-    if (baseKey.algorithm.name !== 'PBKDF2') {
+    if (getKeyAlgorithm(baseKey).name !== 'PBKDF2') {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -90,7 +90,7 @@ export function hkdfDeriveBits(algorithm, baseKey, length, requiredUsage = 'deri
         return Promise.reject(new TypeError('baseKey must be a CryptoKey'));
     }
 
-    if (baseKey.algorithm.name !== 'HKDF') {
+    if (getKeyAlgorithm(baseKey).name !== 'HKDF') {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 

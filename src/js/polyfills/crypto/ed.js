@@ -1,4 +1,4 @@
-import { createCryptoKey, CryptoKey, getKeyData } from './crypto-key.js';
+import { createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData } from './crypto-key.js';
 import {
     nativeEd25519GenerateKey,
     nativeEd25519Sign,
@@ -57,7 +57,7 @@ export function ed25519Sign(algorithm, key, data) {
         return Promise.reject(new DOMException('Key must be a private key', 'InvalidAccessError'));
     }
 
-    if (key.algorithm.name !== 'Ed25519') {
+    if (getKeyAlgorithm(key).name !== 'Ed25519') {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -95,7 +95,7 @@ export function ed25519Verify(algorithm, key, signature, data) {
         return Promise.reject(new DOMException('Key must be a public key', 'InvalidAccessError'));
     }
 
-    if (key.algorithm.name !== 'Ed25519') {
+    if (getKeyAlgorithm(key).name !== 'Ed25519') {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 

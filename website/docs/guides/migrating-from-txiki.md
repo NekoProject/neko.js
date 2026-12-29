@@ -164,6 +164,10 @@ const { stdout } = neko.spawn(['gzip', '-dc', 'both.gz'], { stdout: 'pipe' });
 const text = await new Response(stdout).text();
 ```
 
+## Web Crypto
+
+As in Node.js, changing the object that `key.algorithm` returns does not change the key. In txiki.js, a key signs with SHA-512 after `key.algorithm.hash.name = 'SHA-512'`. Generate or import the key with the hash you need.
+
 ## structuredClone and postMessage
 
 As in Node.js:

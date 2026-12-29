@@ -13,6 +13,15 @@ export function getKeyData(key) {
     return getData(key)?.keyData;
 }
 
+// Operations must read this and not key.algorithm: a program can change what that returns.
+export function getKeyAlgorithm(key) {
+    if (!(key instanceof CryptoKey)) {
+        throw new TypeError('key must be a CryptoKey');
+    }
+
+    return getData(key).algorithm;
+}
+
 export function createCryptoKey(type, extractable, algorithm, usages, keyData) {
     // A program that has replaced Uint8Array or the iterator of arrays may hold the originals.
     const own = core.structuredClone({ algorithm, usages });

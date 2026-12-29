@@ -1,4 +1,4 @@
-import { createCryptoKey, CryptoKey, getKeyData } from './crypto-key.js';
+import { createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData } from './crypto-key.js';
 import {
     digestAlgorithms, nativeHmacSign, normalizeHashAlgorithm,
     hashBlockSizes, randomBytes, toUint8Array, base64urlEncode, base64urlDecode,
@@ -24,7 +24,7 @@ export function hmacSign(algorithm, key, data) {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (key.algorithm.name !== 'HMAC') {
+    if (getKeyAlgorithm(key).name !== 'HMAC') {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -32,7 +32,7 @@ export function hmacSign(algorithm, key, data) {
         return Promise.reject(new DOMException('Key does not support the "sign" operation', 'InvalidAccessError'));
     }
 
-    const hashName = normalizeHashAlgorithm(key.algorithm.hash);
+    const hashName = getKeyAlgorithm(key).hash.name;
     let bytes;
 
     try {
@@ -49,7 +49,7 @@ export function hmacVerify(algorithm, key, signature, data) {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (key.algorithm.name !== 'HMAC') {
+    if (getKeyAlgorithm(key).name !== 'HMAC') {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -57,7 +57,7 @@ export function hmacVerify(algorithm, key, signature, data) {
         return Promise.reject(new DOMException('Key does not support the "verify" operation', 'InvalidAccessError'));
     }
 
-    const hashName = normalizeHashAlgorithm(key.algorithm.hash);
+    const hashName = getKeyAlgorithm(key).hash.name;
     let sigBytes, dataBytes;
 
     try {
@@ -163,7 +163,7 @@ export function hmacExportKey(format, key) {
         return {
             kty: 'oct',
             k: base64urlEncode(getKeyData(key)),
-            alg: hmacJwkAlg[key.algorithm.hash.name],
+            alg: hmacJwkAlg[getKeyAlgorithm(key).hash.name],
             ext: key.extractable,
             key_ops: [ ...key.usages ],
         };

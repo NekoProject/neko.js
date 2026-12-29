@@ -1,4 +1,5 @@
 import { aesEncrypt, aesDecrypt, aesGenerateKey, aesImportKey, aesExportKey, aesKwWrap, aesKwUnwrap } from './aes.js';
+import { getKeyAlgorithm } from './crypto-key.js';
 import { digest } from './digest.js';
 import { ecGenerateKey, ecdsaSign, ecdsaVerify, ecdhDeriveBits, ecImportKey, ecExportKey } from './ec.js';
 import { ed25519GenerateKey, ed25519Sign, ed25519Verify, ed25519ImportKey, ed25519ExportKey } from './ed.js';
@@ -313,7 +314,7 @@ export class SubtleCrypto {
             throw new DOMException('Key is not extractable', 'InvalidAccessError');
         }
 
-        if (wrappingKey.algorithm.name !== wrapAlgorithm.name) {
+        if (getKeyAlgorithm(wrappingKey).name !== wrapAlgorithm.name) {
             throw new DOMException('Wrapping key algorithm mismatch', 'InvalidAccessError');
         }
 
@@ -346,7 +347,7 @@ export class SubtleCrypto {
             throw new DOMException('Key does not support the "unwrapKey" operation', 'InvalidAccessError');
         }
 
-        if (unwrappingKey.algorithm.name !== unwrapAlgorithm.name) {
+        if (getKeyAlgorithm(unwrappingKey).name !== unwrapAlgorithm.name) {
             throw new DOMException('Unwrapping key algorithm mismatch', 'InvalidAccessError');
         }
 
@@ -388,7 +389,7 @@ export class SubtleCrypto {
     }
 
     async exportKey(format, key) {
-        const algoName = key?.algorithm?.name;
+        const algoName = getKeyAlgorithm(key).name;
 
         switch (algoName) {
             case 'HMAC':

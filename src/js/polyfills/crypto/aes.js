@@ -1,4 +1,4 @@
-import { createCryptoKey, CryptoKey, getKeyData } from './crypto-key.js';
+import { createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData } from './crypto-key.js';
 import { nativeCipher, nativeAesKw, randomBytes, toUint8Array, base64urlEncode, base64urlDecode } from './helpers.js';
 
 const CIPHER_AES_CBC = nativeCipher.CIPHER_AES_CBC;
@@ -53,7 +53,7 @@ export function aesEncrypt(algorithm, key, data, requiredUsage = 'encrypt') {
         return Promise.reject(new DOMException(`Unrecognized algorithm name: ${algoName}`, 'NotSupportedError'));
     }
 
-    if (key.algorithm.name !== algoName) {
+    if (getKeyAlgorithm(key).name !== algoName) {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -155,7 +155,7 @@ export function aesDecrypt(algorithm, key, data, requiredUsage = 'decrypt') {
         return Promise.reject(new DOMException(`Unrecognized algorithm name: ${algoName}`, 'NotSupportedError'));
     }
 
-    if (key.algorithm.name !== algoName) {
+    if (getKeyAlgorithm(key).name !== algoName) {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -340,7 +340,7 @@ export function aesExportKey(format, key) {
         return {
             kty: 'oct',
             k: base64urlEncode(getKeyData(key)),
-            alg: aesJwkAlg(key.algorithm.name, key.algorithm.length),
+            alg: aesJwkAlg(getKeyAlgorithm(key).name, getKeyAlgorithm(key).length),
             ext: key.extractable,
             key_ops: [ ...key.usages ],
         };

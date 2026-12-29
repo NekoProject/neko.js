@@ -1,4 +1,4 @@
-import { createCryptoKey, CryptoKey, getKeyData } from './crypto-key.js';
+import { createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData } from './crypto-key.js';
 import {
     curveAlgorithms,
     curveIdToName,
@@ -73,7 +73,7 @@ export function ecdsaSign(algorithm, key, data) {
         return Promise.reject(new DOMException('Key must be a private key', 'InvalidAccessError'));
     }
 
-    if (key.algorithm.name !== 'ECDSA') {
+    if (getKeyAlgorithm(key).name !== 'ECDSA') {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -90,7 +90,7 @@ export function ecdsaSign(algorithm, key, data) {
         return Promise.reject(e);
     }
 
-    const curveId = curveAlgorithms[key.algorithm.namedCurve];
+    const curveId = curveAlgorithms[getKeyAlgorithm(key).namedCurve];
     const hashTypeId = digestAlgorithms[hashName];
     const { promise, resolve, reject } = Promise.withResolvers();
 
@@ -114,7 +114,7 @@ export function ecdsaVerify(algorithm, key, signature, data) {
         return Promise.reject(new DOMException('Key must be a public key', 'InvalidAccessError'));
     }
 
-    if (key.algorithm.name !== 'ECDSA') {
+    if (getKeyAlgorithm(key).name !== 'ECDSA') {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -132,7 +132,7 @@ export function ecdsaVerify(algorithm, key, signature, data) {
         return Promise.reject(e);
     }
 
-    const curveId = curveAlgorithms[key.algorithm.namedCurve];
+    const curveId = curveAlgorithms[getKeyAlgorithm(key).namedCurve];
     const hashTypeId = digestAlgorithms[hashName];
     const { promise, resolve, reject } = Promise.withResolvers();
 
@@ -156,7 +156,7 @@ export function ecdhDeriveBits(algorithm, baseKey, length, requiredUsage = 'deri
         return Promise.reject(new DOMException('Key must be a private key', 'InvalidAccessError'));
     }
 
-    if (baseKey.algorithm.name !== 'ECDH') {
+    if (getKeyAlgorithm(baseKey).name !== 'ECDH') {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -171,11 +171,11 @@ export function ecdhDeriveBits(algorithm, baseKey, length, requiredUsage = 'deri
         return Promise.reject(new TypeError('algorithm.public must be a CryptoKey'));
     }
 
-    if (pubKey.algorithm.name !== 'ECDH') {
+    if (getKeyAlgorithm(pubKey).name !== 'ECDH') {
         return Promise.reject(new DOMException('Public key algorithm mismatch', 'InvalidAccessError'));
     }
 
-    if (pubKey.algorithm.namedCurve !== baseKey.algorithm.namedCurve) {
+    if (getKeyAlgorithm(pubKey).namedCurve !== getKeyAlgorithm(baseKey).namedCurve) {
         return Promise.reject(new DOMException('Curve mismatch between keys', 'InvalidAccessError'));
     }
 
@@ -183,7 +183,7 @@ export function ecdhDeriveBits(algorithm, baseKey, length, requiredUsage = 'deri
         return Promise.resolve(new ArrayBuffer(0));
     }
 
-    const namedCurve = baseKey.algorithm.namedCurve;
+    const namedCurve = getKeyAlgorithm(baseKey).namedCurve;
     const maxBits = curveByteSizes[namedCurve] * 8;
 
     if (length !== null && length > maxBits) {
@@ -346,7 +346,7 @@ export function ecExportKey(format, key) {
             throw new DOMException('Cannot export private key as spki', 'InvalidAccessError');
         }
 
-        const curveId = curveAlgorithms[key.algorithm.namedCurve];
+        const curveId = curveAlgorithms[getKeyAlgorithm(key).namedCurve];
         const der = nativeEcKeyToDer(getKeyData(key), curveId, false);
 
         return der.buffer.slice(der.byteOffset, der.byteOffset + der.byteLength);
@@ -357,14 +357,14 @@ export function ecExportKey(format, key) {
             throw new DOMException('Cannot export public key as pkcs8', 'InvalidAccessError');
         }
 
-        const curveId = curveAlgorithms[key.algorithm.namedCurve];
+        const curveId = curveAlgorithms[getKeyAlgorithm(key).namedCurve];
         const der = nativeEcKeyToDer(getKeyData(key), curveId, true);
 
         return der.buffer.slice(der.byteOffset, der.byteOffset + der.byteLength);
     }
 
     if (format === 'jwk') {
-        const namedCurve = key.algorithm.namedCurve;
+        const namedCurve = getKeyAlgorithm(key).namedCurve;
         const size = curveByteSizes[namedCurve];
         const curveId = curveAlgorithms[namedCurve];
         let pubBytes;

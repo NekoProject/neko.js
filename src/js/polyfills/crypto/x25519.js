@@ -1,4 +1,4 @@
-import { createCryptoKey, CryptoKey, getKeyData } from './crypto-key.js';
+import { createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData } from './crypto-key.js';
 import {
     nativeX25519GenerateKey,
     nativeX25519DeriveBits,
@@ -56,7 +56,7 @@ export function x25519DeriveBits(algorithm, baseKey, length, requiredUsage = 'de
         return Promise.reject(new DOMException('Key must be a private key', 'InvalidAccessError'));
     }
 
-    if (baseKey.algorithm.name !== 'X25519') {
+    if (getKeyAlgorithm(baseKey).name !== 'X25519') {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
@@ -71,7 +71,7 @@ export function x25519DeriveBits(algorithm, baseKey, length, requiredUsage = 'de
         return Promise.reject(new TypeError('algorithm.public must be a CryptoKey'));
     }
 
-    if (pubKey.algorithm.name !== 'X25519') {
+    if (getKeyAlgorithm(pubKey).name !== 'X25519') {
         return Promise.reject(new DOMException('Public key algorithm mismatch', 'InvalidAccessError'));
     }
 
