@@ -1,0 +1,141 @@
+Look up the name of a function expression after everything that the function
+declares. The name is in a scope of its own around the function
+(InstantiateOrdinaryFunctionExpression in the specification), but it is stored as
+one more variable of the function, and find_var() found that one first:
+
+- `(function x() { var x = 4; eval(''); return x; })()` returned the function, also
+  with a parameter or a function called `x`: a direct eval() always adds the
+  variable
+- after `eval('var x = 4')`, `x` was still the function
+
+Code in a direct eval() in a nested function could also overwrite the name, as
+its closure variable had lost the kind that makes it read-only.
+
+diff --git a/quickjs.c b/quickjs.c
+index d39e74b..edc1830 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -24300,6 +24300,8 @@ static int find_arg(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
+     return -1;
+ }
+ 
++/* does not find the name of a function expression: it is in a scope around
++   the function, so everything that the function declares comes first */
+ static int find_var(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
+ {
+     JSVarDef *vd;
+@@ -24310,13 +24312,13 @@ static int find_var(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
+         if (i == -1)
+             goto not_found;
+         vd = &fd->vars[i];
+-        if (vd->scope_level == 0)
++        if (vd->scope_level == 0 && vd->var_kind != JS_VAR_FUNCTION_NAME)
+             return i;
+     }
+     for(i = fd->var_count; i-- > 0;) {
+         vd = &fd->vars[i];
+         if (vd->var_name == name)
+-            if (vd->scope_level == 0)
++            if (vd->scope_level == 0 && vd->var_kind != JS_VAR_FUNCTION_NAME)
+                 return i;
+     }
+ not_found:
+@@ -34117,7 +34119,21 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+             /* 'arguments' pseudo variable */
+             var_idx = add_arguments_var(ctx, s);
+         }
+-        if (var_idx < 0 && s->is_func_expr && var_name == s->func_name) {
++    }
++    if (var_idx < 0) {
++        /* check eval object */
++        if (!is_arg_scope && s->var_object_idx >= 0 && !is_pseudo_var) {
++            dbuf_putc(bc, OP_get_loc);
++            dbuf_put_u16(bc, s->var_object_idx);
++            var_object_test(ctx, s, var_name, op, bc, &label_done, 0);
++        }
++        /* check eval object in argument scope */
++        if (s->arg_var_object_idx >= 0 && !is_pseudo_var) {
++            dbuf_putc(bc, OP_get_loc);
++            dbuf_put_u16(bc, s->arg_var_object_idx);
++            var_object_test(ctx, s, var_name, op, bc, &label_done, 0);
++        }
++        if (s->is_func_expr && var_name == s->func_name) {
+             /* add a new variable with the function name */
+             var_idx = add_func_var(ctx, s, var_name);
+         }
+@@ -34228,18 +34244,6 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+         }
+         goto done;
+     }
+-    /* check eval object */
+-    if (!is_arg_scope && s->var_object_idx >= 0 && !is_pseudo_var) {
+-        dbuf_putc(bc, OP_get_loc);
+-        dbuf_put_u16(bc, s->var_object_idx);
+-        var_object_test(ctx, s, var_name, op, bc, &label_done, 0);
+-    }
+-    /* check eval object in argument scope */
+-    if (s->arg_var_object_idx >= 0 && !is_pseudo_var) {
+-        dbuf_putc(bc, OP_get_loc);
+-        dbuf_put_u16(bc, s->arg_var_object_idx);
+-        var_object_test(ctx, s, var_name, op, bc, &label_done, 0);
+-    }
+ 
+     /* check parent scopes */
+     for (fd = s; fd->parent;) {
+@@ -34287,11 +34291,6 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+             var_idx = add_arguments_var(ctx, fd);
+             break;
+         }
+-        if (fd->is_func_expr && fd->func_name == var_name) {
+-            /* add a new variable with the function name */
+-            var_idx = add_func_var(ctx, fd, var_name);
+-            break;
+-        }
+ 
+         /* check eval object */
+         if (!is_arg_scope && fd->var_object_idx >= 0 && !is_pseudo_var) {
+@@ -34317,6 +34316,12 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+             var_object_test(ctx, s, var_name, op, bc, &label_done, 0);
+         }
+ 
++        if (fd->is_func_expr && fd->func_name == var_name) {
++            /* add a new variable with the function name */
++            var_idx = add_func_var(ctx, fd, var_name);
++            break;
++        }
++
+         if (fd->is_eval)
+             break; /* it it necessarily the top level function */
+     }
+@@ -34819,7 +34824,6 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+         is_arg_scope = (scope_idx == ARG_SCOPE_END);
+         if (!is_arg_scope) {
+             /* add unscoped variables */
+-            /* XXX: propagate is_const and var_kind too ? */
+             for(i = 0; i < fd->arg_count; i++) {
+                 vd = &fd->args[i];
+                 if (vd->var_name != JS_ATOM_NULL) {
+@@ -34837,8 +34841,9 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+                     vd->var_name != JS_ATOM_NULL) {
+                     capture_var(fd, vd);
+                     get_closure_var(ctx, s, fd,
+-                                    JS_CLOSURE_LOCAL, i, vd->var_name, false,
+-                                    vd->is_lexical, JS_VAR_NORMAL);
++                                    JS_CLOSURE_LOCAL, i, vd->var_name,
++                                    vd->is_const, vd->is_lexical,
++                                    vd->var_kind);
+                 }
+             }
+         } else {
+@@ -34848,8 +34853,9 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+                 if (vd->scope_level == 0 && is_var_in_arg_scope(vd)) {
+                     capture_var(fd, vd);
+                     get_closure_var(ctx, s, fd,
+-                                    JS_CLOSURE_LOCAL, i, vd->var_name, false,
+-                                    vd->is_lexical, JS_VAR_NORMAL);
++                                    JS_CLOSURE_LOCAL, i, vd->var_name,
++                                    vd->is_const, vd->is_lexical,
++                                    vd->var_kind);
+                 }
+             }
+         }

@@ -348,6 +348,22 @@ Rename one of the two. In a block, you can also write `let` instead of `var` if 
 
 Outside of blocks, a function with a label is declared like one without, as in Node.js: after `x = 1; l: function x() {}`, `x` is `1`. In txiki.js, `x` is the function if you run this code with `tjs eval`.
 
+## Functions that contain a variable with their own name
+
+In `(function x() { … })`, a variable, parameter or function called `x` inside of the function hides the function itself, as in Node.js. In txiki.js, `x` can still be the function if the code calls `eval()` directly:
+
+```js
+(function x() {
+    var x = 4;
+    eval('');
+    return x; // 4; in txiki.js: the function
+})();
+```
+
+The same goes for a variable that `eval('var x = 4')` declares.
+
+Without such a variable, `x` always stays the function. Assigning to it does nothing, or throws a `TypeError` if the function is in strict mode. In txiki.js, an assignment replaces it if it is in a nested function that calls `eval()` directly, or in the code that this `eval()` runs.
+
 ## import.meta.url
 
 As in Node.js, spaces, `#`, `?`, `%`, letters outside ASCII and some other characters of the path are escaped. For `/my app/main.js`, the URL is `file:///my%20app/main.js`; in txiki.js it is `file:///my app/main.js`. On Windows, it is `file:///C:/app/main.js` instead of `file://C:\app\main.js`.
