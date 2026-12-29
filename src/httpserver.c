@@ -1101,8 +1101,15 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             /* A body with a Content-Length is collected before the handler is
              * invoked. Any other ends with an h1 last-chunk or with the h2/h3
              * stream, so invoke the handler now and stream the body to it. */
-            if (lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_CONTENT_LENGTH) <= 0) {
-                req->chunked = true;
+            req->chunked = lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_CONTENT_LENGTH) <= 0;
+
+            /* lws would keep the buffer of the headers until the body is complete. All
+             * connections share these, and a few clients could take every one. */
+            if (tjs_http_is_mux(wsi)) {
+                lws_http_headers_detach(wsi);
+            }
+
+            if (req->chunked) {
                 tjs_http_invoke_handler(s, req);
             }
             return 0;

@@ -747,6 +747,9 @@ static void tjs__lws_init(TJSRuntime *qrt) {
     /* Match Node.js / Deno default max header size (16 KiB). */
     info.pt_serv_buf_size = 16384;
     info.max_http_header_data2 = 16384;
+    /* A client may have 24 requests at once on an HTTP/2 connection and 400 on an HTTP/3 one, but of
+     * uploads that come together lws would only take 8, and refuse the others. */
+    info.max_http_header_pool_per_mux = 400;
 
     /* Use the existing libuv event loop via our own event lib. */
     info.event_lib_custom = &tjs_lws_evlib;
