@@ -196,14 +196,26 @@ The following are **not** currently supported:
 
 A `Table` of `funcref` keeps every instance that has imported or exported it in memory, for as long as the table itself is in use. That includes instances whose functions are no longer in the table. If your program keeps creating instances, give them a new table from time to time.
 
-A mutable `Global` of type `funcref` also keeps every instance that has imported it in memory, even if the instance has never stored a function there. How long depends on where the `Global` comes from:
+A mutable `Global` of type `funcref` also keeps instances in memory once a module has imported or exported it:
 
-- If you create it with `new WebAssembly.Global()`, the instances stay for as long as the `Global` itself is in use.
-- If a module exports it, the instances stay for as long as the instance that exports it is in use. It is not enough to drop the `Global` object: if you still use a function of the exporting instance, for example, all the importing instances stay.
+- Every instance that has imported it, even if the instance has never stored a function there.
+- Every instance whose function JS has stored there, even if the function has been replaced since.
 
-In both cases, an instance that you still use also keeps the `Global` that it has imported, and with it all the other instances that have imported the same one. This does not apply to an immutable `Global`, or to one of another type.
+How long they stay depends on where the `Global` comes from:
+
+- If you create it with `new WebAssembly.Global()`, they stay for as long as the `Global` itself is in use.
+- If a module exports it, they stay for as long as the instance that exports it is in use. It is not enough to drop the `Global` object: if you still use a function of the exporting instance, for example, all of them stay.
+
+An instance that you still use also keeps the mutable `Global` that it has imported, and with it all of these instances.
 
 An instance also keeps every instance whose functions you pass to it as a `funcref` argument, for as long as it is in use itself.
+
+A function that itself takes or returns a `funcref` keeps more. The following stay for as long as the instance of this function is in use, even if you have dropped them:
+
+- Every `Table` and every mutable `Global` in which JS has stored the function, once a module has imported or exported them, together with the instances that they keep.
+- Every instance that got the function as an argument or as an immutable global import.
+
+An immutable `Global` with any other function does not keep the instances that import it, and neither does a `Global` of another type.
 
 A memory reserves address space for its `maximum`, or for 4 GiB if it has none, so that it doesn't move when it grows. Tools such as `top` count this as virtual memory. It takes up no RAM. If the address space is limited, for example with `ulimit -v`, the memory may not be able to grow to its `maximum`.
 

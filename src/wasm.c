@@ -170,7 +170,7 @@ static void tjs__externref_retain(JSRuntime *rt, TJSWasmState *state, uint32_t r
     }
 }
 
-/* It no longer has it. `is_finalizer` if it goes away with its instance or table. */
+/* It no longer has it. `is_finalizer` if it goes away with its instance, table or Global. */
 static void tjs__externref_release(JSRuntime *rt, TJSWasmState *state, uint32_t ref, bool is_finalizer) {
     TJSWasmExternref *r = tjs__externref_get(state, ref);
     if (!r) {
