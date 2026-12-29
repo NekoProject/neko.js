@@ -1,0 +1,427 @@
+Give the variable that a function in a block has outside of the block the same value
+as Node.js does (annex B.3.2 of the specification). In sloppy code, the function is
+assigned to that variable when its declaration is evaluated:
+
+- it was a second function object: `{ function x() {} x.a = 1; } return x.a;` returned
+  undefined, and `{ x = 1; function x() {} } return x;` the function. Now it is the
+  value that `x` has in the block
+- the second of two functions with the same name in a block was not assigned
+- a function that is a branch of an `if` statement was in one scope with the
+  condition and the other branch: `if (typeof x === 'undefined') function x() {}`
+  did nothing, and in `if (0) function x() {} else if (1) function x() {}`, the
+  second one was not assigned
+- a lexical declaration after the function was missed, so the function replaced what
+  is outside of the block: `{ { function x() {} } let x; } return x;`. In a script,
+  `{ function x() {} } let x = 1;` threw a ReferenceError, and
+  `{ function x() {} } let x; function x() {}` was not a syntax error
+- in a direct eval() in a `with` statement, it replaced a property of the object
+  instead of the variable
+
+Whether a function is assigned is now decided once everything around it is parsed.
+
+What a direct eval() in a function declares also keeps its value if it exists already:
+`eval('var r = x; function x() {} { function x() {} } r')` returned undefined, and
+`eval('var x = 1'); eval('var x'); return x;`, too.
+
+Upstream has the same code in 2605c2ae. This needs is_parameter_name() of
+quickjs-parameter-pattern.patch.
+
+diff --git a/quickjs-opcode.h b/quickjs-opcode.h
+index ec2a5ad..e622ffb 100644
+--- a/quickjs-opcode.h
++++ b/quickjs-opcode.h
+@@ -295,6 +295,7 @@ def(get_array_el_opt_chain, 1, 2, 1, none) /* emitted in phase 1, removed in pha
+ def( set_class_name, 5, 1, 1, u32) /* emitted in phase 1, removed in phase 2 */
+ 
+ def( dispose_scope, 3, 0, 0, u16) /* emitted in phase 1, removed in phase 2 */
++def(scope_hoist_func, 7, 0, 0, atom_u16) /* emitted in phase 1, removed in phase 2 */
+ 
+ def(     source_loc, 9, 0, 0, u32x2) /* emitted in phase 1, removed in phase 3 */
+ 
+diff --git a/quickjs.c b/quickjs.c
+index ec1e028..84d1034 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -832,6 +832,8 @@ typedef struct JSVarDef {
+     uint8_t is_captured : 1;
+     uint8_t is_static_private : 1; /* only used during private class field parsing */
+     uint8_t var_kind : 4; /* see JSVarKindEnum */
++    /* only used during compilation: see is_hoisted_func() */
++    uint8_t is_hoisted : 1;
+     /* if is_captured = true, provides the index of the corresponding
+        JSVarRef on stack */
+     uint16_t var_ref_idx;
+@@ -29500,6 +29502,21 @@ static void set_eval_ret_undefined(JSParseState *s)
+     }
+ }
+ 
++/* A function declaration as a branch is only allowed in sloppy code, and is in a
++   block of its own (annex B.3.3). */
++static __exception int js_parse_if_branch(JSParseState *s)
++{
++    bool is_func = s->token.val == TOK_FUNCTION;
++
++    if (is_func)
++        push_scope(s);
++    if (js_parse_statement_or_decl(s, s->cur_func->is_strict_mode ? 0 : DECL_MASK_FUNC))
++        return -1;
++    if (is_func)
++        pop_scope(s);
++    return 0;
++}
++
+ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                                                   int decl_mask)
+ {
+@@ -29639,21 +29656,14 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+         break;
+     case TOK_IF:
+         {
+-            int label1, label2, mask;
++            int label1, label2;
+             if (next_token(s))
+                 goto fail;
+-            /* create a new scope for `let f;if(1) function f(){}` */
+-            push_scope(s);
+             set_eval_ret_undefined(s);
+             if (js_parse_expr_paren(s))
+                 goto fail;
+             label1 = emit_goto(s, OP_if_false, -1);
+-            if (s->cur_func->is_strict_mode)
+-                mask = 0;
+-            else
+-                mask = DECL_MASK_FUNC; /* Annex B.3.4 */
+-
+-            if (js_parse_statement_or_decl(s, mask))
++            if (js_parse_if_branch(s))
+                 goto fail;
+ 
+             if (s->token.val == TOK_ELSE) {
+@@ -29662,13 +29672,12 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                     goto fail;
+ 
+                 emit_label(s, label1);
+-                if (js_parse_statement_or_decl(s, mask))
++                if (js_parse_if_branch(s))
+                     goto fail;
+ 
+                 label1 = label2;
+             }
+             emit_label(s, label1);
+-            pop_scope(s);
+         }
+         break;
+     case TOK_WHILE:
+@@ -35144,6 +35153,22 @@ static bool code_match(CodeContext *s, int pos, ...)
+     return ret;
+ }
+ 
++/* Where a `var` in eval code creates its variable. Returns the index of the
++   closure variable that already has this name, or else of the object that holds
++   the variables that eval() adds to a function, or -1 for the global object. */
++static int find_eval_var(JSFunctionDef *s, JSAtom name)
++{
++    int idx;
++
++    for (idx = 0; idx < s->closure_var_count; idx++) {
++        JSClosureVar *cv = &s->closure_var[idx];
++        if (cv->var_name == name || cv->var_name == JS_ATOM__var_ ||
++            cv->var_name == JS_ATOM__arg_var_)
++            return idx;
++    }
++    return -1;
++}
++
+ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, DynBuf *bc)
+ {
+     int i, idx, label_next = -1;
+@@ -35196,20 +35221,16 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
+            enclosing variables */
+         /* If the outer function has a variable environment,
+            create a property for the variable there */
+-        for(idx = 0; idx < s->closure_var_count; idx++) {
+-            JSClosureVar *cv = &s->closure_var[idx];
+-            if (cv->var_name == hf->var_name) {
++        idx = find_eval_var(s, hf->var_name);
++        if (idx >= 0) {
++            if (s->closure_var[idx].var_name == hf->var_name) {
+                 has_closure = 2;
+                 force_init = false;
+-                break;
+-            }
+-            if (cv->var_name == JS_ATOM__var_ ||
+-                cv->var_name == JS_ATOM__arg_var_) {
++            } else {
+                 dbuf_putc(bc, OP_get_var_ref);
+                 dbuf_put_u16(bc, idx);
+                 has_closure = 1;
+                 force_init = true;
+-                break;
+             }
+         }
+         if (!has_closure) {
+@@ -35248,6 +35269,11 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
+                     dbuf_putc(bc, OP_set_name);
+                     dbuf_put_u32(bc, JS_DupAtom(ctx, JS_ATOM_default));
+                 }
++            } else if (has_closure == 1) {
++                /* keep the value if the variable already exists */
++                dbuf_putc(bc, OP_dup);
++                dbuf_putc(bc, OP_get_field);
++                dbuf_put_u32(bc, JS_DupAtom(ctx, hf->var_name));
+             } else {
+                 dbuf_putc(bc, OP_undefined);
+             }
+@@ -35351,6 +35377,43 @@ static int get_label_pos(JSFunctionDef *s, int label)
+     return pos;
+ }
+ 
++/* When a function in a block is evaluated, its variable outside of the block gets
++   the value of the one in the block, which may not be the function any more. */
++static void hoist_func(JSContext *ctx, JSFunctionDef *s, JSAtom name,
++                       int scope, DynBuf *bc)
++{
++    int func_idx, idx, label_done = -1;
++
++    func_idx = find_var_in_scope(ctx, s, name, scope);
++    if (!s->vars[func_idx].is_hoisted)
++        return;
++    dbuf_putc(bc, OP_get_loc);
++    dbuf_put_u16(bc, func_idx);
++    if (!s->is_global_var) {
++        dbuf_putc(bc, OP_put_loc);
++        dbuf_put_u16(bc, find_var(ctx, s, name));
++        return;
++    }
++    idx = find_eval_var(s, name);
++    if (idx >= 0 && s->closure_var[idx].var_name == name) {
++        dbuf_putc(bc, OP_put_var_ref);
++        dbuf_put_u16(bc, idx);
++        return;
++    }
++    if (idx >= 0) {
++        dbuf_putc(bc, OP_get_var_ref);
++        dbuf_put_u16(bc, idx);
++        var_object_test(ctx, s, name, OP_scope_put_var, bc, &label_done, 0);
++    }
++    dbuf_putc(bc, OP_put_var);
++    dbuf_put_u32(bc, JS_DupAtom(ctx, name));
++    if (label_done >= 0) {
++        dbuf_putc(bc, OP_label);
++        dbuf_put_u32(bc, label_done);
++        s->label_slots[label_done].pos2 = bc->size;
++    }
++}
++
+ /* convert global variable accesses to local variables or closure
+    variables when necessary */
+ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -35372,26 +35435,20 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+         JSGlobalVar *hf = &s->global_vars[i];
+         int flags;
+ 
+-        /* check if global variable (XXX: simplify) */
+-        for(idx = 0; idx < s->closure_var_count; idx++) {
+-            JSClosureVar *cv = &s->closure_var[idx];
+-            if (cv->var_name == hf->var_name) {
+-                if (s->eval_type == JS_EVAL_TYPE_DIRECT &&
+-                    cv->is_lexical) {
+-                    /* Check if a lexical variable is
+-                       redefined as 'var'. XXX: Could abort
+-                       compilation here, but for consistency
+-                       with the other checks, we delay the
+-                       error generation. */
+-                    dbuf_putc(&bc_out, OP_throw_error);
+-                    dbuf_put_u32(&bc_out, JS_DupAtom(ctx, hf->var_name));
+-                    dbuf_putc(&bc_out, JS_THROW_VAR_REDECL);
+-                }
+-                goto next;
++        idx = find_eval_var(s, hf->var_name);
++        if (idx >= 0) {
++            if (s->eval_type == JS_EVAL_TYPE_DIRECT &&
++                s->closure_var[idx].is_lexical) {
++                /* Check if a lexical variable is
++                   redefined as 'var'. XXX: Could abort
++                   compilation here, but for consistency
++                   with the other checks, we delay the
++                   error generation. */
++                dbuf_putc(&bc_out, OP_throw_error);
++                dbuf_put_u32(&bc_out, JS_DupAtom(ctx, hf->var_name));
++                dbuf_putc(&bc_out, JS_THROW_VAR_REDECL);
+             }
+-            if (cv->var_name == JS_ATOM__var_ ||
+-                cv->var_name == JS_ATOM__arg_var_)
+-                goto next;
++            continue;
+         }
+ 
+         dbuf_putc(&bc_out, OP_check_define_var);
+@@ -35402,7 +35459,6 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+         if (hf->cpool_idx >= 0)
+             flags |= DEFINE_GLOBAL_FUNC_VAR;
+         dbuf_putc(&bc_out, flags);
+-    next: ;
+     }
+ 
+     line_num = 0; /* avoid warning */
+@@ -35596,6 +35652,13 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+             }
+             break;
+ 
++        case OP_scope_hoist_func:
++            var_name = get_u32(bc_buf + pos + 1);
++            scope = get_u16(bc_buf + pos + 5);
++            hoist_func(ctx, s, var_name, scope, &bc_out);
++            JS_FreeAtom(ctx, var_name);
++            break;
++
+         case OP_leave_scope:
+             {
+                 int scope_idx, scope = get_u16(bc_buf + pos + 1);
+@@ -37194,6 +37257,57 @@ static int add_module_variables(JSContext *ctx, JSFunctionDef *fd)
+     return 0;
+ }
+ 
++/* Is the function 'name' in the block 'scope' also assigned to a variable of the
++   function, script or eval code around it (annex B.3.2)? Not if it has the name
++   of a parameter, or if a `var` in its place would conflict with a lexical
++   declaration. Like V8, and unlike the specification, this ignores conflicts
++   with functions in the blocks around it. */
++static bool is_hoisted_func(JSContext *ctx, JSFunctionDef *fd, JSAtom name,
++                            int scope)
++{
++    int i;
++
++    if (is_parameter_name(ctx, fd, name) ||
++        (name == JS_ATOM_arguments && fd->has_arguments_binding))
++        return false;
++    for (i = 0; i < fd->var_count; i++) {
++        JSVarDef *vd = &fd->vars[i];
++        if (vd->var_name == name && vd->is_lexical &&
++            vd->var_kind != JS_VAR_FUNCTION_DECL && vd->scope_level != scope &&
++            is_child_scope(ctx, fd, scope, vd->scope_level))
++            return false;
++    }
++    return !(fd->is_global_var && find_lexical_global_var(fd, name));
++}
++
++/* Create the variables that functions in blocks are assigned to. Only possible
++   once the whole function is parsed: the lexical declaration that prevents it
++   can come after the block. */
++static int add_hoisted_func_vars(JSContext *ctx, JSFunctionDef *fd)
++{
++    int i, count;
++
++    if (fd->is_strict_mode)
++        return 0;
++    count = fd->var_count;
++    for (i = 0; i < count; i++) {
++        JSAtom name = fd->vars[i].var_name;
++
++        if (fd->vars[i].var_kind != JS_VAR_FUNCTION_DECL ||
++            !is_hoisted_func(ctx, fd, name, fd->vars[i].scope_level))
++            continue;
++        fd->vars[i].is_hoisted = true;
++        if (fd->is_global_var) {
++            if (!find_global_var(fd, name) && !add_global_var(ctx, fd, name))
++                return -1;
++        } else {
++            if (find_var(ctx, fd, name) < 0 && add_var(ctx, fd, name) < 0)
++                return -1;
++        }
++    }
++    return 0;
++}
++
+ /* create a function object from a function definition. The function
+    definition is freed. All the child functions are also created. It
+    must be done this way to resolve all the variables. */
+@@ -37206,6 +37320,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+     int function_size, byte_code_offset, cpool_offset;
+     int closure_var_offset, vardefs_offset;
+ 
++    if (add_hoisted_func_vars(ctx, fd))
++        goto fail;
++
+     /* recompute scope linkage */
+     for (scope = 0; scope < fd->scope_count; scope++) {
+         fd->scopes[scope].first = -1;
+@@ -37637,9 +37754,8 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+     JSContext *ctx = s->ctx;
+     JSFunctionDef *fd = s->cur_func;
+     bool is_expr;
+-    int func_idx, lexical_func_idx = -1;
++    int lexical_func_idx = -1;
+     bool has_opt_arg;
+-    bool create_func_var = false;
+ 
+     is_expr = (func_type != JS_PARSE_FUNC_STATEMENT &&
+                func_type != JS_PARSE_FUNC_VAR);
+@@ -37711,13 +37827,6 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+     }
+ 
+     if (func_type == JS_PARSE_FUNC_VAR) {
+-        if (!fd->is_strict_mode
+-        && func_kind == JS_FUNC_NORMAL
+-        &&  find_lexical_decl(ctx, fd, func_name, fd->scope_first, false) < 0
+-        &&  !((func_idx = find_var(ctx, fd, func_name)) >= 0 && (func_idx & ARGUMENT_VAR_OFFSET))
+-        &&  !(func_name == JS_ATOM_arguments && fd->has_arguments_binding)) {
+-            create_func_var = true;
+-        }
+         /* Create the lexical name here so that the function closure
+            contains it */
+         if (fd->is_eval &&
+@@ -38141,48 +38250,17 @@ done:
+                 }
+             }
+         } else if (func_type == JS_PARSE_FUNC_VAR) {
+-            emit_op(s, OP_fclosure);
+-            emit_u32(s, idx);
+-            if (create_func_var) {
+-                if (s->cur_func->is_global_var) {
+-                    JSGlobalVar *hf;
+-                    /* the global variable must be defined at the start of the
+-                       function */
+-                    hf = add_global_var(ctx, s->cur_func, func_name);
+-                    if (!hf)
+-                        goto fail;
+-                    /* it is considered as defined at the top level
+-                       (needed for annex B.3.3.4 and B.3.3.5
+-                       checks) */
+-                    hf->scope_level = 0;
+-                    hf->force_init = s->cur_func->is_strict_mode;
+-                    /* store directly into global var, bypass lexical scope */
+-                    emit_op(s, OP_dup);
+-                    emit_op(s, OP_scope_put_var);
+-                    emit_atom(s, func_name);
+-                    emit_u16(s, 0);
+-                } else {
+-                    /* do not call define_var to bypass lexical scope check */
+-                    func_idx = find_var(ctx, s->cur_func, func_name);
+-                    if (func_idx < 0) {
+-                        func_idx = add_var(ctx, s->cur_func, func_name);
+-                        if (func_idx < 0)
+-                            goto fail;
+-                    }
+-                    /* store directly into local var, bypass lexical catch scope */
+-                    emit_op(s, OP_dup);
+-                    emit_op(s, OP_scope_put_var);
+-                    emit_atom(s, func_name);
+-                    emit_u16(s, 0);
+-                }
+-            }
+             if (lexical_func_idx >= 0) {
+                 /* lexical variable will be initialized upon entering scope */
+                 s->cur_func->vars[lexical_func_idx].func_pool_idx = idx;
+-                emit_op(s, OP_drop);
++                emit_op(s, OP_scope_hoist_func);
++                emit_atom(s, func_name);
++                emit_u16(s, s->cur_func->scope_level);
+             } else {
+                 /* store function object into its lexical name */
+                 /* XXX: could use OP_put_loc directly */
++                emit_op(s, OP_fclosure);
++                emit_u32(s, idx);
+                 emit_op(s, OP_scope_put_var_init);
+                 emit_atom(s, func_name);
+                 emit_u16(s, s->cur_func->scope_level);

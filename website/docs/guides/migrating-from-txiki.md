@@ -28,6 +28,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [`performance`](#performance)
 - [Top-level `await`](#top-level-await)
 - [Names declared twice](#names-declared-twice)
+- [Functions in blocks](#functions-in-blocks)
 - [`import.meta.url`](#importmetaurl)
 - [HTTP imports](#http-imports)
 - [Workers](#workers)
@@ -353,6 +354,17 @@ Rename one of the two. In a block, you can also write `let` instead of `var` if 
 A function in a block doesn't replace a destructured parameter with the same name: in `function f({ x }) { { function x() {} } return x; }`, `f({ x: 3 })` returns `3`. In txiki.js, it returns the function.
 
 Outside of blocks, a function with a label is declared like one without, as in Node.js: after `x = 1; l: function x() {}`, `x` is `1`. In txiki.js, `x` is the function if you run this code with `tjs eval`.
+
+## Functions in blocks
+
+In code that isn't in strict mode, a function in a block is also a variable outside of the block. This only concerns `neko eval`, `new Function()` and code that you pass to `eval()`, because modules are always in strict mode. As in Node.js:
+
+- The variable gets the value that the name has in the block when the declaration runs. After `{ x.count = 1; function x() {} }`, `x.count` is `1`. In txiki.js, `x` is a second function outside of the block, and `x.count` is `undefined`.
+- If a block declares two functions with the same name, `x` is the second one. In txiki.js, it is the first.
+- A function that is a branch of an `if` statement is not visible in the condition. After `if (typeof x === 'undefined') function x() {}`, `x` is the function. In txiki.js, it is `undefined`.
+- The function stays in its block if a `let`, `const` or `class` with the same name follows in a block around it: `{ { function x() {} } let x; }` doesn't declare `x` outside. In txiki.js, it does.
+
+A variable that a direct `eval()` declares keeps its value if it exists already: after `eval('var x = 1'); eval('var x')`, `x` is `1`. In txiki.js, it is `undefined`.
 
 ## Functions that contain a variable with their own name
 

@@ -7,8 +7,6 @@ was checked, so these ran although they are syntax errors:
   not recorded at all
 - in a function, `{ function x() {} } function x() {} let x;`: the function in the
   block makes `x` a variable of the function, and counted as the first `var`
-- in a script, `{ function x() {} } let x; function x() {}`, also with `var x` or a
-  second `let x` at the end, for the same reason
 
 Upstream has the same bugs; the functions changed here are the same in 2605c2ae.
 
@@ -26,7 +24,7 @@ index 8cbc85e..8e64b54 100644
          - if scope_level != 0: index into fd->vars of the next
            variable in the same or enclosing lexical scope
         in a bytecode function:
-@@ -24331,16 +24332,37 @@ static int find_var_in_child_scope(JSContext *ctx, JSFunctionDef *fd,
+@@ -24331,16 +24332,35 @@ static int find_var_in_child_scope(JSContext *ctx, JSFunctionDef *fd,
                  return i;
          }
      }
@@ -53,19 +51,16 @@ index 8cbc85e..8e64b54 100644
 +    vd->scope_next = max_int(vd->scope_next, fd->scope_level);
 +}
  
-+/* Skips the 'var' that a function in a block adds (annex B.3.3). It has the
-+   scope level 0 and does not conflict with any declaration. */
  static JSGlobalVar *find_global_var(JSFunctionDef *fd, JSAtom name)
  {
      int i;
      for(i = 0; i < fd->global_var_count; i++) {
          JSGlobalVar *hf = &fd->global_vars[i];
--        if (hf->var_name == name)
-+        if (hf->var_name == name && hf->scope_level > 0)
+         if (hf->var_name == name)
              return hf;
      }
      return NULL;
-@@ -24356,6 +24378,21 @@ static JSGlobalVar *find_lexical_global_var(JSFunctionDef *fd, JSAtom name)
+@@ -24356,6 +24376,21 @@ static JSGlobalVar *find_lexical_global_var(JSFunctionDef *fd, JSAtom name)
          return NULL;
  }
  
@@ -87,7 +82,7 @@ index 8cbc85e..8e64b54 100644
  static int find_lexical_decl(JSContext *ctx, JSFunctionDef *fd, JSAtom name,
                               int scope_idx, bool check_catch_var)
  {
-@@ -24633,10 +24670,8 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+@@ -24633,10 +24668,8 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
          }
  
          if (fd->is_global_var) {
@@ -100,7 +95,7 @@ index 8cbc85e..8e64b54 100644
                  return js_parse_error(s, "invalid redefinition of global identifier");
              }
          }
-@@ -24698,14 +24733,14 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+@@ -24698,14 +24731,14 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
          } else {
              /* if the variable already exists, don't add it again  */
              idx = find_var(ctx, fd, name);
@@ -120,7 +115,7 @@ index 8cbc85e..8e64b54 100644
          }
          break;
      default:
-@@ -37040,6 +37075,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+@@ -37040,6 +37073,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
          vd->scope_next = fd->scopes[vd->scope_level].first;
          fd->scopes[vd->scope_level].first = idx;
      }

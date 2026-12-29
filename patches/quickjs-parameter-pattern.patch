@@ -7,7 +7,7 @@ missed them:
 - in `function f({ x }) { { function x() {} } return x; }`, the function in the block
   replaced the value of the parameter. A function in a block only becomes a variable
   of the function around it if no parameter has that name (annex B.3.2.1 of the
-  specification)
+  specification). quickjs-block-function.patch checks that with is_parameter_name()
 
 Upstream has the same bugs (2605c2af).
 
@@ -48,15 +48,6 @@ index d39e74b..fe01586 100644
 +            is_parameter_name(ctx, fd, name)) {
              /* lexical variable redefines a parameter name */
              return js_parse_error(s, "invalid redefinition of parameter name");
-         }
-@@ -37661,7 +37672,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
-         if (!fd->is_strict_mode
-         && func_kind == JS_FUNC_NORMAL
-         &&  find_lexical_decl(ctx, fd, func_name, fd->scope_first, false) < 0
--        &&  !((func_idx = find_var(ctx, fd, func_name)) >= 0 && (func_idx & ARGUMENT_VAR_OFFSET))
-+        &&  !is_parameter_name(ctx, fd, func_name)
-         &&  !(func_name == JS_ATOM_arguments && fd->has_arguments_binding)) {
-             create_func_var = true;
          }
 @@ -37946,6 +37957,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
          fd->scope_level = 0;
