@@ -193,7 +193,6 @@ const retryErrors = new Set([
     'EPERM'
 ]);
 const isWindows = core.platform === 'windows';
-const _epermHandler = isWindows ? _fixWinEPERM : _rmdir;
 
 export async function remove(path, options = {}) {
     options = { maxRetries: 0, retryDelay: 100, ...options };
@@ -223,8 +222,8 @@ export async function remove(path, options = {}) {
             return;
         }
 
-        if (err.code === 'EPERM') {
-            return _epermHandler(path, options, err);
+        if (isWindows && err.code === 'EPERM') {
+            return _fixWinEPERM(path, options, err);
         }
 
         if (err.code !== 'EISDIR') {
@@ -270,7 +269,10 @@ async function _rmdir(path, options, originalErr) {
             throw originalErr || err;
         }
 
-        if (notEmptyErrors.has(err.code)) {
+        // readDir() follows a symbolic link, and rmdir() can fail with EPERM for one that belongs to
+        // someone else. It is not enough to look at the error: sshfs also answers EPERM for a
+        // directory that is not empty.
+        if (notEmptyErrors.has(err.code) && (await core.lstat(path)).isDirectory) {
             // Removing failed. Try removing all children and then retrying the
             // original removal. Windows has a habit of not closing handles promptly
             // when files are deleted, resulting in spurious ENOTEMPTY failures. Work
