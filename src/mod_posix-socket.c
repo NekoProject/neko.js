@@ -29,6 +29,16 @@ typedef struct {
     uv_poll_t poll;
 } tjs_sock_t;
 
+/*
+ * Room for any peer address. The longest are Unix addresses on macOS, whose length is one byte: up to 255, while a
+ * sockaddr_storage has 128. The kernel returns the full length even if it had to cut the address.
+ */
+typedef union {
+    struct sockaddr sa;
+    struct sockaddr_storage ss;
+    uint8_t bytes[256];
+} tjs_sockaddr_t;
+
 #define THROW_STRERROR() JS_ThrowPlainError(ctx, "%s (%d)", strerror(errno), errno)
 #define RET_THROW_ERRNO(ctx, check)                                                                                    \
     if (!(check)) {                                                                                                    \
@@ -179,13 +189,13 @@ static JSValue tjs_sock_accept(JSContext *ctx, JSValue this_val, int argc, JSVal
         return JS_ThrowPlainError(ctx, "Socket closed");
     }
 
-    struct sockaddr_storage ss;
-    socklen_t sz = sizeof(ss);
-    int ret = accept(s->sock, (struct sockaddr *) &ss, &sz);
+    tjs_sockaddr_t addr;
+    socklen_t sz = sizeof(addr);
+    int ret = accept(s->sock, &addr.sa, &sz);
     RET_THROW_ERRNO(ctx, ret >= 0);
 
     JSValue newSock = tjs_sock_new_from_fd(ctx, ret);
-    JS_SetPropertyStr(ctx, newSock, "_sockaddr", JS_NewUint8ArrayCopy(ctx, (uint8_t *) &ss, sz));
+    JS_SetPropertyStr(ctx, newSock, "_sockaddr", JS_NewUint8ArrayCopy(ctx, addr.bytes, sz));
     return newSock;
 }
 
@@ -453,11 +463,11 @@ static JSValue tjs_sock_recvmsg(JSContext *ctx, JSValue this_val, int argc, JSVa
     JS_ToInt32(ctx, &bufsz, argv[0]);
     TJS_CHECK_ARG_RET(ctx, bufsz > 0, 1, "positive integer");
 
-    struct sockaddr_storage ss;
+    tjs_sockaddr_t addr;
     struct msghdr msg;
     memset(&msg, 0, sizeof(msg));
-    msg.msg_namelen = sizeof(ss);
-    msg.msg_name = &ss;
+    msg.msg_namelen = sizeof(addr);
+    msg.msg_name = &addr;
 
     if (!JS_IsUndefined(argv[1])) {
         TJS_CHECK_ARG_RET(ctx, JS_IsNumber(argv[1]), 1, "positive integer");
@@ -483,7 +493,7 @@ static JSValue tjs_sock_recvmsg(JSContext *ctx, JSValue this_val, int argc, JSVa
         return err;
     }
     JSValue retval = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, retval, "addr", JS_NewUint8ArrayCopy(ctx, (uint8_t *) &ss, msg.msg_namelen));
+    JS_SetPropertyStr(ctx, retval, "addr", JS_NewUint8ArrayCopy(ctx, addr.bytes, msg.msg_namelen));
     if (msg.msg_control) {
         JS_SetPropertyStr(ctx, retval, "control", TJS_NewUint8Array(ctx, msg.msg_control, msg.msg_controllen));
     }
