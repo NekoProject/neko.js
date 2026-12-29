@@ -99,7 +99,7 @@ int tjs_obj2addr(JSContext *ctx, JSValue obj, struct sockaddr_storage *ss) {
     int ret = 0;
 
     js_ip = JS_GetPropertyStr(ctx, obj, "ip");
-    ip = JS_ToCString(ctx, js_ip);
+    ip = tjs_to_cstring_without_nul(ctx, js_ip, "ip");
     JS_FreeValue(ctx, js_ip);
     if (!ip) {
         return -1;

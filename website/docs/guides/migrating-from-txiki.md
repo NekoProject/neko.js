@@ -18,6 +18,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [`localStorage` and `sessionStorage`](#localstorage-and-sessionstorage)
 - [`WebSocket`](#websocket)
 - [`neko.serve()`](#http-server)
+- [Host names](#host-names)
 - [TLS sockets](#tls-sockets)
 - [Unhandled rejections](#unhandled-rejections)
 - [Events](#events)
@@ -182,6 +183,10 @@ As in Node.js, the stored items are properties: `in` and `Object.keys()` find th
 | `/search?q=1+2` | `/search?q=1 2` | `/search?q=1+2` |
 
 The table leaves out the scheme and the host. Take the parts from `new URL(request.url)`. Its `searchParams` are decoded; for the path, call `decodeURIComponent()` on each segment.
+
+## Host names
+
+As in Node.js, a host name or address with a null byte (`\0`) is refused with a `TypeError`. This applies to `neko.connect()`, `neko.listen()`, `neko.lookup()`, `TCPSocket`, `TLSSocket`, `UDPSocket`, `TCPServerSocket` and `TLSServerSocket`. txiki.js ignores the null byte and what follows it, so for `evil.example\0.trusted.example` it connects to `evil.example` and also accepts the certificate of that server.
 
 ## TLS sockets
 

@@ -76,7 +76,7 @@ static JSValue tjs_dns_getaddrinfo(JSContext *ctx, JSValue this_val, int argc, J
     const char *node = NULL;
 
     if (!JS_IsUndefined(argv[0])) {
-        node = JS_ToCString(ctx, argv[0]);
+        node = tjs_to_cstring_without_nul(ctx, argv[0], "hostname");
         if (!node) {
             return JS_EXCEPTION;
         }

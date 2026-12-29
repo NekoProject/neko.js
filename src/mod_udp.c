@@ -503,14 +503,14 @@ static JSValue tjs_udp_set_membership(JSContext *ctx, JSValue this_val, int argc
         return JS_EXCEPTION;
     }
 
-    const char *multicast_addr = JS_ToCString(ctx, argv[0]);
+    const char *multicast_addr = tjs_to_cstring_without_nul(ctx, argv[0], "ip");
     if (!multicast_addr) {
         return JS_EXCEPTION;
     }
 
     const char *interface_addr = NULL;
     if (!JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
-        interface_addr = JS_ToCString(ctx, argv[1]);
+        interface_addr = tjs_to_cstring_without_nul(ctx, argv[1], "ip");
         if (!interface_addr) {
             JS_FreeCString(ctx, multicast_addr);
             return JS_EXCEPTION;
@@ -591,7 +591,7 @@ static JSValue tjs_udp_set_multicast_interface(JSContext *ctx, JSValue this_val,
         return JS_EXCEPTION;
     }
 
-    const char *interface_addr = JS_ToCString(ctx, argv[0]);
+    const char *interface_addr = tjs_to_cstring_without_nul(ctx, argv[0], "ip");
     if (!interface_addr) {
         return JS_EXCEPTION;
     }

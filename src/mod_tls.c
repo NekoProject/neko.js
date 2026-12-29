@@ -1198,6 +1198,7 @@ static JSClassDef tjs_tls_class = {
     .gc_mark = tjs_tls_mark,
 };
 
+/* Returns an error of mbedtls, or -1 with an exception. */
 static int tjs_tls_configure(JSContext *ctx, TJSTlsStream *s, JSValue options) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
 
@@ -1320,11 +1321,13 @@ static int tjs_tls_configure(JSContext *ctx, TJSTlsStream *s, JSValue options) {
     if (!s->is_server) {
         JSValue sni_val = JS_GetPropertyStr(ctx, options, "sni");
         if (JS_IsString(sni_val)) {
-            const char *sni = JS_ToCString(ctx, sni_val);
-            if (sni) {
-                mbedtls_ssl_set_hostname(&s->ssl, sni);
-                JS_FreeCString(ctx, sni);
+            const char *sni = tjs_to_cstring_without_nul(ctx, sni_val, "hostname");
+            if (!sni) {
+                JS_FreeValue(ctx, sni_val);
+                return -1;
             }
+            mbedtls_ssl_set_hostname(&s->ssl, sni);
+            JS_FreeCString(ctx, sni);
         }
         JS_FreeValue(ctx, sni_val);
     }
@@ -1502,6 +1505,9 @@ static JSValue tjs_tls_constructor(JSContext *ctx, JSValue new_target, int argc,
 
     if (ret != 0) {
         JS_FreeValue(ctx, obj);
+        if (JS_HasException(ctx)) {
+            return JS_EXCEPTION;
+        }
         char errbuf[128];
         mbedtls_strerror(ret, errbuf, sizeof(errbuf));
         return JS_ThrowPlainError(ctx, "TLS configuration failed: %s", errbuf);
