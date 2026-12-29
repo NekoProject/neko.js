@@ -1,3 +1,1 @@
-setTimeout(() => {
-    console.log('hellp!');
-}, Number.MAX_SAFE_INTEGER);
+setInterval(() => {}, 1000);
