@@ -2604,8 +2604,9 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
     /* The instance has to be complete by now: the start function can call JS, which
      * can take its functions from a table and call them. They also have to work if
      * the start function fails, so the tables keep the instance alive. */
-    WASMFunctionInstance *start = ((WASMModuleInstance *) i->module_inst)->e->start_function;
-    if (start && !tjs__wasm_run(ctx, i, start)) {
+    WASMFunctionInstance *functions = ((WASMModuleInstance *) i->module_inst)->e->functions;
+    uint32_t start = module->start_function; /* WAMR leaves e->start_function NULL for an import */
+    if (start != UINT32_MAX && !tjs__wasm_run(ctx, i, &functions[start])) {
         JSValue err = tjs__wasm_throw(ctx, i, "start function failed");
         JS_FreeValue(ctx, obj);
         return err;

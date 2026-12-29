@@ -429,7 +429,7 @@ An `i64` is always a `BigInt` in JS, whether it is the result of an exported fun
 
 Exported functions can take and return a `funcref`: `null`, or a function of any WebAssembly instance. In txiki.js you cannot pass one, and get a number as the result.
 
-Instantiating a module runs its start function and nothing else. txiki.js also runs the export `__post_instantiate`, and `_initialize` if the module imports WASI functions, or `__wasm_call_ctors` if it does not. These run the constructors of a C++ program, so call them yourself if your program relied on that. For a WASI module without `_start`, call [`wasi.initialize(instance)`](/docs/api/neko-wasi) before its other exports.
+Instantiating a module runs its start function and nothing else. If the module imports that function, txiki.js does not call it. txiki.js also runs the export `__post_instantiate`, and `_initialize` if the module imports WASI functions, or `__wasm_call_ctors` if it does not. These run the constructors of a C++ program, so call them yourself if your program relied on that. For a WASI module without `_start`, call [`wasi.initialize(instance)`](/docs/api/neko-wasi) before its other exports.
 
 Some programs that work in txiki.js throw an error, as they do in Node.js:
 
