@@ -706,6 +706,11 @@ class ReadlineInterface {
             }
         }
 
+        // Different emoji can start with the same half.
+        if (isTrailingSurrogate(tab[0][len])) {
+            len--;
+        }
+
         // Insert the common part beyond what's already typed.
         for (let k = s.length; k < len; k++) {
             this.#insert(tab[0][k]);
