@@ -68,6 +68,22 @@ function requestPackets(port, {
     return packets;
 }
 
+// Packets with POSTs whose headers stop halfway, on streams of their own. Then those with the rest, if
+// they are to `finish`. With `fin`, the end of each stream comes too, but not what is before it.
+function halfPostPackets({ count, fin = false, finish = false }) {
+    const stream = bytes(1 /* HEADERS */, sized(bytes(0, 0,
+        0xd4 /* :method POST */, 0xd7 /* :scheme https */, 0xc1 /* :path / */, 0x50 /* :authority */, string('x'))));
+    const last = stream.length - 1;
+    const packets = piece => Array.from({ length: Math.ceil(count / 20) }, (_, i) =>
+        bytes(...Array.from({ length: Math.min(20, count - 20 * i) }, (_, j) => piece(varint(4 * (20 * i + j + 1))))));
+
+    return [
+        ...packets(id => bytes(0x0a /* STREAM with a length */, id, sized(stream.slice(0, last - 2)),
+            fin ? bytes(0x0f /* also with an offset and FIN */, id, varint(last), sized(stream.slice(last))) : none)),
+        ...finish ? packets(id => bytes(0x0e, id, varint(last - 2), sized(stream.slice(last - 2)))) : [],
+    ];
+}
+
 // What the frames (of a stream, or fields of a SETTINGS one) have, as [ type, data ].
 function* parseH3Frames(data) {
     for (let pos = 0; pos < data.length;) {
@@ -94,7 +110,8 @@ function parseSettings(data) {
 /**
  * Makes a request to an HTTP/3 server on 127.0.0.1, GET / by default. Its headers are a list of
  * [ name, value ]. Its body is a list of strings, each a DATA frame, and goes out in one with the
- * headers. A path of null leaves out :scheme too, as a CONNECT does.
+ * headers. A path of null leaves out :scheme too, as a CONNECT does. If there are halfPosts, those
+ * go first (see halfPostPackets), and nobody looks at their answers.
  *
  * Returns { head, body } of the answer and the { settings } of the server by their ID, with { reset }
  * the error code instead if the server resets the stream, or 'refused' if it closes the
@@ -186,7 +203,9 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
 
             await send(await seal(await packetKeys(clientSecret), longHeader(HANDSHAKE, dcid, scid, frame), 0, frame));
 
-            for (const frames of requestPackets(port, request)) {
+            const halfPosts = request?.halfPosts ? halfPostPackets(request.halfPosts) : [];
+
+            for (const frames of [ ...halfPosts, ...requestPackets(port, request) ]) {
                 await send(await seal(appKeys, bytes(0x41, dcid), nextPacket++, frames));
             }
         } else if (m[0] !== 4 /* NewSessionTicket */) {
@@ -329,7 +348,7 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
                         return 'refused';
                     } else if (frame === 0x1c || frame === 0x1d) {
                         throw new Error(`the server closed the connection with error ${first}`);
-                    } else if (frame === 0x04) {
+                    } else if (frame === 0x04 && first === 0) {
                         reset = body;
                     } else if (frame >= 0x08 && onStream(frame, first, body, offset) && first === 0) {
                         ended = true;
