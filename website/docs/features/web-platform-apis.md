@@ -53,6 +53,8 @@ Over HTTP/1.1 a connection carries one response at a time, so each request made 
 
 If a server does not accept a new connection within 10 seconds, the request fails, as in Node.js. That includes the TLS handshake. Behind a proxy, the handshake has 10 seconds from when the proxy has connected to the server.
 
+A proxy may take longer to connect to the server: an HTTP proxy has 300 seconds, as in Node.js, and a SOCKS5 proxy has 15. To give up earlier, pass `signal: AbortSignal.timeout(ms)` to `fetch`.
+
 Each connection takes a file descriptor. When it starts, neko raises the soft limit on them (`ulimit -Sn`) to the hard limit, as Node.js does. Programs started with `neko.spawn()` inherit the raised limit.
 
 Each [Worker](https://developer.mozilla.org/en-US/docs/Web/API/Worker) has its own connections.

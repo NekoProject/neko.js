@@ -704,6 +704,9 @@ static struct lws_vhost *tjs__create_client_vhost(TJSRuntime *qrt, const char *n
      * if it does, but not to the TLS handshake. */
     vinfo.connect_timeout_secs = 10;
     vinfo.connect_timeout_tls = 1;
+    /* Also like Node: an HTTP proxy only answers when it has connected to the
+     * server, which may take it long. */
+    vinfo.http_proxy_timeout_secs = 300;
     /* fetch takes any method that is a token. Without this lws knows only eight,
      * and "RAW" and some others have a meaning of their own to it. */
     vinfo.client_any_http_method = 1;
