@@ -248,6 +248,8 @@ socket.close();
 
 For a `pipeTo()`, wait until it has finished or handle its error.
 
+If you call `close()` before a `TCPSocket`, `TLSSocket` or `PipeSocket` is open, `opened` rejects with an `AbortError`. In txiki.js it can reject with another error or stay pending. If you close such a socket and don't wait for `opened`, handle the error, or the program ends with exit code 1: `socket.opened.catch(() => {})`.
+
 ## TLS sockets
 
 - `neko.listen('tls', …)` and `TLSServerSocket` check the certificates of clients if `verifyPeer` is `true`. txiki.js lets everyone in. A client without a valid certificate can't connect any more.

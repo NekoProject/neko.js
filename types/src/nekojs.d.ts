@@ -1584,6 +1584,7 @@ declare global {
         *
         * Ends the streams, even if they are locked: reading ends once the data that
         * has arrived is read, and writing fails with an `AbortError`.
+        * If the socket is not open yet, {@link opened} rejects with an `AbortError`.
         *
         * The class is also async-disposable: at the end of an
         * `await using s = new TCPSocket(...)` scope the socket is closed and
@@ -1691,6 +1692,7 @@ declare global {
         *
         * Ends the streams, even if they are locked: reading ends once the data that
         * has arrived is read, and writing fails with an `AbortError`.
+        * If the socket is not open yet, {@link opened} rejects with an `AbortError`.
         *
         * Also async-disposable: at the end of an
         * `await using s = new TLSSocket(...)` scope the socket is closed and
@@ -1877,6 +1879,7 @@ declare global {
         *
         * Ends the streams, even if they are locked: reading ends once the data that
         * has arrived is read, and writing fails with an `AbortError`.
+        * If the socket is not open yet, {@link opened} rejects with an `AbortError`.
         *
         * Also async-disposable: at the end of an
         * `await using s = new PipeSocket(...)` scope the socket is closed and

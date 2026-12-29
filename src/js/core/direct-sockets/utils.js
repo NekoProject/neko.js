@@ -1,5 +1,7 @@
 import core from 'tjs:internal/core';
 
+import { resolveAddress } from '../lookup.js';
+
 export { core };
 
 // Symbol-keyed hooks for subclasses in sibling files. Exported only from
@@ -17,6 +19,10 @@ export function silentClose(handle) {
     }
 }
 
+function closedError() {
+    return new DOMException('The socket was closed', 'AbortError');
+}
+
 /**
  * Ends the streams of a socket that is closed from this side. The user usually holds their
  * locks, so only the controllers can do it.
@@ -28,7 +34,7 @@ export function endStreams(readableController, writableController) {
         // It ended or failed before.
     }
 
-    writableController?.error(new DOMException('The socket was closed', 'AbortError'));
+    writableController?.error(closedError());
 }
 
 
@@ -38,6 +44,7 @@ export class BaseStreamSocket {
     #closed;
     #closedResolve;
     #closedReject;
+    #rejectConnect = null;
     #pendingWrite = null;
     #readableActive = true;
     #writableActive = true;
@@ -108,6 +115,18 @@ export class BaseStreamSocket {
         return promise;
     }
 
+    get #isClosed() {
+        return !this.#readableActive && !this.#writableActive;
+    }
+
+    async _resolveAddress(host, port, dnsQueryType) {
+        try {
+            return await resolveAddress(host, port, dnsQueryType);
+        } catch (error) {
+            throw this.#isClosed ? closedError() : error;
+        }
+    }
+
     _connect(addr, { signal, bindAddr, ipv6Only }) {
         const handle = this.#handle;
         const { promise, resolve, reject } = Promise.withResolvers();
@@ -118,12 +137,19 @@ export class BaseStreamSocket {
             }
         }
 
+        // Closed while the address was resolved. libuv would open a new socket for the closed
+        // handle, and nothing would close that one.
+        if (this.#isClosed) {
+            return Promise.reject(closedError());
+        }
+
         if (bindAddr) {
             handle.bind(bindAddr, ipv6Only ? core.TCP_IPV6ONLY : 0);
         }
 
         handle.onconnect = error => {
             handle.onconnect = null;
+            this.#rejectConnect = null;
 
             if (error) {
                 reject(error);
@@ -133,6 +159,9 @@ export class BaseStreamSocket {
         };
 
         handle.connect(addr);
+
+        // Not before: when connect() throws, nobody gets the promise that this rejects.
+        this.#rejectConnect = reject;
 
         if (signal) {
             const onAbort = () => {
@@ -295,12 +324,15 @@ export class BaseStreamSocket {
         this.#writableActive = false;
         this.#handle.onread = null;
         silentClose(this.#handle);
+        // The handle may not report this: a closed one can be collected before its callback
+        // runs, and there is no callback for a TLS handshake that was cut off.
+        this.#rejectConnect?.(closedError());
         endStreams(this.#readableController, this.#writableController);
         this.#closedResolve();
     }
 
     async [Symbol.asyncDispose]() {
-        if (!this.#readableActive && !this.#writableActive) {
+        if (this.#isClosed) {
             return;
         }
 

@@ -40,7 +40,7 @@ export class TCPSocket extends BaseStreamSocket {
         const handle = this[kGetHandle]();
 
         try {
-            const addr = await resolveAddress(remoteAddress, remotePort, options.dnsQueryType);
+            const addr = await this._resolveAddress(remoteAddress, remotePort, options.dnsQueryType);
 
             if (options.noDelay) {
                 handle.setNoDelay(true);
