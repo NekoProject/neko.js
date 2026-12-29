@@ -150,9 +150,9 @@ function toUnsignedLong(value, where) {
     return number >>> 0;
 }
 
-function buildInstance(mod, funcs, globals, memory, tables, wasiOptions) {
+function buildInstance(mod, funcs, globals, memory, tables, wasiOptions, wrappers) {
     try {
-        return wasm.buildInstance(mod, funcs, globals, memory, tables, wasiOptions);
+        return wasm.buildInstance(mod, funcs, globals, memory, tables, wasiOptions, wrappers);
     } catch (e) {
         if (e.wasmError) {
             throw getWasmError(e);
@@ -246,6 +246,9 @@ class Instance {
         // By position among the function imports, because a module can import the same name
         // twice. One of WASI has no entry.
         const funcs = { __proto__: null };
+        // Those that are functions of an instance already, which stay the same object for JS.
+        // For any other one, this instance makes a new function.
+        const wrappers = { __proto__: null };
         let funcCount = 0;
         // A module has at most one memory: this is the imported one, or else its own,
         // from the first export on.
@@ -282,6 +285,10 @@ class Instance {
                     wasiHooks ??= hooks;
                 } else if (typeof value === 'function') {
                     funcs[funcIndex] = value;
+
+                    if (funcRefs.has(value)) {
+                        wrappers[funcIndex] = value;
+                    }
                 } else {
                     throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name} is not a function`);
                 }
@@ -316,7 +323,7 @@ class Instance {
         }
 
         const instance = buildInstance(nativeModule, funcs, globals, memory && getNativeMemory(memory),
-            nativeTables, wasiHooks?.getOptions());
+            nativeTables, wasiHooks?.getOptions(), wrappers);
 
         if (wasiHooks) {
             wasiHooks.postInstantiate(this, instance);
@@ -330,8 +337,9 @@ class Instance {
                 const index = wasm.getFuncIndex(instance, item.name);
 
                 // Reuse the wrapper when a function is exported under more than one name,
-                // or when the start function has already shown it to JS, so that it has a
-                // single identity, as the JS-API requires.
+                // when the start function has already shown it to JS, or when it was imported
+                // from another instance, so that it has a single identity, as the JS-API
+                // requires.
                 let fn = wasm.getFuncWrapper(instance, index);
 
                 if (!fn) {

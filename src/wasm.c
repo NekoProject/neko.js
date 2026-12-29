@@ -2075,6 +2075,37 @@ static bool tjs__wasm_register_instance(JSContext *ctx, TJSWasmModule *m, TJSWas
     return true;
 }
 
+/* What JS sees as this function from now on. */
+static bool tjs__wasm_set_func_wrapper(JSContext *ctx, TJSWasmInstance *i, uint32_t idx, JSValue fn) {
+    if (!i->func_wrappers) {
+        i->func_wrappers = js_malloc(ctx, sizeof(*i->func_wrappers) * i->func_count);
+        if (!i->func_wrappers) {
+            return false;
+        }
+        for (uint32_t j = 0; j < i->func_count; j++) {
+            i->func_wrappers[j] = JS_UNDEFINED;
+        }
+    }
+
+    JSValue previous = i->func_wrappers[idx];
+    i->func_wrappers[idx] = JS_DupValue(ctx, fn);
+    JS_FreeValue(ctx, previous);
+    return true;
+}
+
+/* An imported function that belongs to another instance is for JS what it was before. */
+static bool tjs__wasm_init_func_wrappers(JSContext *ctx, TJSWasmInstance *inst, JSValue wrappers) {
+    for (uint32_t j = 0; j < inst->import_func_count; j++) {
+        JSValue fn = JS_GetPropertyUint32(ctx, wrappers, j);
+        bool ok = !JS_IsException(fn) && (JS_IsUndefined(fn) || tjs__wasm_set_func_wrapper(ctx, inst, j, fn));
+        JS_FreeValue(ctx, fn);
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* Let the tables of funcref that others can get at keep the instance alive. From now on
  * it can put references to its functions there. */
 static bool tjs__wasm_share_tables(JSContext *ctx, TJSWasmModule *m, TJSWasmInstance *inst) {
@@ -2114,7 +2145,7 @@ static void tjs__wasm_clear_tables(JSContext *ctx, TJSWasmInstance *inst) {
 }
 
 /*
- * buildInstance(module, funcs, globals, memory, tables, wasiOptions)
+ * buildInstance(module, funcs, globals, memory, tables, wasiOptions, wrappers)
  *
  * funcs has the JS function for each function import, by position, or undefined for one
  * that WASI has.
@@ -2130,6 +2161,9 @@ static void tjs__wasm_clear_tables(JSContext *ctx, TJSWasmInstance *inst) {
  * tables has the native Table for each table import, by position, or undefined.
  *
  * wasiOptions is what tjs__wasi_options_init takes.
+ *
+ * wrappers has the function again for each function import that belongs to another
+ * instance, by position.
  */
 static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const TJSWasiOptions *wasi, JSValue *argv) {
     JSValue obj = tjs_new_wasm_instance(ctx);
@@ -2146,7 +2180,7 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
 
     if (!tjs__wasm_link_functions(ctx, m, i, argv[1], wasi->is_given) || !tjs__wasm_link_globals(ctx, m, i, argv[2]) ||
         !tjs__wasm_init_memory(ctx, m, i, argv[3]) || !tjs__wasm_init_tables(ctx, m, i, argv[4]) ||
-        !tjs__wasm_register_instance(ctx, m, i)) {
+        !tjs__wasm_register_instance(ctx, m, i) || !tjs__wasm_init_func_wrappers(ctx, i, argv[6])) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
@@ -2565,19 +2599,9 @@ static JSValue tjs_wasm_setfuncwrapper(JSContext *ctx, JSValue this_val, int arg
         return JS_EXCEPTION;
     }
 
-    if (!i->func_wrappers) {
-        i->func_wrappers = js_malloc(ctx, sizeof(*i->func_wrappers) * i->func_count);
-        if (!i->func_wrappers) {
-            return JS_EXCEPTION;
-        }
-        for (uint32_t j = 0; j < i->func_count; j++) {
-            i->func_wrappers[j] = JS_UNDEFINED;
-        }
+    if (!tjs__wasm_set_func_wrapper(ctx, i, idx, argv[2])) {
+        return JS_EXCEPTION;
     }
-
-    JSValue previous = i->func_wrappers[idx];
-    i->func_wrappers[idx] = JS_DupValue(ctx, argv[2]);
-    JS_FreeValue(ctx, previous);
 
     return JS_UNDEFINED;
 }
@@ -3045,7 +3069,7 @@ static JSValue tjs_wasm_validate(JSContext *ctx, JSValue this_val, int argc, JSV
 }
 
 static const JSCFunctionListEntry tjs_wasm_funcs[] = {
-    TJS_CFUNC_DEF("buildInstance", 6, tjs_wasm_buildinstance),
+    TJS_CFUNC_DEF("buildInstance", 7, tjs_wasm_buildinstance),
     TJS_CFUNC_DEF("callFuncByIndex", 3, tjs_wasm_callfuncbyindex),
     TJS_CFUNC_DEF("getFuncIndex", 2, tjs_wasm_getfuncindex),
     TJS_CFUNC_DEF("getFuncWrapper", 2, tjs_wasm_getfuncwrapper),

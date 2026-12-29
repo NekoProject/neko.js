@@ -346,6 +346,8 @@ The same goes for a `WebAssembly.Memory`: its contents, size and `maximum` stay 
 
 A `WebAssembly.Table` is shared as well. JS and all instances that import it use the same elements, and an instance can call the functions that the others put there. In txiki.js every instance gets a table of its own, and a `Table` that JS creates is always empty. A table can now grow to its `maximum`, or to 10,000,000 elements.
 
+A function that a module imports from another instance stays the same function object when the module exports it again or puts it into a table. In txiki.js, JS gets a new function from each instance.
+
 An `i64` is always a `BigInt` in JS, whether it is the result of an exported function, the value of an exported global or an argument of an imported function. In txiki.js it is a number if it fits in 32 bits. With `f` returning such an `i64`, `f() + 1` now throws a `TypeError` and `f() === 5` is `false`. Write `f() + 1n` and `f() === 5n`, or convert the result with `Number()`.
 
 Some programs that work in txiki.js throw an error, as they do in Node.js:
