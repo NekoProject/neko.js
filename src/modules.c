@@ -221,9 +221,14 @@ JSModuleDef *tjs_module_loader(JSContext *ctx, const char *module_name, void *op
                           module_name,
                           JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
             break;
-        case JS_IMPORT_TYPE_JSON:
-            val = JS_ParseJSON(ctx, (char *) dbuf.buf, dbuf.size - 1, module_name);
+        case JS_IMPORT_TYPE_JSON: {
+            /* A byte order mark is white space in JavaScript, so JS_Eval accepts it, but not in JSON. */
+            static const char bom[] = "\xef\xbb\xbf";
+            size_t skip = strncmp((char *) dbuf.buf, bom, strlen(bom)) == 0 ? strlen(bom) : 0;
+
+            val = JS_ParseJSON(ctx, (char *) dbuf.buf + skip, dbuf.size - 1 - skip, module_name);
             break;
+        }
         case JS_IMPORT_TYPE_TEXT:
             val = JS_NewStringLen(ctx, (char *) dbuf.buf, dbuf.size - 1);
             break;

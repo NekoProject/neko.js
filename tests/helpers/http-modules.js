@@ -20,7 +20,7 @@ export async function createModuleServer(respond) {
         const answer = respond(head.slice('GET '.length, head.indexOf(' HTTP/1.1')), head);
 
         await conn.write(typeof answer === 'string'
-            ? `HTTP/1.1 200 OK\r\nContent-Length: ${answer.length}\r\nConnection: close\r\n\r\n${answer}`
+            ? `HTTP/1.1 200 OK\r\nContent-Length: ${new TextEncoder().encode(answer).length}\r\nConnection: close\r\n\r\n${answer}`
             : `HTTP/1.1 302 Found\r\nLocation: ${answer.location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
         conn.close();
     });
