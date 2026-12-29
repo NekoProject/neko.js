@@ -1373,6 +1373,13 @@ declare global {
         interface UpgradeOptions {
             /** Arbitrary data to associate with the WebSocket connection, accessible as `ws.data`. */
             data?: unknown;
+            /**
+             * Headers to add to the answer that accepts the connection. `Sec-WebSocket-Protocol`
+             * tells the client which of the subprotocols it offered the server chooses. Without
+             * it, or with an empty one, the server chooses none. It is left out if the client
+             * offered none.
+             */
+            headers?: Headers | Record<string, string>;
         }
 
         /**

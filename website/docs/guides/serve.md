@@ -113,6 +113,20 @@ export default {
 
 If the handler doesn't call it, the client gets its `Response` like for any other request, for example a `401`. `server.upgrade()` returns `false` if there can't be a WebSocket: the client didn't ask for one, the server has no `websocket` option, or it's too late.
 
+A client can offer subprotocols, as in `new WebSocket(url, ['chat.v2', 'chat.v1'])`. They are in the `Sec-WebSocket-Protocol` header of the request, separated by commas. To choose one of them, send it back in the `headers` option:
+
+```js
+const offered = request.headers.get('sec-websocket-protocol') ?? '';
+
+if (offered.split(',').some(name => name.trim() === 'chat.v2')) {
+    server.upgrade(request, { headers: { 'Sec-WebSocket-Protocol': 'chat.v2' } });
+} else {
+    server.upgrade(request);
+}
+```
+
+If you don't choose one, the server still accepts the connection, and the client decides whether to use it without a subprotocol. Node.js, for example, closes it with an error. A client also closes the connection if you send a name that it did not offer. If it offered none, the header is left out.
+
 The connection object passed to the handlers exposes:
 
 | Member | Description |

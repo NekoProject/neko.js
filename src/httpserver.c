@@ -144,8 +144,8 @@ enum { WS_EVENT_OPEN = 0, WS_EVENT_MESSAGE, WS_EVENT_CLOSE, WS_EVENT_ERROR, WS_E
  * Per-server state.
  */
 typedef struct {
-    /* Self-pin keeping the JS wrapper (and thus this struct, which the vhost
-     * points into for its protocol name) alive while lws still owns a vhost.
+    /* Self-pin keeping the JS wrapper (and thus this struct, which is the user
+     * pointer of the vhost) alive while lws still owns a vhost.
      * Registered with the runtime, so teardown releases it even when lws never
      * reports the vhost gone — see the PROTOCOL_DESTROY handler. */
     TJSHandlePin pin;
@@ -164,11 +164,6 @@ typedef struct {
     uint64_t next_req_id;
     TJSHttpRequest *active_requests;   /* uthash table keyed by id */
     TJSWsConnection *pending_upgrades; /* uthash table keyed by wsi */
-    /* Mutable protocol name buffer.  During a WS upgrade the name is
-     * temporarily swapped to the negotiated subprotocol so that lws's own
-     * protocol matching and Sec-WebSocket-Protocol response header work
-     * correctly.  Reset in LWS_CALLBACK_ESTABLISHED / rejection. */
-    char ws_protocol_name[256];
     /* TLS data, kept alive for the lifetime of the vhost. */
     char *ssl_cert_mem;
     char *ssl_key_mem;
@@ -866,8 +861,10 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                     return -1;
                 }
 
-                /* Skip sec-websocket-protocol — handled via lws protocol name. */
-                if (!strcasecmp(name, "sec-websocket-protocol:")) {
+                /* A client that offered no subprotocols has to fail the connection
+                 * if it gets one, and any client if that is empty. */
+                if (!strcasecmp(name, "sec-websocket-protocol:") &&
+                    (!*value || lws_hdr_total_length(wsi, WSI_TOKEN_PROTOCOL) <= 0)) {
                     JS_FreeCString(ctx, name);
                     JS_FreeCString(ctx, value);
                     continue;
@@ -896,9 +893,6 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
         }
 
         case LWS_CALLBACK_ESTABLISHED: {
-            /* Restore the protocol name after the upgrade handshake. */
-            strncpy(s->ws_protocol_name, TJS_HTTP_PROTOCOL_NAME, sizeof(s->ws_protocol_name));
-
             TJSWsConnection *ws = NULL;
             HASH_FIND_PTR(s->pending_upgrades, &wsi, ws);
             if (!ws) {
@@ -1026,10 +1020,6 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             if (!s->ws_enabled || strcasecmp((const char *) in, "websocket")) {
                 return 1;
             }
-
-            /* Reset the protocol name before each upgrade attempt, in case a
-             * previous upgrade failed after the name was swapped. */
-            strncpy(s->ws_protocol_name, TJS_HTTP_PROTOCOL_NAME, sizeof(s->ws_protocol_name));
 
             TJSHttpRequest *req = tjs_http_new_request(s, wsi);
             if (!req) {
@@ -1294,28 +1284,6 @@ static JSValue tjs_httpserver_accept_upgrade(JSContext *ctx, JSValue this_val, i
     if (argc > 3 && JS_IsArray(argv[2])) {
         ws->header_names = JS_DupValue(ctx, argv[2]);
         ws->header_values = JS_DupValue(ctx, argv[3]);
-
-        /* Check if sec-websocket-protocol is among the headers.
-         * If so, swap the lws protocol name so lws's own protocol matching
-         * and response header generation work correctly. */
-        int64_t n_headers;
-        JS_GetLength(ctx, ws->header_names, &n_headers);
-        for (int64_t i = 0; i < n_headers; i++) {
-            JSValue js_name = JS_GetPropertyUint32(ctx, ws->header_names, i);
-            const char *name = JS_ToCString(ctx, js_name);
-            JS_FreeValue(ctx, js_name);
-            if (name && !strcasecmp(name, "sec-websocket-protocol:")) {
-                JSValue js_value = JS_GetPropertyUint32(ctx, ws->header_values, i);
-                const char *value = JS_ToCString(ctx, js_value);
-                JS_FreeValue(ctx, js_value);
-                if (value) {
-                    strncpy(s->ws_protocol_name, value, sizeof(s->ws_protocol_name) - 1);
-                    s->ws_protocol_name[sizeof(s->ws_protocol_name) - 1] = '\0';
-                }
-                JS_FreeCString(ctx, value);
-            }
-            JS_FreeCString(ctx, name);
-        }
     }
 
     /* Create JS object. */
@@ -1513,8 +1481,6 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     JS_FreeValue(ctx, js_cert);
     JS_FreeValue(ctx, js_key);
 
-    strncpy(s->ws_protocol_name, TJS_HTTP_PROTOCOL_NAME, sizeof(s->ws_protocol_name));
-
     JS_SetOpaque(obj, s);
 
     /* Create lws vhost for this server. */
@@ -1527,10 +1493,11 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
 
-    /* Use a mutable protocol name so we can swap it during WS upgrades
-     * to match the negotiated subprotocol. */
     struct lws_protocols protocols[] = {
-        { .name = s->ws_protocol_name, .callback = tjs_http_callback, .per_session_data_size = 0, .rx_buffer_size = 0 },
+        { .name = TJS_HTTP_PROTOCOL_NAME,
+          .callback = tjs_http_callback,
+          .per_session_data_size = 0,
+          .rx_buffer_size = 0 },
         LWS_PROTOCOL_LIST_TERM,
     };
 
@@ -1551,6 +1518,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
      * a URL apart. */
     vhost_info.server_raw_uri = 1;
     vhost_info.server_upgrade_optional = 1;
+    vhost_info.server_app_subprotocol = 1;
     vhost_info.server_no_pipeline_limit = 1;
     vhost_info.timeout_secs_ah_idle = TJS_HTTP_HEADERS_TIMEOUT_SECS;
     vhost_info.http_body_piece_secs = LWS_HTTP_BODY_PIECE_SECS_NONE;
@@ -1625,7 +1593,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
         qinfo.server_ssl_ca_mem_len = s->ssl_ca_mem ? (unsigned int) strlen(s->ssl_ca_mem) : 0;
         qinfo.ssl_private_key_password = s->ssl_passphrase;
         qinfo.listen_accept_role = "quic";
-        qinfo.listen_accept_protocol = s->ws_protocol_name;
+        qinfo.listen_accept_protocol = TJS_HTTP_PROTOCOL_NAME;
         qinfo.alpn = "h3,lws-quic";
         /* lws treats vhosts with equal iface and port as sharing a listener,
          * and on destroy hands the listen sockets, here the QUIC UDP socket,
@@ -1641,7 +1609,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
                                                     udp_ads,
                                                     s->port,
                                                     LWS_CAUDP_BIND,
-                                                    s->ws_protocol_name,
+                                                    TJS_HTTP_PROTOCOL_NAME,
                                                     NULL,
                                                     NULL,
                                                     NULL,

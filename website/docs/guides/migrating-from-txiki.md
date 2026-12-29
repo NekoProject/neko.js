@@ -185,6 +185,8 @@ As in Node.js, the stored items are properties: `in` and `Object.keys()` find th
 
 The table leaves out the scheme and the host. Take the parts from `new URL(request.url)`. Its `searchParams` are decoded; for the path, call `decodeURIComponent()` on each segment.
 
+`server.upgrade()` accepts a WebSocket client whatever subprotocols it offers. In txiki.js, the client gets a `400` if you don't choose one of them. To refuse such a client, check the `Sec-WebSocket-Protocol` header of the request, and return a `Response` with an error status instead of calling `server.upgrade()`.
+
 ## Host names
 
 As in Node.js, a host name or address with a null byte (`\0`) is refused with a `TypeError`. This applies to `neko.connect()`, `neko.listen()`, `neko.lookup()`, `TCPSocket`, `TLSSocket`, `UDPSocket`, `TCPServerSocket` and `TLSServerSocket`. txiki.js ignores the null byte and what follows it, so for `evil.example\0.trusted.example` it connects to `evil.example` and also accepts the certificate of that server.
