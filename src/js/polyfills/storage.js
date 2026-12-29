@@ -36,7 +36,7 @@ class Storage {
     }
 
     key(i) {
-        if (typeof i === 'undefined') {
+        if (arguments.length === 0) {
             throw new TypeError('Failed to execute \'key\' on \'Storage\': 1 argument required, but only 0 present.');
         }
 

@@ -16,5 +16,8 @@ assert.eq(storage.key(-1), null, 'a negative index');
 assert.eq(storage.key(1.5), 'b', 'a fraction');
 assert.eq(storage.key('1'), 'b', 'a string with a number');
 assert.eq(storage.key(NaN), '', 'NaN');
+assert.eq(storage.key(undefined), '', 'undefined');
 assert.eq(storage.key('length'), '', 'the name of a property of arrays');
 assert.eq(storage.key(2 ** 32), '', 'an index of more than 32 bits');
+
+assert.throws(() => storage.key(), TypeError, 'no index at all');
