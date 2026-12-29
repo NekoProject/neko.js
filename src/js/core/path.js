@@ -26,14 +26,21 @@ import core from 'tjs:internal/core';
 
 // Primordials
 
+const ArrayPrototypeIncludes = (arr, value) => arr.includes(value);
+const ArrayPrototypeJoin = (arr, separator) => arr.join(separator);
+const ArrayPrototypePush = (arr, value) => arr.push(value);
+const ArrayPrototypeSlice = (arr, i, j) => arr.slice(i, j);
 const FunctionPrototypeBind = (func, thisArg, ...args) => func.bind(thisArg, ...args);
 const StringPrototypeCharCodeAt = (str, i) => str.charCodeAt(i);
 const StringPrototypeIncludes = (str, c) => str.includes(c);
 const StringPrototypeIndexOf = (str, c, i) => str.indexOf(c, i);
 const StringPrototypeLastIndexOf = (str, c) => str.lastIndexOf(c);
+const StringPrototypeRepeat = (str, count) => str.repeat(count);
 const StringPrototypeReplace = (str, regexp, val) => str.replace(regexp, val);
 const StringPrototypeSlice = (str, i, j) => str.slice(i, j);
+const StringPrototypeSplit = (str, separator) => str.split(separator);
 const StringPrototypeToLowerCase = str => str.toLowerCase();
+const StringPrototypeToUpperCase = str => str.toUpperCase();
 
 // Constants
 
@@ -74,6 +81,19 @@ function isPosixPathSeparator(code) {
 function isWindowsDeviceRoot(code) {
   return (code >= CHAR_UPPERCASE_A && code <= CHAR_UPPERCASE_Z) ||
          (code >= CHAR_LOWERCASE_A && code <= CHAR_LOWERCASE_Z);
+}
+
+const WINDOWS_RESERVED_NAMES = [
+  'CON', 'PRN', 'AUX', 'NUL',
+  'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+  'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+  'COM\xb9', 'COM\xb2', 'COM\xb3',
+  'LPT\xb9', 'LPT\xb2', 'LPT\xb3',
+];
+
+function isWindowsReservedName(path, colonIndex) {
+  const devicePart = StringPrototypeToUpperCase(StringPrototypeSlice(path, 0, colonIndex));
+  return ArrayPrototypeIncludes(WINDOWS_RESERVED_NAMES, devicePart);
 }
 
 // Resolves . and .. elements in a path with directory names
@@ -167,6 +187,8 @@ function _format(sep, pathObject) {
   return dir === pathObject.root ? `${dir}${base}` : `${dir}${sep}${base}`;
 }
 
+const forwardSlashRegExp = /\//g;
+
 const win32 = {
   /**
    * path.resolve([from ...], to)
@@ -190,6 +212,14 @@ const win32 = {
         }
       } else if (resolvedDevice.length === 0) {
         path = tjs.cwd;
+        // Fast path for current directory
+        if (args.length === 0 || ((args.length === 1 && (args[0] === '' || args[0] === '.')) &&
+            isPathSeparator(StringPrototypeCharCodeAt(path, 0)))) {
+          if (!platformIsWin32) {
+            path = StringPrototypeReplace(path, forwardSlashRegExp, '\\');
+          }
+          return path;
+        }
       } else {
         // Windows has the concept of drive-specific current working
         // directories. If we've resolved a drive letter but not yet an
@@ -255,10 +285,16 @@ const win32 = {
                 j++;
               }
               if (j === len || j !== last) {
-                // We matched a UNC root
-                device =
-                  `\\\\${firstPart}\\${StringPrototypeSlice(path, last, j)}`;
-                rootEnd = j;
+                if (firstPart !== '.' && firstPart !== '?') {
+                  // We matched a UNC root
+                  device =
+                    `\\\\${firstPart}\\${StringPrototypeSlice(path, last, j)}`;
+                  rootEnd = j;
+                } else {
+                  // We matched a device root (e.g. \\\\.\\PHYSICALDRIVE0)
+                  device = `\\\\${firstPart}`;
+                  rootEnd = 4;
+                }
               }
             }
           }
@@ -368,33 +404,50 @@ const win32 = {
                    !isPathSeparator(StringPrototypeCharCodeAt(path, j))) {
               j++;
             }
-            if (j === len) {
-              // We matched a UNC root only
-              // Return the normalized version of the UNC root since there
-              // is nothing left to process
-              return `\\\\${firstPart}\\${StringPrototypeSlice(path, last)}\\`;
-            }
-            if (j !== last) {
-              // We matched a UNC root with leftovers
-              device =
-                `\\\\${firstPart}\\${StringPrototypeSlice(path, last, j)}`;
-              rootEnd = j;
+            if (j === len || j !== last) {
+              if (firstPart === '.' || firstPart === '?') {
+                // We matched a device root (e.g. \\\\.\\PHYSICALDRIVE0)
+                device = `\\\\${firstPart}`;
+                rootEnd = 4;
+                const colonIndex = StringPrototypeIndexOf(path, ':');
+                // Special case: handle \\?\COM1: or similar reserved device paths
+                const possibleDevice = StringPrototypeSlice(path, 4, colonIndex + 1);
+                if (isWindowsReservedName(possibleDevice, possibleDevice.length - 1)) {
+                  device = `\\\\?\\${possibleDevice}`;
+                  rootEnd = 4 + possibleDevice.length;
+                }
+              } else if (j === len) {
+                // We matched a UNC root only
+                // Return the normalized version of the UNC root since there
+                // is nothing left to process
+                return `\\\\${firstPart}\\${StringPrototypeSlice(path, last)}\\`;
+              } else {
+                // We matched a UNC root with leftovers
+                device =
+                  `\\\\${firstPart}\\${StringPrototypeSlice(path, last, j)}`;
+                rootEnd = j;
+              }
             }
           }
         }
       } else {
         rootEnd = 1;
       }
-    } else if (isWindowsDeviceRoot(code) &&
-               StringPrototypeCharCodeAt(path, 1) === CHAR_COLON) {
-      // Possible device root
-      device = StringPrototypeSlice(path, 0, 2);
-      rootEnd = 2;
-      if (len > 2 && isPathSeparator(StringPrototypeCharCodeAt(path, 2))) {
-        // Treat separator following drive name as an absolute path
-        // indicator
-        isAbsolute = true;
-        rootEnd = 3;
+    } else {
+      const colonIndex = StringPrototypeIndexOf(path, ':');
+      if (colonIndex > 0) {
+        if (isWindowsDeviceRoot(code) && colonIndex === 1) {
+          device = StringPrototypeSlice(path, 0, 2);
+          rootEnd = 2;
+          if (len > 2 && isPathSeparator(StringPrototypeCharCodeAt(path, 2))) {
+            isAbsolute = true;
+            rootEnd = 3;
+          }
+        } else if (isWindowsReservedName(path, colonIndex)) {
+          device = StringPrototypeSlice(path, 0, colonIndex + 1);
+          rootEnd = colonIndex + 1;
+
+        }
       }
     }
 
@@ -418,11 +471,16 @@ const win32 = {
         return `.\\${tail}`;
       }
       let index = StringPrototypeIndexOf(path, ':');
+
       do {
         if (index === len - 1 || isPathSeparator(StringPrototypeCharCodeAt(path, index + 1))) {
           return `.\\${tail}`;
         }
       } while ((index = StringPrototypeIndexOf(path, ':', index + 1)) !== -1);
+    }
+    const colonIndex = StringPrototypeIndexOf(path, ':');
+    if (isWindowsReservedName(path, colonIndex)) {
+      return `.\\${device ?? ''}${tail}`;
     }
     if (device === undefined) {
       return isAbsolute ? `\\${tail}` : tail;
@@ -457,21 +515,20 @@ const win32 = {
     if (args.length === 0)
       return '.';
 
-    let joined;
-    let firstPart;
+    const path = [];
     for (let i = 0; i < args.length; ++i) {
       const arg = args[i];
       validateString(arg, 'path');
       if (arg.length > 0) {
-        if (joined === undefined)
-          joined = firstPart = arg;
-        else
-          joined += `\\${arg}`;
+        ArrayPrototypePush(path, arg);
       }
     }
 
-    if (joined === undefined)
+    if (path.length === 0)
       return '.';
+
+    const firstPart = path[0];
+    let joined = ArrayPrototypeJoin(path, '\\');
 
     // Make sure that the joined path doesn't start with two slashes, because
     // normalize() will mistake it for a UNC path then.
@@ -516,6 +573,36 @@ const win32 = {
         joined = `\\${StringPrototypeSlice(joined, slashCount)}`;
     }
 
+    // Skip normalization when reserved device names are present
+    const parts = [];
+    let part = '';
+
+    for (let i = 0; i < joined.length; i++) {
+      if (joined[i] === '\\') {
+        if (part) parts.push(part);
+        part = '';
+        // Skip consecutive backslashes
+        while (i + 1 < joined.length && joined[i + 1] === '\\') i++;
+      } else {
+        part += joined[i];
+      }
+    }
+    // Add the final part if any
+    if (part) parts.push(part);
+
+    // Check if any part has a Windows reserved name
+    if (parts.some((p) => {
+      const colonIndex = StringPrototypeIndexOf(p, ':');
+      return colonIndex !== -1 && isWindowsReservedName(p, colonIndex);
+    })) {
+      // Replace forward slashes with backslashes
+      let result = '';
+      for (let i = 0; i < joined.length; i++) {
+        result += joined[i] === '/' ? '\\' : joined[i];
+      }
+      return result;
+    }
+
     return win32.normalize(joined);
   },
 
@@ -546,6 +633,42 @@ const win32 = {
 
     if (from === to)
       return '';
+
+    if (fromOrig.length !== from.length || toOrig.length !== to.length) {
+      const fromSplit = StringPrototypeSplit(fromOrig, '\\');
+      const toSplit = StringPrototypeSplit(toOrig, '\\');
+      if (fromSplit[fromSplit.length - 1] === '') {
+        fromSplit.pop();
+      }
+      if (toSplit[toSplit.length - 1] === '') {
+        toSplit.pop();
+      }
+
+      const fromLen = fromSplit.length;
+      const toLen = toSplit.length;
+      const length = fromLen < toLen ? fromLen : toLen;
+
+      let i;
+      for (i = 0; i < length; i++) {
+        if (StringPrototypeToLowerCase(fromSplit[i]) !== StringPrototypeToLowerCase(toSplit[i])) {
+          break;
+        }
+      }
+
+      if (i === 0) {
+        return toOrig;
+      } else if (i === length) {
+        if (toLen > length) {
+          return ArrayPrototypeJoin(ArrayPrototypeSlice(toSplit, i), '\\');
+        }
+        if (fromLen > length) {
+          return StringPrototypeRepeat('..\\', fromLen - 1 - i) + '..';
+        }
+        return '';
+      }
+
+      return StringPrototypeRepeat('..\\', fromLen - i) + ArrayPrototypeJoin(ArrayPrototypeSlice(toSplit, i), '\\');
+    }
 
     // Trim any leading backslashes
     let fromStart = 0;
@@ -678,7 +801,7 @@ const win32 = {
       return `\\\\?\\${resolvedPath}`;
     }
 
-    return path;
+    return resolvedPath;
   },
 
   /**

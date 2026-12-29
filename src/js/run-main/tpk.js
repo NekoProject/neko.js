@@ -199,13 +199,32 @@ async function readAppDir() {
     return manifest;
 }
 
+// Also true for ../app/src/main.js: that file exists, but the package has no app/.
+function leavesAppDir(main) {
+    let depth = 0;
+
+    for (const name of main.split(path.sep === '\\' ? /[\\/]/ : '/')) {
+        if (name === '..') {
+            depth--;
+        } else if (name !== '' && name !== '.') {
+            depth++;
+        }
+
+        if (depth < 0) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 async function checkMain(main, manifestPath) {
-    // Also for ../app/src/main.js: that file exists, but the package has no app/.
-    if (path.normalize(main).split(path.sep)[0] === '..') {
+    const mainFile = path.join(APP_DIR, main);
+
+    if (leavesAppDir(main)) {
         throw new Error(`The entry point '${main}' in '${manifestPath}' is outside of '${APP_DIR}/'.`);
     }
 
-    const mainFile = path.join(APP_DIR, main);
     const st = await tjs.stat(mainFile).catch(() => undefined);
 
     if (!st?.isFile) {

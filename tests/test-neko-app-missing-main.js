@@ -32,6 +32,9 @@ try {
         [ { main: 'src' }, 'not a regular file' ],
         [ { main: '../outside.js' }, 'is outside of' ],
         [ { main: '../app/src/..index.js' }, 'is outside of' ],
+        [ { main: 'src/../../app/src/..index.js' }, 'is outside of' ],
+        [ { main: '/../app/src/..index.js' }, 'is outside of' ],
+        [ { main: '../app/C:/../src/..index.js' }, 'is outside of' ],
     ]) {
         for (const { status, stderr } of await build(manifest)) {
             assert.eq(status.exit_status, 1, `${JSON.stringify(manifest)} is refused`);

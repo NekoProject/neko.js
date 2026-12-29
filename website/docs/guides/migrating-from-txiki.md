@@ -389,6 +389,10 @@ A path with a null byte (`\0`) is refused with a `TypeError`, by the file functi
 
 On Windows, `join()` and `normalize()` of [`neko:path`](/docs/api/neko-path) keep a relative path relative, as in Node.js: `normalize('./C:/Users')` returns `.\C:\Users`. txiki.js returns the absolute path `C:\Users`, so a file name from a request can lead out of the directory you serve. Don't remove the `.\` at the start of the result.
 
+The names of Windows devices, such as `CON`, `NUL` and `COM1`, get the same care when a colon follows them, also as in Node.js. `normalize('COM1:../../x')` returns `.\COM1:..\..\x`. If an argument of `join()` starts with such a name, `join()` only converts the slashes and keeps every `..`. In txiki.js, both return `x` for this path.
+
+Paths that start with `\\.\` or `\\?\` keep only that as their root: `resolve('\\\\.\\PHYSICALDRIVE0')` returns the path unchanged. txiki.js takes the next part for the share of a server and adds a `\` at the end.
+
 Only letters name a drive. In txiki.js, `isAbsolute('_:/x')` is `true` too.
 
 ## Child processes
