@@ -144,6 +144,8 @@ neko
 
 A command that isn't finished continues on the next line. `Ctrl-C` cancels it, and quits when pressed twice with nothing typed. `Ctrl-D` on an empty line quits, too.
 
+An error in a callback, such as that of a timer, is printed above what you are typing, and the session goes on.
+
 Lines starting with `.` are directives rather than JavaScript:
 
 | Directive | Description |
