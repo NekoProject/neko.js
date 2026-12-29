@@ -970,6 +970,7 @@ static bool tjs__js_to_wasm_val(JSContext *ctx, JSValue jsval, wasm_valkind_t ty
             return true;
         }
         default:
+            JS_ThrowTypeError(ctx, "unsupported WebAssembly type");
             return false;
     }
 }
@@ -1598,6 +1599,9 @@ static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
 
     if (param_count > TJS__WASM_MAX_ARGS || result_count > TJS__WASM_MAX_ARGS) {
         return tjs_throw_wasm_error(ctx, "RuntimeError", "too many parameters or results");
+    }
+    if (tjs__wasm_has_type(tjs__wasm_func_type(func), VALUE_TYPE_V128)) {
+        return JS_ThrowTypeError(ctx, "JS cannot call a function that takes or returns a v128");
     }
 
     wasm_valkind_t param_types[TJS__WASM_MAX_ARGS];
