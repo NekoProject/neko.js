@@ -1,0 +1,132 @@
+Check a lexical declaration against every `var` of the same name. Only the first one
+was checked, so these ran although they are syntax errors:
+
+- `var x; { var x; let x; }`, also with `const`, `class`, `using` or a function
+  declaration instead of `let`
+- `function f(x) { { var x; let x; } }`: a `var` with the name of a parameter was
+  not recorded at all
+- in a function, `{ function x() {} } function x() {} let x;`: the function in the
+  block makes `x` a variable of the function, and counted as the first `var`
+- in a script, `{ function x() {} } let x; function x() {}`, also with `var x` or a
+  second `let x` at the end, for the same reason
+
+Upstream has the same bugs; the functions changed here are the same in 2605c2ae.
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..8e64b54 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -815,7 +815,8 @@ typedef struct JSVarDef {
+     /* index into fd->scopes of this variable lexical scope */
+     int scope_level;
+     /* during compilation:
+-        - if scope_level = 0: scope in which the variable is defined
++        - if scope_level = 0: last scope with a 'var' that defines the
++          variable, also in JSFunctionDef.args
+         - if scope_level != 0: index into fd->vars of the next
+           variable in the same or enclosing lexical scope
+        in a bytecode function:
+@@ -24331,16 +24332,37 @@ static int find_var_in_child_scope(JSContext *ctx, JSFunctionDef *fd,
+                 return i;
+         }
+     }
++    i = find_arg(ctx, fd, name);
++    if (i >= 0 && is_child_scope(ctx, fd,
++                                 fd->args[i - ARGUMENT_VAR_OFFSET].scope_next,
++                                 scope_level))
++        return i;
+     return -1;
+ }
+ 
++/* Remember that a 'var' in the current scope defines the variable 'idx'. The
++   last scope is enough for find_var_in_child_scope(): scopes are numbered in
++   the order in which they are opened, so all those after the scope that is
++   being parsed are inside it. */
++static void set_var_def_scope(JSFunctionDef *fd, int idx)
++{
++    JSVarDef *vd;
++
++    if (idx & ARGUMENT_VAR_OFFSET)
++        vd = &fd->args[idx - ARGUMENT_VAR_OFFSET];
++    else
++        vd = &fd->vars[idx];
++    vd->scope_next = max_int(vd->scope_next, fd->scope_level);
++}
+ 
++/* Skips the 'var' that a function in a block adds (annex B.3.3). It has the
++   scope level 0 and does not conflict with any declaration. */
+ static JSGlobalVar *find_global_var(JSFunctionDef *fd, JSAtom name)
+ {
+     int i;
+     for(i = 0; i < fd->global_var_count; i++) {
+         JSGlobalVar *hf = &fd->global_vars[i];
+-        if (hf->var_name == name)
++        if (hf->var_name == name && hf->scope_level > 0)
+             return hf;
+     }
+     return NULL;
+@@ -24356,6 +24378,21 @@ static JSGlobalVar *find_lexical_global_var(JSFunctionDef *fd, JSAtom name)
+         return NULL;
+ }
+ 
++/* find a declaration in the same scope or a child scope */
++static JSGlobalVar *find_global_var_in_child_scope(JSContext *ctx,
++                                                   JSFunctionDef *fd,
++                                                   JSAtom name, int scope_level)
++{
++    int i;
++    for(i = 0; i < fd->global_var_count; i++) {
++        JSGlobalVar *hf = &fd->global_vars[i];
++        if (hf->var_name == name &&
++            is_child_scope(ctx, fd, hf->scope_level, scope_level))
++            return hf;
++    }
++    return NULL;
++}
++
+ static int find_lexical_decl(JSContext *ctx, JSFunctionDef *fd, JSAtom name,
+                              int scope_idx, bool check_catch_var)
+ {
+@@ -24633,10 +24670,8 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+         }
+ 
+         if (fd->is_global_var) {
+-            JSGlobalVar *hf;
+-            hf = find_global_var(fd, name);
+-            if (hf && is_child_scope(ctx, fd, hf->scope_level,
+-                                     fd->scope_level)) {
++            if (find_global_var_in_child_scope(ctx, fd, name,
++                                               fd->scope_level)) {
+                 return js_parse_error(s, "invalid redefinition of global identifier");
+             }
+         }
+@@ -24698,14 +24733,14 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+         } else {
+             /* if the variable already exists, don't add it again  */
+             idx = find_var(ctx, fd, name);
+-            if (idx >= 0)
+-                break;
+-            idx = add_var(ctx, fd, name);
+-            if (idx >= 0) {
++            if (idx < 0) {
++                idx = add_var(ctx, fd, name);
++                if (idx < 0)
++                    break;
+                 if (name == JS_ATOM_arguments && fd->has_arguments_binding)
+                     fd->arguments_var_idx = idx;
+-                fd->vars[idx].scope_next = fd->scope_level;
+             }
++            set_var_def_scope(fd, idx);
+         }
+         break;
+     default:
+@@ -37040,6 +37075,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+         vd->scope_next = fd->scopes[vd->scope_level].first;
+         fd->scopes[vd->scope_level].first = idx;
+     }
++    /* unused from here on, but it would be written to the bytecode */
++    for (idx = 0; idx < fd->arg_count; idx++)
++        fd->args[idx].scope_next = 0;
+     for (scope = 2; scope < fd->scope_count; scope++) {
+         JSVarScope *sd = &fd->scopes[scope];
+         if (sd->first < 0)
