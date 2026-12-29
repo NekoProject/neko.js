@@ -15,7 +15,11 @@ assigned to that variable when its declaration is evaluated:
   `{ function x() {} } let x = 1;` threw a ReferenceError, and
   `{ function x() {} } let x; function x() {}` was not a syntax error
 - in a direct eval() in a `with` statement, it replaced a property of the object
-  instead of the variable
+  instead of the variable. In a catch clause, it replaced the parameter, as did a
+  `var` or a function outside of a block
+- a direct eval() threw a SyntaxError if there is a lexical variable of that name
+  around it: `let x; eval('{ function x() {} }')`. Such a function is just not
+  assigned
 
 Whether a function is assigned is now decided once everything around it is parsed.
 
@@ -39,7 +43,7 @@ index ec2a5ad..e622ffb 100644
  def(     source_loc, 9, 0, 0, u32x2) /* emitted in phase 1, removed in phase 3 */
  
 diff --git a/quickjs.c b/quickjs.c
-index ec1e028..84d1034 100644
+index ec1e028..de3ea0f 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -832,6 +832,8 @@ typedef struct JSVarDef {
@@ -112,20 +116,22 @@ index ec1e028..84d1034 100644
          }
          break;
      case TOK_WHILE:
-@@ -35144,6 +35153,22 @@ static bool code_match(CodeContext *s, int pos, ...)
+@@ -35144,6 +35153,24 @@ static bool code_match(CodeContext *s, int pos, ...)
      return ret;
  }
  
 +/* Where a `var` in eval code creates its variable. Returns the index of the
 +   closure variable that already has this name, or else of the object that holds
-+   the variables that eval() adds to a function, or -1 for the global object. */
++   the variables that eval() adds to a function, or -1 for the global object. The
++   parameter of a catch clause does not count as such a variable (annex B.3.4). */
 +static int find_eval_var(JSFunctionDef *s, JSAtom name)
 +{
 +    int idx;
 +
 +    for (idx = 0; idx < s->closure_var_count; idx++) {
 +        JSClosureVar *cv = &s->closure_var[idx];
-+        if (cv->var_name == name || cv->var_name == JS_ATOM__var_ ||
++        if ((cv->var_name == name && cv->var_kind != JS_VAR_CATCH) ||
++            cv->var_name == JS_ATOM__var_ ||
 +            cv->var_name == JS_ATOM__arg_var_)
 +            return idx;
 +    }
@@ -135,7 +141,7 @@ index ec1e028..84d1034 100644
  static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, DynBuf *bc)
  {
      int i, idx, label_next = -1;
-@@ -35196,20 +35221,16 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
+@@ -35196,20 +35223,16 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
             enclosing variables */
          /* If the outer function has a variable environment,
             create a property for the variable there */
@@ -160,7 +166,7 @@ index ec1e028..84d1034 100644
              }
          }
          if (!has_closure) {
-@@ -35248,6 +35269,11 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
+@@ -35248,6 +35271,11 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
                      dbuf_putc(bc, OP_set_name);
                      dbuf_put_u32(bc, JS_DupAtom(ctx, JS_ATOM_default));
                  }
@@ -172,7 +178,7 @@ index ec1e028..84d1034 100644
              } else {
                  dbuf_putc(bc, OP_undefined);
              }
-@@ -35351,6 +35377,43 @@ static int get_label_pos(JSFunctionDef *s, int label)
+@@ -35351,6 +35379,43 @@ static int get_label_pos(JSFunctionDef *s, int label)
      return pos;
  }
  
@@ -216,7 +222,7 @@ index ec1e028..84d1034 100644
  /* convert global variable accesses to local variables or closure
     variables when necessary */
  static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
-@@ -35372,26 +35435,20 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -35372,26 +35437,20 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
          JSGlobalVar *hf = &s->global_vars[i];
          int flags;
  
@@ -256,7 +262,7 @@ index ec1e028..84d1034 100644
          }
  
          dbuf_putc(&bc_out, OP_check_define_var);
-@@ -35402,7 +35459,6 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -35402,7 +35461,6 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
          if (hf->cpool_idx >= 0)
              flags |= DEFINE_GLOBAL_FUNC_VAR;
          dbuf_putc(&bc_out, flags);
@@ -264,7 +270,7 @@ index ec1e028..84d1034 100644
      }
  
      line_num = 0; /* avoid warning */
-@@ -35596,6 +35652,13 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -35596,6 +35654,13 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
              }
              break;
  
@@ -278,7 +284,7 @@ index ec1e028..84d1034 100644
          case OP_leave_scope:
              {
                  int scope_idx, scope = get_u16(bc_buf + pos + 1);
-@@ -37194,6 +37257,57 @@ static int add_module_variables(JSContext *ctx, JSFunctionDef *fd)
+@@ -37194,6 +37259,68 @@ static int add_module_variables(JSContext *ctx, JSFunctionDef *fd)
      return 0;
  }
  
@@ -290,7 +296,7 @@ index ec1e028..84d1034 100644
 +static bool is_hoisted_func(JSContext *ctx, JSFunctionDef *fd, JSAtom name,
 +                            int scope)
 +{
-+    int i;
++    int i, idx;
 +
 +    if (is_parameter_name(ctx, fd, name) ||
 +        (name == JS_ATOM_arguments && fd->has_arguments_binding))
@@ -302,7 +308,18 @@ index ec1e028..84d1034 100644
 +            is_child_scope(ctx, fd, scope, vd->scope_level))
 +            return false;
 +    }
-+    return !(fd->is_global_var && find_lexical_global_var(fd, name));
++    if (!fd->is_global_var)
++        return true;
++    if (find_lexical_global_var(fd, name))
++        return false;
++    idx = find_eval_var(fd, name);
++    if (idx >= 0)
++        return !fd->closure_var[idx].is_lexical;
++    /* A direct eval() runs right after it is compiled, so the global lexical
++       variables are known. In a script or an indirect eval(), they make the
++       definition of the variable throw, like in V8. */
++    return fd->eval_type != JS_EVAL_TYPE_DIRECT ||
++        !find_own_property1(JS_VALUE_GET_OBJ(ctx->global_var_obj), name);
 +}
 +
 +/* Create the variables that functions in blocks are assigned to. Only possible
@@ -336,7 +353,7 @@ index ec1e028..84d1034 100644
  /* create a function object from a function definition. The function
     definition is freed. All the child functions are also created. It
     must be done this way to resolve all the variables. */
-@@ -37206,6 +37320,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+@@ -37206,6 +37333,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
      int function_size, byte_code_offset, cpool_offset;
      int closure_var_offset, vardefs_offset;
  
@@ -346,7 +363,7 @@ index ec1e028..84d1034 100644
      /* recompute scope linkage */
      for (scope = 0; scope < fd->scope_count; scope++) {
          fd->scopes[scope].first = -1;
-@@ -37637,9 +37754,8 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+@@ -37637,9 +37767,8 @@ static __exception int js_parse_function_decl2(JSParseState *s,
      JSContext *ctx = s->ctx;
      JSFunctionDef *fd = s->cur_func;
      bool is_expr;
@@ -357,7 +374,7 @@ index ec1e028..84d1034 100644
  
      is_expr = (func_type != JS_PARSE_FUNC_STATEMENT &&
                 func_type != JS_PARSE_FUNC_VAR);
-@@ -37711,13 +37827,6 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+@@ -37711,13 +37840,6 @@ static __exception int js_parse_function_decl2(JSParseState *s,
      }
  
      if (func_type == JS_PARSE_FUNC_VAR) {
@@ -371,7 +388,7 @@ index ec1e028..84d1034 100644
          /* Create the lexical name here so that the function closure
             contains it */
          if (fd->is_eval &&
-@@ -38141,48 +38250,17 @@ done:
+@@ -38141,48 +38263,17 @@ done:
                  }
              }
          } else if (func_type == JS_PARSE_FUNC_VAR) {

@@ -364,7 +364,9 @@ In code that isn't in strict mode, a function in a block is also a variable outs
 - A function that is a branch of an `if` statement is not visible in the condition. After `if (typeof x === 'undefined') function x() {}`, `x` is the function. In txiki.js, it is `undefined`.
 - The function stays in its block if a `let`, `const` or `class` with the same name follows in a block around it: `{ { function x() {} } let x; }` doesn't declare `x` outside. In txiki.js, it does.
 
-A variable that a direct `eval()` declares keeps its value if it exists already: after `eval('var x = 1'); eval('var x')`, `x` is `1`. In txiki.js, it is `undefined`.
+This also applies to code that a direct `eval()` runs: `let x = 1; eval('{ function x() {} }')` leaves `x` as it is. In txiki.js, it throws a `SyntaxError`.
+
+A variable that such an `eval()` declares keeps its value if it exists already: after `eval('var x = 1'); eval('var x')`, `x` is `1`. In txiki.js, it is `undefined`.
 
 ## Functions that contain a variable with their own name
 
