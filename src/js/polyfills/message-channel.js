@@ -1,15 +1,15 @@
 import core from 'tjs:internal/core';
 
-import { defineEventAttribute } from './event-target';
+import { defineEventAttribute, hasListeners, observeListeners } from './event-target';
+import { weakRefTo } from './weak-objects.js';
 
 // Guards the constructor: ports are only minted internally (MessageChannel or on
 // receipt of a transferred port), never via `new MessagePort()`.
 const kCtor = Symbol('kCtor');
 
-// A started port must stay alive while it is entangled and listening, even if
-// user code keeps no reference to it (its only reference would otherwise be the
-// weakly-held event listener). Pin started ports here and release on detach.
-const startedPorts = new Set();
+// A port must stay alive while it can still get an event, even if user code keeps no
+// reference to it: while it is started, or has a listener for 'close'.
+const listeningPorts = new Set();
 
 // Delivery kind passed to the native port's start() callback; mirrors
 // mod_channel.c CHANNEL_DELIVER_*.
@@ -32,6 +32,8 @@ class MessagePort extends EventTarget {
     // The native MessagePort handle backing this port; null once detached.
     #handle;
     #started;
+    // The 'close' event was dispatched. Happens once, also if both sides are closed.
+    #closed;
 
     constructor(token, handle) {
         if (token !== kCtor) {
@@ -43,6 +45,14 @@ class MessagePort extends EventTarget {
         core.setTransferOnly(this);
         this.#handle = handle;
         this.#started = false;
+        this.#closed = false;
+
+        observeListeners(this, MessagePort.#onListeners);
+
+        // Weak, so that a port nobody listens on is freed with its last reference.
+        const ref = weakRefTo(this);
+
+        handle.onEnded(() => ref.deref()?.#dispatchClose());
     }
 
     postMessage(message, transferOrOptions) {
@@ -54,7 +64,7 @@ class MessagePort extends EventTarget {
     }
 
     start() {
-        if (this.#started) {
+        if (this.#started || this.#closed) {
             return;
         }
 
@@ -63,7 +73,7 @@ class MessagePort extends EventTarget {
         }
 
         this.#started = true;
-        startedPorts.add(this);
+        MessagePort.#pin(this);
         this.#handle.start((data, ports, kind) => {
             if (kind === DELIVER_MESSAGE_ERROR) {
                 this.dispatchEvent(new MessageEvent('messageerror', {}));
@@ -81,11 +91,23 @@ class MessagePort extends EventTarget {
     close() {
         const handle = this.#handle;
 
-        MessagePort.#detach(this);
-
         if (handle) {
+            MessagePort.#detach(this);
             handle.close();
         }
+    }
+
+    // As in Node.js, every port that stops working gets this event: one that is closed or
+    // transferred, and one whose peer is closed. The last one keeps its handle: what it
+    // posts is dropped, and it can still be transferred.
+    #dispatchClose() {
+        if (this.#closed) {
+            return;
+        }
+
+        this.#closed = true;
+        MessagePort.#pin(this);
+        this.dispatchEvent(new Event('close'));
     }
 
     get [Symbol.toStringTag]() {
@@ -93,8 +115,26 @@ class MessagePort extends EventTarget {
     }
 
     static #detach(port) {
-        startedPorts.delete(port);
         port.#handle = null;
+        MessagePort.#pin(port);
+
+        if (!port.#closed) {
+            setTimeout(() => port.#dispatchClose(), 0);
+        }
+    }
+
+    static #pin(port) {
+        if (port.#handle && !port.#closed && (port.#started || hasListeners(port, 'close'))) {
+            listeningPorts.add(port);
+        } else {
+            listeningPorts.delete(port);
+        }
+    }
+
+    static #onListeners(port, eventName) {
+        if (eventName === 'close') {
+            MessagePort.#pin(port);
+        }
     }
 
     // Post `message` on a native port handle, transferring the ports and ArrayBuffers

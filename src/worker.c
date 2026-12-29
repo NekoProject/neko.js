@@ -306,7 +306,7 @@ static void tjs_worker_shutdown(TJSWorker *w) {
 
 /* The worker's loop ended on its own (self.close(), an uncaught error, a failed
  * load). Reap it, deliver what it posted before stopping, and stop keeping the
- * parent alive. The port stays started so a later postMessage() is dropped (the
+ * parent alive. The port stays live so a later postMessage() is dropped (the
  * worker side is closed) rather than throwing. */
 static void worker_exit_cb(uv_async_t *handle) {
     TJSWorker *w = handle->data;

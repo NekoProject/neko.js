@@ -284,6 +284,8 @@ Messages for a Worker wait while it has no `message` listener, as they do in Nod
 
 After `self.close()`, only the callback that called it goes on to its end. In txiki.js, other callbacks that are due at the same time still run. Post your last message before you call it.
 
+As in Node.js, a `MessagePort` with a `message` listener stops keeping the program running once the other port is closed, or the Worker that has it has ended. In txiki.js, it does so until you close that port, too.
+
 ## SQLite
 
 A query that reads an integer above 2<sup>53</sup> - 1, or below the negative of that, throws a `RangeError`: a `number` can't hold it exactly, and txiki.js returns a different value without saying so. Read such values as `bigint` with the [`readBigInts`](/docs/api/neko-sqlite) option.

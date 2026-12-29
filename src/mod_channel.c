@@ -42,6 +42,12 @@
  * transfer registry: a transferred port rides inside the message as a pair of
  * mailbox refs and is reconstructed on the receiving thread.
  *
+ * A mailbox also counts the refs that can post to it (`senders`): the peer port, or
+ * the message that carries it, and a postMessage() in progress. However the peer goes
+ * away (close(), garbage collection, the end of its Worker, a dropped message), it
+ * gives up that ref. When none is left, the owner delivers what is still in the
+ * mailbox, stops keeping its loop alive and fires 'close'.
+ *
  * The Web API shape (EventTarget, MessageEvent, the MessagePort/MessageChannel/
  * BroadcastChannel classes) lives in JS under src/js/polyfills. This module only
  * provides the transport, cross-thread wakeups and structured-clone (de)serialization.
@@ -209,9 +215,10 @@ static TJSChannelMsg *channel_msg_dup(const TJSChannelMsg *src) {
 
 struct TJSMailbox {
     atomic_int refcount; /* owner port + peer port (+ in-transit); freed at 0 */
+    atomic_int senders;  /* the refs that can still post here; at 0 no message can follow */
     uv_mutex_t lock;
     struct list_head messages; /* inbox (TJSChannelMsg.link) */
-    TJSPort *owner;            /* the port receiving here (NULL if none/in-transit) */
+    TJSPort *owner;            /* the port of this inbox (NULL if in-transit or closed) */
     bool closed;
 };
 
@@ -222,6 +229,7 @@ static TJSMailbox *mailbox_new(void) {
     }
     CHECK_EQ(uv_mutex_init(&mb->lock), 0);
     atomic_init(&mb->refcount, 0);
+    atomic_init(&mb->senders, 0);
     init_list_head(&mb->messages);
     return mb;
 }
@@ -267,20 +275,29 @@ static void mailbox_unref(TJSMailbox *mb) {
     mailbox_destroy(mb);
 }
 
+/* A ref that can post. */
+static void mailbox_ref_sender(TJSMailbox *mb) {
+    mailbox_ref(mb);
+    atomic_fetch_add(&mb->senders, 1);
+}
+
+static void mailbox_unref_sender(TJSMailbox *mb);
+
 /* A transferred port that will never be adopted (its message was dropped or
  * failed to deserialize): close its receive side so the former peer's sends drop,
  * then release both mailbox refs the message carried. */
 static void port_ref_destroy(TJSPortRef *ref) {
     mailbox_close(ref->rx);
     mailbox_unref(ref->rx);
-    mailbox_unref(ref->tx);
+    mailbox_unref_sender(ref->tx);
 }
 
-/* Port lifecycle. OPEN/STARTED are the live states (can send/receive/transfer);
- * CLOSED and DETACHED (transferred away) are terminal. */
+/* Port lifecycle. OPEN, STARTED and ENDED are the live states (can send and be
+ * transferred); CLOSED and DETACHED (transferred away) are terminal. */
 typedef enum {
     PORT_OPEN, /* not receiving: not start()ed yet, or stop()ped */
     PORT_STARTED,
+    PORT_ENDED, /* the peer is closed and every message was delivered */
     PORT_CLOSED,
     PORT_DETACHED,
 } TJSPortState;
@@ -293,14 +310,27 @@ struct TJSPort {
     TJSPortState state;
     bool listed;        /* only while postMessage() looks for duplicates in its list */
     JSValue deliver_fn; /* JS (data, ports, kind) -> dispatch */
+    JSValue ended_fn;   /* JS () -> the port has ended; undefined on a worker channel */
 };
+
+/* Drop a ref that could post. The last one wakes the owner: its inbox has ended. */
+static void mailbox_unref_sender(TJSMailbox *mb) {
+    if (atomic_fetch_sub(&mb->senders, 1) == 1) {
+        uv_mutex_lock(&mb->lock);
+        if (mb->owner) {
+            uv_async_send(&mb->owner->async);
+        }
+        uv_mutex_unlock(&mb->lock);
+    }
+    mailbox_unref(mb);
+}
 
 static TJSPort *tjs_port_get(JSContext *ctx, JSValue obj) {
     return JS_GetOpaque2(ctx, obj, tjs__class_id(ctx, TJS_CLASS_PORT));
 }
 
 static bool port_is_live(const TJSPort *p) {
-    return p->state == PORT_OPEN || p->state == PORT_STARTED;
+    return p->state == PORT_OPEN || p->state == PORT_STARTED || p->state == PORT_ENDED;
 }
 
 /* Wrap (rx, tx) as a port handle, taking a fresh ref on each mailbox. The async
@@ -323,11 +353,16 @@ static JSValue tjs_new_port(JSContext *ctx, TJSMailbox *rx, TJSMailbox *tx) {
     p->tx = tx;
     p->state = PORT_OPEN;
     p->deliver_fn = JS_UNDEFINED;
+    p->ended_fn = JS_UNDEFINED;
     mailbox_ref(rx);
-    mailbox_ref(tx);
+    mailbox_ref_sender(tx);
     CHECK_EQ(uv_async_init(tjs_get_loop(ctx), &p->async, port_async_cb), 0);
     p->async.data = p;
     uv_unref((uv_handle_t *) &p->async);
+    uv_mutex_lock(&rx->lock);
+    CHECK_NULL(rx->owner);
+    rx->owner = p;
+    uv_mutex_unlock(&rx->lock);
     JS_SetOpaque(obj, p);
     return obj;
 }
@@ -340,8 +375,13 @@ static JSValue tjs_new_port_from_ref(JSContext *ctx, TJSPortRef *ref) {
         port_ref_destroy(ref); /* couldn't wrap it; don't leak the channel */
         return obj;
     }
+    /* The peer may have closed while nobody owned the inbox. */
+    if (atomic_load(&ref->rx->senders) == 0) {
+        TJSPort *p = JS_GetOpaque(obj, tjs__class_id(ctx, TJS_CLASS_PORT));
+        uv_async_send(&p->async);
+    }
     mailbox_unref(ref->rx);
-    mailbox_unref(ref->tx);
+    mailbox_unref_sender(ref->tx);
     return obj;
 }
 
@@ -445,10 +485,21 @@ static void port_dispatch_one(JSContext *ctx, TJSPort *p, TJSChannelMsg *m) {
     JS_FreeValue(ctx, deliver_fn);
 }
 
+/* The peer is closed and nothing it sent is left. */
+static void port_end(TJSPort *p) {
+    p->state = PORT_ENDED;
+    uv_unref((uv_handle_t *) &p->async);
+
+    if (!JS_IsUndefined(p->ended_fn)) {
+        tjs_call_handler(p->ctx, p->ended_fn, 0, NULL);
+    }
+}
+
 static void port_drain(TJSPort *p) {
     JSContext *ctx = p->ctx;
     /* Only looked at while the port stays started, and so while the message is ours. */
     const struct list_head *last = NULL;
+    bool last_done = false;
 
     /* This runs on the owner's loop thread, the only thread that mutates p->state
      * or p->rx (start/stop/close/transfer all happen here), and p holds a ref on
@@ -456,13 +507,17 @@ static void port_drain(TJSPort *p) {
      * neither can change or be freed under us without a lock. Only the mailbox's
      * message list is shared across threads, and that is taken under p->rx->lock.
      *
-     * A wake may still arrive after the port was stopped, closed or transferred, and
-     * a handler may do any of these. What is left then stays in the mailbox. */
-    while (p->state == PORT_STARTED) {
+     * A wake may arrive before the port is started, or after it was stopped, closed or
+     * transferred, and a handler may do any of these. What is left then stays in the
+     * mailbox. */
+    while (p->state == PORT_OPEN || p->state == PORT_STARTED) {
         TJSChannelMsg *m = NULL;
+        bool ended = false;
 
         uv_mutex_lock(&p->rx->lock);
-        if (!list_empty(&p->rx->messages)) {
+        if (list_empty(&p->rx->messages)) {
+            ended = atomic_load(&p->rx->senders) == 0;
+        } else if (p->state == PORT_STARTED && !last_done) {
             if (!last) {
                 last = p->rx->messages.prev;
             }
@@ -471,19 +526,19 @@ static void port_drain(TJSPort *p) {
         }
         uv_mutex_unlock(&p->rx->lock);
 
+        if (ended) {
+            port_end(p);
+        }
         if (!m) {
             break;
         }
 
-        bool is_last = &m->link == last;
+        /* Later messages come with a wake of their own, so a busy sender can't keep
+         * the loop from doing anything else. The end does not: the wake of the last
+         * message may be the only one. */
+        last_done = &m->link == last;
         port_dispatch_one(ctx, p, m);
         channel_msg_free(m);
-
-        /* Later messages come with a wake of their own, so a busy sender can't keep
-         * the loop from doing anything else. */
-        if (is_last) {
-            break;
-        }
     }
 }
 
@@ -508,7 +563,7 @@ static void port_release_mailboxes(TJSPort *p) {
         p->rx = NULL;
     }
     if (p->tx) {
-        mailbox_unref(p->tx);
+        mailbox_unref_sender(p->tx);
         p->tx = NULL;
     }
 }
@@ -530,9 +585,8 @@ static void port_do_close(TJSPort *p) {
  * struct are reclaimed by the finalizer. */
 static void port_do_transfer(TJSPort *p, TJSPortRef *out) {
     uv_mutex_lock(&p->rx->lock);
-    /* The receive side's owner is this port (if started) or NULL, never another
-     * port; clear it so the peer's sends won't wake a detached port. */
-    CHECK(p->rx->owner == p || p->rx->owner == NULL);
+    /* Clear the owner so the peer's sends won't wake a detached port. */
+    CHECK(p->rx->owner == p);
     p->rx->owner = NULL;
     uv_mutex_unlock(&p->rx->lock);
 
@@ -554,6 +608,8 @@ static void tjs_port_finalizer(JSRuntime *rt, JSValue val) {
 
     JS_FreeValueRT(rt, p->deliver_fn);
     p->deliver_fn = JS_UNDEFINED;
+    JS_FreeValueRT(rt, p->ended_fn);
+    p->ended_fn = JS_UNDEFINED;
 
     port_do_close(p);
 
@@ -566,6 +622,7 @@ static void tjs_port_mark(JSRuntime *rt, JSValue val, JS_MarkFunc *mark_func) {
     TJSPort *p = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_PORT));
     if (p) {
         JS_MarkValue(rt, p->deliver_fn, mark_func);
+        JS_MarkValue(rt, p->ended_fn, mark_func);
     }
 }
 
@@ -576,9 +633,9 @@ static JSClassDef tjs_port_class = {
 };
 
 /* Post a built message to `mb`, the peer's inbox, and wake its owner. If the peer is
- * closed the message is dropped (freed) here. A message posted before the peer
- * calls start() has no owner yet: it stays buffered and start()'s initial wake
- * flushes it, so a missing owner is not an error. */
+ * closed the message is dropped (freed) here. A message for a peer that is not
+ * started, or that is in transit and so has no owner, stays buffered: start()'s
+ * initial wake flushes it. */
 static void port_post(TJSMailbox *mb, TJSChannelMsg *m) {
     /* Guard against a self-referential enqueue: if the message transfers a port
      * whose receive mailbox is the destination itself (the sender shipped its own
@@ -627,7 +684,7 @@ static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, 
     /* A getter can close or transfer this port. As in the HTML standard, the message
      * goes to the peer it had when postMessage() was called. */
     TJSMailbox *tx = p->tx;
-    mailbox_ref(tx);
+    mailbox_ref_sender(tx);
 
     /* Snapshot the lists up front: reading an array element can run JS (an
      * accessor), and between the checks below and the transfer no JS may run, or
@@ -635,7 +692,7 @@ static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, 
     int64_t nvals = 2 * nports + nbufs;
     JSValue *vals = tjs__malloc(sizeof(JSValue) * (nvals + 1));
     if (!vals) {
-        mailbox_unref(tx);
+        mailbox_unref_sender(tx);
         return JS_ThrowOutOfMemory(ctx);
     }
     JSValue *ports = vals, *handles = ports + nports, *bufs = handles + nports;
@@ -711,7 +768,7 @@ static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, 
     tjs__free(vals);
 
     port_post(tx, m);
-    mailbox_unref(tx);
+    mailbox_unref_sender(tx);
 
     return JS_UNDEFINED;
 
@@ -723,7 +780,7 @@ fail:
     if (m) {
         channel_msg_free(m);
     }
-    mailbox_unref(tx);
+    mailbox_unref_sender(tx);
     return JS_EXCEPTION;
 }
 
@@ -733,7 +790,7 @@ static JSValue tjs_port_start(JSContext *ctx, JSValue this_val, int argc, JSValu
     if (!p) {
         return JS_EXCEPTION;
     }
-    /* Idempotent, and a no-op on a closed or transferred port. */
+    /* Idempotent, and a no-op on an ended, closed or transferred port. */
     if (p->state != PORT_OPEN) {
         return JS_UNDEFINED;
     }
@@ -745,12 +802,7 @@ static JSValue tjs_port_start(JSContext *ctx, JSValue this_val, int argc, JSValu
      * unref'd, in the constructor). */
     uv_ref((uv_handle_t *) &p->async);
 
-    /* Become the owner of our receive side; a port that is not receiving has none. */
-    uv_mutex_lock(&p->rx->lock);
-    CHECK_NULL(p->rx->owner);
-    p->rx->owner = p;
     p->state = PORT_STARTED;
-    uv_mutex_unlock(&p->rx->lock);
 
     /* Wake once to flush anything buffered before start(); a spurious wake with
      * an empty inbox is harmless. */
@@ -770,12 +822,19 @@ static JSValue tjs_port_stop(JSContext *ctx, JSValue this_val, int argc, JSValue
     }
 
     uv_unref((uv_handle_t *) &p->async);
-
-    uv_mutex_lock(&p->rx->lock);
-    p->rx->owner = NULL;
     p->state = PORT_OPEN;
-    uv_mutex_unlock(&p->rx->lock);
 
+    return JS_UNDEFINED;
+}
+
+/* port.onEnded(fn): called once, when the peer is closed and nothing it sent is left. */
+static JSValue tjs_port_on_ended(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSPort *p = tjs_port_get(ctx, this_val);
+    if (!p) {
+        return JS_EXCEPTION;
+    }
+    JS_FreeValue(ctx, p->ended_fn);
+    p->ended_fn = JS_DupValue(ctx, argv[0]);
     return JS_UNDEFINED;
 }
 
@@ -793,6 +852,7 @@ static const JSCFunctionListEntry tjs_port_proto_funcs[] = {
     TJS_CFUNC_DEF("postMessage", 4, tjs_port_postmessage),
     TJS_CFUNC_DEF("start", 1, tjs_port_start),
     TJS_CFUNC_DEF("stop", 0, tjs_port_stop),
+    TJS_CFUNC_DEF("onEnded", 1, tjs_port_on_ended),
     TJS_CFUNC_DEF("close", 0, tjs_port_close),
 };
 
@@ -883,8 +943,8 @@ void tjs__channel_port_flush(JSRuntime *rt, JSValue port_handle) {
     }
 }
 
-/* Stop a worker-channel port from keeping its loop alive, leaving it started:
- * later posts to the (closed) peer are dropped rather than throwing. */
+/* Stop a worker-channel port from keeping its loop alive, leaving it live: later
+ * posts to the (closed) peer are dropped rather than throwing. */
 void tjs__channel_port_unref(JSRuntime *rt, JSValue port_handle) {
     TJSPort *p = JS_GetOpaque(port_handle, tjs__class_id_rt(rt, TJS_CLASS_PORT));
     if (p) {
