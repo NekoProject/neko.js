@@ -4,7 +4,7 @@ import assert from 'neko:assert';
 
 import { deadline } from './helpers/deadline.js';
 
-const slowRequest = Promise.withResolvers();
+let slowRequest;
 const slowAnswer = Promise.withResolvers();
 let requests = [];
 
@@ -72,28 +72,37 @@ async function checkLast(name, what) {
     events = [];
 }
 
-try {
-    // No request yet.
+async function test(what) {
+    slowRequest = Promise.withResolvers();
+
+    // No request is waiting.
     postLater('one');
     postLater('two');
     postLater('three');
-    await checkLast('three', 'three at once');
+    await checkLast('three', `three at once${what}`);
 
     // While one is waiting for its response.
     post('slow');
     await Promise.race([ slowRequest.promise, failed ]);
     postLater('alice');
     postLater('bob');
-    await checkLast('bob', 'two during a request');
+    await checkLast('bob', `two during a request${what}`);
 
     let ran = false;
 
-    post('slow');
+    post('given-up');
     queueMicrotask(() => {
         ran = true;
     });
     xhr.open('GET', `http://127.0.0.1:${server.port}/`);
-    assert.eq(ran, false, 'open() returned before the microtask ran');
+    assert.eq(ran, false, `open() returned before the microtask ran${what}`);
+}
+
+try {
+    await test('');
+    // open() dispatches an event then.
+    xhr.onreadystatechange = () => {};
+    await test(', with a readystatechange listener');
 } finally {
     done();
     slowAnswer.resolve();

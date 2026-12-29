@@ -1,6 +1,6 @@
 import core from 'tjs:internal/core';
 
-import { defineEventAttribute } from './event-target';
+import { defineEventAttribute, fireEvent } from './event-target';
 
 // An open BroadcastChannel keeps receiving until closed, even if user code holds
 // no reference to it (its only reference would otherwise be the weakly-held event
@@ -25,12 +25,12 @@ class BroadcastChannel extends EventTarget {
         this.#closed = false;
         this.#handle = core.broadcastNew(channelName, (data, isError) => {
             if (isError) {
-                this.dispatchEvent(new MessageEvent('messageerror', {}));
+                fireEvent(this, new MessageEvent('messageerror', {}));
 
                 return;
             }
 
-            this.dispatchEvent(new MessageEvent('message', { data }));
+            fireEvent(this, new MessageEvent('message', { data }));
         });
 
         openChannels.add(this);

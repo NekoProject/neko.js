@@ -1,10 +1,10 @@
 import core from 'tjs:internal/core';
 
-import { defineEventAttribute } from './event-target.js';
+import { defineEventAttribute, fireEvent } from './event-target.js';
 
 // Adapted from: https://github.com/denoland/deno/blob/main/ext/web/10_filereader.js
 
-// Events come in tasks of their own. dispatchEvent() runs the microtasks after each listener,
+// Events come in tasks of their own. fireEvent() runs the microtasks after each listener,
 // so events sent from those would reach the first listener before the second one has seen the
 // event they follow.
 function nextTask() {
@@ -104,7 +104,7 @@ class FileReader extends EventTarget {
         let error = null;
 
         const fire = type => {
-            this.dispatchEvent(new ProgressEvent(type, { lengthComputable: true, loaded, total }));
+            fireEvent(this, new ProgressEvent(type, { lengthComputable: true, loaded, total }));
         };
 
         // Whether abort() was called, after which a listener may have started another read.

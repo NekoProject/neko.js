@@ -1,6 +1,6 @@
 import core from 'tjs:internal/core';
 
-import { defineEventAttribute } from './event-target.js';
+import { defineEventAttribute, fireEvent } from './event-target.js';
 import { extractBody } from './fetch/body.js';
 import { Headers, isValidHeaderName, isValidHeaderValue, trimHeaderValue } from './fetch/headers.js';
 import { isForbiddenMethod, isValidMethod, normalizeMethod } from './fetch/method.js';
@@ -138,7 +138,7 @@ class XMLHttpRequest extends EventTarget {
 
             const lengthComputable = this.#contentLength > 0;
 
-            this.dispatchEvent(new ProgressEvent('progress', {
+            fireEvent(this, new ProgressEvent('progress', {
                 lengthComputable,
                 loaded: this.#responseBody.length,
                 total: lengthComputable ? this.#contentLength : 0
@@ -164,15 +164,15 @@ class XMLHttpRequest extends EventTarget {
 
             if (error) {
                 if (error === 'TIMED_OUT') {
-                    this.dispatchEvent(new Event('timeout'));
+                    fireEvent(this, new Event('timeout'));
                 } else {
-                    this.dispatchEvent(new Event('error'));
+                    fireEvent(this, new Event('error'));
                 }
             } else {
-                this.dispatchEvent(new Event('load'));
+                fireEvent(this, new Event('load'));
             }
 
-            this.dispatchEvent(new Event('loadend'));
+            fireEvent(this, new Event('loadend'));
         });
 
         if (this.#timeout > 0) {
@@ -195,10 +195,11 @@ class XMLHttpRequest extends EventTarget {
         this.#contentLength = -1;
     }
 
+    // For the callbacks of the client. open() must not run microtasks.
     #setReadyState(state) {
         if (this.#readyState !== state) {
             this.#readyState = state;
-            this.dispatchEvent(new Event('readystatechange'));
+            fireEvent(this, new Event('readystatechange'));
         }
     }
 
@@ -408,7 +409,8 @@ class XMLHttpRequest extends EventTarget {
 
         // Create a fresh HttpClient for each request
         this.#createClient();
-        this.#setReadyState(XMLHttpRequest.OPENED);
+        this.#readyState = XMLHttpRequest.OPENED;
+        this.dispatchEvent(new Event('readystatechange'));
     }
 
     overrideMimeType(mimeType) {

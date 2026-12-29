@@ -602,9 +602,10 @@ function messageOf(error) {
  * Fire a cancelable 'error' event at the global scope for an exception that nothing caught.
  * The runtime calls it as well, for those of timers, microtasks and other callbacks.
  * @param {any} error The exception.
+ * @param {boolean} [checkpoints] See dispatch().
  * @returns {boolean} Whether a listener canceled the event, so the program goes on.
  */
-function dispatchError(error) {
+function dispatchError(error, checkpoints = true) {
     if (reportingException) {
         return false;
     }
@@ -612,11 +613,11 @@ function dispatchError(error) {
     reportingException = true;
 
     try {
-        return !dispatchEvent.call(globalThis, new ErrorEvent('error', {
+        return !dispatch(globalThis, new ErrorEvent('error', {
             message: messageOf(error),
             error,
             cancelable: true,
-        }));
+        }), checkpoints);
     } catch {
         // Such as when the program has broken a global that events need. Reporting must never throw.
         return false;
@@ -632,12 +633,103 @@ function dispatchError(error) {
  * an uncaught exception. As in Node.js, that ends the program or the worker, but only
  * once the JS that is running now is done.
  * @param {any} error The exception.
+ * @param {boolean} [checkpoints] See dispatch().
  * @returns {void}
  */
-function reportException(error) {
-    if (!dispatchError(error)) {
+function reportException(error, checkpoints) {
+    if (!dispatchError(error, checkpoints)) {
         core.reportUncaught(error);
     }
+}
+
+/**
+ * Call the listeners for an event.
+ * @param {EventTarget} eventTarget The event target.
+ * @param {Event} event The event to dispatch.
+ * @param {boolean} checkpoints Whether to run the pending microtasks after each listener, as
+ * browsers do unless other JS waits for the listeners.
+ * @returns {boolean} `false` if canceled.
+ * @private
+ */
+function dispatch(eventTarget, event, checkpoints) {
+    if (typeof event !== 'object') {
+        throw new TypeError('Argument 1 of EventTarget.dispatchEvent is not an object.');
+    }
+
+    if (!(event instanceof Event)) {
+        throw new TypeError('Argument 1 of EventTarget.dispatchEvent does not implement interface Event.');
+    }
+
+    const data = pd(event);
+
+    // Set the current target.
+    data.currentTarget = eventTarget;
+
+    const listeners = getListeners(eventTarget);
+    const eventName = event.type;
+    let node = listeners.get(eventName);
+
+    // Listeners added from here on wait for the next dispatch. Their nodes come
+    // last in the list and have a higher id.
+    const lastId = lastNodeId;
+
+    // This doesn't process capturing phase and bubbling phase.
+    // This isn't participating in a tree.
+    let prev = null;
+
+    while (node && node.id <= lastId) {
+        const listener = node.listener;
+
+        // Skip a listener which an earlier one removed.
+        if (listener === null) {
+            node = node.next;
+            continue;
+        }
+
+        // Remove this listener if it's once
+        if (node.flags & ONCE) {
+            removeNode(eventTarget, listeners, eventName, findPrevious(listeners, eventName, node, prev), node);
+        } else {
+            prev = node;
+        }
+
+        // Call this listener
+        data.passiveListener = node.flags & PASSIVE ? listener : null;
+
+        try {
+            if (typeof listener === 'function') {
+                listener.call(eventTarget, event);
+            } else if (!(node.flags & ATTRIBUTE) && typeof listener.handleEvent === 'function') {
+                listener.handleEvent(event);
+            }
+        } catch (err) {
+            // Per DOM, a throwing listener must not propagate out of dispatchEvent
+            // nor stop the remaining listeners: report it and continue.
+            reportException(err, checkpoints);
+        }
+
+        if (checkpoints) {
+            const reporting = reportingException;
+
+            // They are not part of the 'error' handler, so what they throw gets an event, too.
+            reportingException = false;
+            core.drainMicrotasks();
+            reportingException = reporting;
+        }
+
+        // Break if `event.stopImmediatePropagation` was called.
+        if (data.immediateStopped) {
+            break;
+        }
+
+        node = node.next;
+    }
+
+    data.passiveListener = null;
+    data.eventPhase = 0;
+    // data.currentTarget = null; ?
+
+    return !data.canceled;
 }
 
 /**
@@ -759,95 +851,44 @@ class EventTarget {
      * @returns {boolean} `false` if canceled.
      */
     dispatchEvent(event) {
-        if (typeof event !== 'object') {
-            throw new TypeError('Argument 1 of EventTarget.dispatchEvent is not an object.');
-        }
-
-        if (!(event instanceof Event)) {
-            throw new TypeError('Argument 1 of EventTarget.dispatchEvent does not implement interface Event.');
-        }
-
-        const self = this ?? globalThis;
-        const data = pd(event);
-
-        // Set the current target.
-        data.currentTarget = self;
-
-        const listeners = getListeners(self);
-        const eventName = event.type;
-        let node = listeners.get(eventName);
-
-        // Listeners added from here on wait for the next dispatch. Their nodes come
-        // last in the list and have a higher id.
-        const lastId = lastNodeId;
-
-        // This doesn't process capturing phase and bubbling phase.
-        // This isn't participating in a tree.
-        let prev = null;
-
-        while (node && node.id <= lastId) {
-            const listener = node.listener;
-
-            // Skip a listener which an earlier one removed.
-            if (listener === null) {
-                node = node.next;
-                continue;
-            }
-
-            // Remove this listener if it's once
-            if (node.flags & ONCE) {
-                removeNode(self, listeners, eventName, findPrevious(listeners, eventName, node, prev), node);
-            } else {
-                prev = node;
-            }
-
-            // Call this listener
-            data.passiveListener = node.flags & PASSIVE ? listener : null;
-
-            try {
-                if (typeof listener === 'function') {
-                    listener.call(self, event);
-                } else if (!(node.flags & ATTRIBUTE) && typeof listener.handleEvent === 'function') {
-                    listener.handleEvent(event);
-                }
-            } catch (err) {
-                // Per DOM, a throwing listener must not propagate out of dispatchEvent
-                // nor stop the remaining listeners: report it and continue.
-                reportException(err);
-            }
-
-            // Microtask checkpoint: drain microtasks after each listener
-            // so that promises queued by listener N resolve before listener N+1.
-            const reporting = reportingException;
-
-            // They are not part of the 'error' handler, so what they throw gets an event, too.
-            reportingException = false;
-            core.drainMicrotasks();
-            reportingException = reporting;
-
-            // Break if `event.stopImmediatePropagation` was called.
-            if (data.immediateStopped) {
-                break;
-            }
-
-            node = node.next;
-        }
-
-        data.passiveListener = null;
-        data.eventPhase = 0;
-        // data.currentTarget = null; ?
-
-        return !data.canceled;
+        return dispatch(this ?? globalThis, event, false);
     }
 }
 
 
-// Captured at load time, because the program can replace it.
 const { dispatchEvent } = EventTarget.prototype;
+
+/**
+ * Dispatch an event of the runtime's own, from a native callback or a microtask. Not for one
+ * that is sent while the program waits for a call to return, like that of controller.abort():
+ * microtasks must not run before then, so that takes dispatchEvent().
+ * @param {EventTarget} eventTarget The event target.
+ * @param {Event} event The event to dispatch.
+ * @returns {boolean} `false` if canceled.
+ */
+function fireEvent(eventTarget, event) {
+    // As in Node.js, the program can put its own function in place of dispatchEvent().
+    if (eventTarget.dispatchEvent !== dispatchEvent) {
+        return eventTarget.dispatchEvent(event);
+    }
+
+    return dispatch(eventTarget, event, true);
+}
+
+/**
+ * Like fireEvent(), but for the global scope, and whatever the program has done to that.
+ * @param {Event} event The event to dispatch.
+ * @returns {boolean} `false` if canceled.
+ */
+function fireGlobalEvent(event) {
+    return dispatch(globalThis, event, true);
+}
 
 export {
     defineEventAttribute,
     dispatchError,
+    fireEvent,
+    fireGlobalEvent,
     hasListeners,
     observeListeners,
     removeAbortedListener,

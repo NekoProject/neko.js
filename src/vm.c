@@ -294,8 +294,8 @@ static JSValue tjs__js_drain_microtasks(JSContext *ctx, JSValue this_val, int ar
 
     /* Re-entrancy guard: mirrors the HTML spec's "performing a microtask
      * checkpoint" flag.  Without this, draining microtasks inside
-     * dispatchEvent can cause unbounded nesting of JS_ExecutePendingJob
-     * when a microtask dispatches another event. */
+     * fireEvent can cause unbounded nesting of JS_ExecutePendingJob
+     * when a microtask fires another event. */
     if (qrt->draining_microtasks) {
         return JS_UNDEFINED;
     }
@@ -465,15 +465,11 @@ static JSValue tjs__dispatch_event(JSContext *ctx, JSValue *event) {
     CHECK_NOT_NULL(qrt);
 
     /* Cleared at the start of teardown; nothing to dispatch to once it's gone. */
-    if (JS_IsUndefined(qrt->builtins.dispatch_event_func)) {
+    if (JS_IsUndefined(qrt->builtins.fire_global_event_func)) {
         return JS_UNDEFINED;
     }
 
-    JSValue global_obj = JS_GetGlobalObject(ctx);
-    JSValue ret = JS_Call(ctx, qrt->builtins.dispatch_event_func, global_obj, 1, event);
-    JS_FreeValue(ctx, global_obj);
-
-    return ret;
+    return JS_Call(ctx, qrt->builtins.fire_global_event_func, JS_UNDEFINED, 1, event);
 }
 
 /* Fire a cancelable 'error' event at the global scope. Returns whether a listener
@@ -500,7 +496,7 @@ static bool tjs__dispatch_error(JSContext *ctx, JSValue exc) {
 }
 
 /* Takes ownership of `error`. It replaces one that a nested microtask checkpoint
- * (dispatchEvent) recorded while the JS that now failed was still running. */
+ * (fireEvent) recorded while the JS that now failed was still running. */
 static void tjs__stop_with_error(TJSRuntime *qrt, JSValue error) {
     JS_FreeValue(qrt->ctx, qrt->uncaught_error);
     qrt->uncaught_error = error;
@@ -771,8 +767,8 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
     CHECK_EQ(tjs__eval_bytecode(ctx, tjs__core, tjs__core_size, true, NULL), 0);
 
     /* Load some builtin references for easy access */
-    qrt->builtins.dispatch_event_func = JS_GetPropertyStr(ctx, global_obj, "dispatchEvent");
-    CHECK_EQ(JS_IsUndefined(qrt->builtins.dispatch_event_func), 0);
+    qrt->builtins.fire_global_event_func = JS_GetPropertyStr(ctx, core, "fireGlobalEvent");
+    CHECK_EQ(JS_IsUndefined(qrt->builtins.fire_global_event_func), 0);
     qrt->builtins.promise_event_ctor = JS_GetPropertyStr(qrt->ctx, global_obj, "PromiseRejectionEvent");
     CHECK_EQ(JS_IsUndefined(qrt->builtins.promise_event_ctor), 0);
     qrt->builtins.dispatch_error_func = JS_GetPropertyStr(ctx, core, "dispatchError");
@@ -922,8 +918,8 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     /* No JS runs from here on (tjs__can_run_js), so drop what only it needs. */
     JS_SetHostPromiseRejectionTracker(qrt->rt, NULL, NULL);
     tjs__pending_rejections_clear(qrt, qrt->ctx);
-    JS_FreeValue(qrt->ctx, qrt->builtins.dispatch_event_func);
-    qrt->builtins.dispatch_event_func = JS_UNDEFINED;
+    JS_FreeValue(qrt->ctx, qrt->builtins.fire_global_event_func);
+    qrt->builtins.fire_global_event_func = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.promise_event_ctor);
     qrt->builtins.promise_event_ctor = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.dispatch_error_func);
@@ -1374,17 +1370,18 @@ static void uv__check_cb(uv_check_t *handle) {
 }
 
 static bool tjs__fire_beforeunload(TJSRuntime *qrt) {
-    static char code[] = "(function(){"
-                         "  const e = new Event('beforeunload', { cancelable: true });"
-                         "  return !globalThis.dispatchEvent(e);"
-                         "})();";
+    static char code[] = "fireEvent => !fireEvent(globalThis, new Event('beforeunload', { cancelable: true }))";
 
     JSContext *ctx = qrt->ctx;
     qrt->callback_depth++;
-    JSValue ret = JS_Eval(ctx, code, strlen(code), "<beforeunload>", JS_EVAL_TYPE_GLOBAL);
+    JSValue func = JS_Eval(ctx, code, strlen(code), "<beforeunload>", JS_EVAL_TYPE_GLOBAL);
+    JSValue fire_event = JS_GetPropertyStr(ctx, qrt->builtins.internal_core, "fireEvent");
+    JSValue ret = JS_Call(ctx, func, JS_UNDEFINED, 1, &fire_event);
+    JS_FreeValue(ctx, fire_event);
+    JS_FreeValue(ctx, func);
     bool prevented = false;
 
-    /* dispatchEvent reports listener errors itself, so an exception here means
+    /* fireEvent reports listener errors itself, so an exception here means
      * the dispatch failed (e.g. a broken Event or dispatchEvent). */
     if (JS_IsException(ret)) {
         tjs__handle_uncaught(ctx);

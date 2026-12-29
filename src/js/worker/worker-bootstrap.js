@@ -24,12 +24,12 @@ core.workerRunPreloads = async (preloads, evalEntry) => {
 
 function deliver(data, ports, kind) {
     if (kind === DELIVER_MESSAGE_ERROR) {
-        self.dispatchEvent(new MessageEvent('messageerror', {}));
+        core.fireEvent(self, new MessageEvent('messageerror', {}));
 
         return;
     }
 
-    self.dispatchEvent(new MessageEvent('message', { data, ports }));
+    core.fireEvent(self, new MessageEvent('message', { data, ports }));
 }
 
 // As in Node.js, messages wait in the port while there is no listener for them. The

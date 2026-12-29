@@ -1,7 +1,7 @@
 import core from 'tjs:internal/core';
 
 import { registerCloneable } from './cloneable.js';
-import { defineEventAttribute, hasListeners, observeListeners } from './event-target';
+import { defineEventAttribute, fireEvent, hasListeners, observeListeners } from './event-target';
 import { weakRefTo } from './weak-objects.js';
 
 // Guards the constructor: ports are only minted internally (MessageChannel or on
@@ -84,12 +84,12 @@ class MessagePort extends EventTarget {
         MessagePort.#pin(this);
         this.#handle.start((data, ports, kind) => {
             if (kind === DELIVER_MESSAGE_ERROR) {
-                this.dispatchEvent(new MessageEvent('messageerror', {}));
+                fireEvent(this, new MessageEvent('messageerror', {}));
 
                 return;
             }
 
-            this.dispatchEvent(new MessageEvent('message', {
+            fireEvent(this, new MessageEvent('message', {
                 data,
                 ports
             }));
@@ -115,7 +115,7 @@ class MessagePort extends EventTarget {
 
         this.#closed = true;
         MessagePort.#pin(this);
-        this.dispatchEvent(new Event('close'));
+        fireEvent(this, new Event('close'));
     }
 
     get [Symbol.toStringTag]() {

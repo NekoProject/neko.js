@@ -2,6 +2,7 @@ import core from 'tjs:internal/core';
 
 import {
     defineEventAttribute,
+    fireEvent,
     observeListeners,
     removeAbortedListener,
     setAbortSignals,
@@ -54,7 +55,7 @@ class AbortSignal extends EventTarget {
     }
 
     // https://dom.spec.whatwg.org/#abortsignal-signal-abort
-    #signalAbort(reason) {
+    #signalAbort(reason, dispatch) {
         if (this.#aborted) {
             return;
         }
@@ -75,11 +76,11 @@ class AbortSignal extends EventTarget {
             }
         }
 
-        this.#runAbortSteps();
+        this.#runAbortSteps(dispatch);
 
         if (dependents) {
             for (const signal of dependents) {
-                signal.#runAbortSteps();
+                signal.#runAbortSteps(dispatch);
             }
         }
     }
@@ -100,7 +101,7 @@ class AbortSignal extends EventTarget {
         }
     }
 
-    #runAbortSteps() {
+    #runAbortSteps(dispatch) {
         if (this.#listeners !== null) {
             const listeners = this.#listeners.alive();
 
@@ -108,7 +109,7 @@ class AbortSignal extends EventTarget {
             listeners.forEach(removeAbortedListener);
         }
 
-        this.dispatchEvent(new Event('abort'));
+        dispatch(this, new Event('abort'));
     }
 
     #dependOn(source) {
@@ -118,7 +119,7 @@ class AbortSignal extends EventTarget {
     }
 
     static {
-        signalAbort = (signal, reason) => signal.#signalAbort(reason);
+        signalAbort = (signal, reason, dispatch) => signal.#signalAbort(reason, dispatch);
         isAbortSignal = value => value !== null && typeof value === 'object' && #aborted in value;
         setAbortSignals({
             is: isAbortSignal,
@@ -167,7 +168,8 @@ class AbortSignal extends EventTarget {
         const signal = new AbortSignal();
 
         const timer = core.setTimeout(() => {
-            signal.#signalAbort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+            signal.#signalAbort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+                fireEvent);
         }, ms);
 
         core.unrefTimer(timer);
@@ -218,7 +220,8 @@ class AbortController {
     }
 
     abort(reason) {
-        signalAbort(this.signal, reason);
+        // Not with fireEvent(), which would run microtasks before this returns.
+        signalAbort(this.signal, reason, (signal, event) => signal.dispatchEvent(event));
     }
 }
 

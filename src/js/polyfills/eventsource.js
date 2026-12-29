@@ -3,7 +3,7 @@
 
 import core from 'tjs:internal/core';
 
-import { defineEventAttribute } from './event-target.js';
+import { defineEventAttribute, fireEvent } from './event-target.js';
 
 const DEFAULT_RECONNECT_TIME = 3000;
 
@@ -163,7 +163,7 @@ class EventSource extends EventTarget {
             this.#origin = new URL(this.#url).origin;
         }
 
-        this.dispatchEvent(new Event('open'));
+        fireEvent(this, new Event('open'));
 
         const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
 
@@ -203,7 +203,7 @@ class EventSource extends EventTarget {
         }
 
         this.#readyState = EventSource.CONNECTING;
-        this.dispatchEvent(new Event('error'));
+        fireEvent(this, new Event('error'));
 
         // A listener may have called close() while handling the error event.
         if (this.#readyState === EventSource.CLOSED) {
@@ -227,7 +227,7 @@ class EventSource extends EventTarget {
         }
 
         this.#readyState = EventSource.CLOSED;
-        this.dispatchEvent(new Event('error'));
+        fireEvent(this, new Event('error'));
     }
 
     // Incremental line splitter. Accepts \r\n, \n and \r as terminators, holding a
@@ -352,7 +352,7 @@ class EventSource extends EventTarget {
             return;
         }
 
-        this.dispatchEvent(new MessageEvent(type, {
+        fireEvent(this, new MessageEvent(type, {
             data,
             origin: this.#origin,
             lastEventId: this.#lastEventId,

@@ -1,6 +1,6 @@
 import core from 'tjs:internal/core';
 
-import { defineEventAttribute } from './event-target.js';
+import { defineEventAttribute, fireEvent } from './event-target.js';
 import { isIterableObject, isValidHeaderName } from './fetch/headers.js';
 import { asksForBasic, urlAuthorization } from './http-client.js';
 
@@ -158,7 +158,7 @@ class WebSocket extends EventTarget {
         ws.onopen = protocol => {
             this.#protocol = protocol || '';
             this.#readyState = WebSocket.OPEN;
-            this.dispatchEvent(new Event('open'));
+            fireEvent(this, new Event('open'));
         };
 
         ws.onmessage = data => {
@@ -172,7 +172,7 @@ class WebSocket extends EventTarget {
                 msg = new Blob([ data ]);
             }
 
-            this.dispatchEvent(new MessageEvent('message', { data: msg }));
+            fireEvent(this, new MessageEvent('message', { data: msg }));
         };
 
         // The challenge is what a server that answered with a 401 asks for.
@@ -189,7 +189,7 @@ class WebSocket extends EventTarget {
                 }
             }
 
-            this.dispatchEvent(new ErrorEvent('error', { message: reason || '' }));
+            fireEvent(this, new ErrorEvent('error', { message: reason || '' }));
         };
 
         // The peer's Close frame came. It is answered once the messages are sent.
@@ -201,7 +201,7 @@ class WebSocket extends EventTarget {
 
         ws.onclose = (code, reason, wasClean) => {
             this.#readyState = WebSocket.CLOSED;
-            this.dispatchEvent(new CloseEvent('close', { code, reason, wasClean }));
+            fireEvent(this, new CloseEvent('close', { code, reason, wasClean }));
         };
 
         this.#ws = ws;

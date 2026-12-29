@@ -16,7 +16,7 @@ import { Trailer, TpkTrailer, findTrailer } from './trailer.js';
 const TJS_HOME = getTjsHome();
 
 // Captured before the program runs, which may replace them.
-const { dispatchEvent, Event } = globalThis;
+const { Event } = globalThis;
 
 /**
  * For the CLI and for TPK apps, which are extracted into the home directory
@@ -464,7 +464,7 @@ if (isBundled) {
 
 /** For a program that has run to its end, top-level await included. */
 function dispatchLoad() {
-    dispatchEvent(new Event('load'));
+    core.fireGlobalEvent(new Event('load'));
 }
 
 async function runPreloads(preloads) {

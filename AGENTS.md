@@ -233,6 +233,8 @@ Each Worker is a full `TJSRuntime` on its own thread, with its own JS heap, libu
 
 In libuv and lws callbacks, call JS event handlers through `tjs_call_handler`, which reports exceptions, drains microtasks and checks for unhandled rejections. A callback that settles a promise without calling a handler ends with `tjs__execute_jobs`, which does the last two. As in Node.js, no JS runs once the runtime has stopped (an uncaught error, `terminate()`, `self.close()`, `neko.exit()` in a Worker, teardown), so both do nothing then. Native operations still complete, and their callbacks must release what they own without relying on JS. A native handle with an operation in flight keeps its JS wrapper alive with a `TJSHandlePin` (`private.h`), which also defines how the handle is detached at teardown.
 
+In `src/js/`, those event handlers dispatch their events with `fireEvent()` (`polyfills/event-target.js`), which runs the microtasks after each listener. A method that the program calls uses `dispatchEvent()`: no microtask may run before it returns.
+
 ### Adding Modules
 
 - **Native module:** add the source to `CMakeLists.txt`, declare its init function in `private.h` and call it from `tjs__bootstrap_core`.

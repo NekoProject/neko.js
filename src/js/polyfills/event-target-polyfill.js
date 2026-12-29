@@ -3,6 +3,8 @@ import core from 'tjs:internal/core';
 import {
     defineEventAttribute,
     dispatchError,
+    fireEvent,
+    fireGlobalEvent,
     observeListeners,
     EventTarget,
     Event,
@@ -184,9 +186,11 @@ defineEventAttribute(globalProto, 'load');
 defineEventAttribute(globalProto, 'beforeunload');
 defineEventAttribute(globalProto, 'unhandledrejection');
 
-// Stash on the internal core object so the worker bootstrap (which has no
-// other way to reach this module) can pick it up without exposing it to
-// user code via the global EventTarget.
+// Stash on the internal core object so the native code and the other bundles, such as
+// the worker bootstrap (which have no other way to reach this module), can pick it up
+// without exposing it to user code via the global EventTarget.
 core.defineEventAttribute = defineEventAttribute;
 core.observeListeners = observeListeners;
 core.dispatchError = dispatchError;
+core.fireEvent = fireEvent;
+core.fireGlobalEvent = fireGlobalEvent;

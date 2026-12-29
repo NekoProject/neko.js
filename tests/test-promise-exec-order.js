@@ -1,27 +1,24 @@
 import assert from 'tjs:assert';
 
-// Test 1: Microtasks from listener 1 run before listener 2 (browser behavior).
+// Test 1: dispatchEvent() returns before the microtasks of its listeners run, as in browsers
+// and Node.js.
 const order = [];
 const target = new EventTarget();
 
 target.addEventListener('test', () => {
     order.push(1);
-    Promise.resolve().then(() => order.push(2));
+    Promise.resolve().then(() => order.push(4));
 });
 target.addEventListener('test', () => {
-    order.push(3);
-    Promise.resolve().then(() => order.push(4));
+    order.push(2);
+    Promise.resolve().then(() => order.push(5));
 });
 
 target.dispatchEvent(new Event('test'));
+order.push(3);
+await null;
 
-// Browser order: 1, 2, 3, 4
-// Before fix:    1, 3, 2, 4
-assert.eq(order.length, 4, 'all callbacks and microtasks should have run');
-assert.eq(order[0], 1, 'listener 1 runs first');
-assert.eq(order[1], 2, 'microtask from listener 1 runs before listener 2');
-assert.eq(order[2], 3, 'listener 2 runs third');
-assert.eq(order[3], 4, 'microtask from listener 2 runs last');
+assert.eq(order.join(','), '1,2,3,4,5');
 
 // Test 2: Microtasks from setTimeout callbacks run before the next timer.
 const timerOrder = [];

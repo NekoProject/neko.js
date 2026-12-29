@@ -2,7 +2,7 @@ import core from 'tjs:internal/core';
 import path from 'tjs:internal/path';
 
 import { flattenParts, getBlobParts } from './blob.js';
-import { defineEventAttribute, hasListeners, reportException } from './event-target';
+import { defineEventAttribute, fireEvent, hasListeners, reportException } from './event-target';
 import { postMessageWithTransfer, DELIVER_ERROR, DELIVER_MESSAGE_ERROR } from './message-channel.js';
 import { getObjectURL } from './url.js';
 
@@ -74,7 +74,7 @@ class Worker extends EventTarget {
 
                 // As in Node.js, an error that nothing listens for is an uncaught one here.
                 if (hasListeners(this, 'error')) {
-                    this.dispatchEvent(new ErrorEvent('error', { message: error.message, error }));
+                    fireEvent(this, new ErrorEvent('error', { message: error.message, error }));
                 } else {
                     reportException(error);
                 }
@@ -83,12 +83,12 @@ class Worker extends EventTarget {
             }
 
             if (kind === DELIVER_MESSAGE_ERROR) {
-                this.dispatchEvent(new MessageEvent('messageerror', {}));
+                fireEvent(this, new MessageEvent('messageerror', {}));
 
                 return;
             }
 
-            this.dispatchEvent(new MessageEvent('message', { data, ports }));
+            fireEvent(this, new MessageEvent('message', { data, ports }));
         });
 
         this.#worker = worker;

@@ -276,6 +276,17 @@ addEventListener('error', event => {
 
 This listener also gets the errors of timers, microtasks and other callbacks. The program goes on after them, too, as it does with an `uncaughtException` listener in Node.js. In txiki.js, these errors always end the program.
 
+`dispatchEvent()` returns before any `await` or `then()` of the listeners goes on, as in Node.js. In txiki.js, they go on after each listener. If you need their result right after the call, let the listener hand you a promise, and wait for that:
+
+```js
+const event = new CustomEvent('save', { detail: { pending: [] } });
+
+target.dispatchEvent(event); // a listener calls event.detail.pending.push(save())
+await Promise.all(event.detail.pending);
+```
+
+The same goes for `open()` and `send()` of an `XMLHttpRequest`. For events that come from outside, such as messages and responses, nothing changes.
+
 Two smaller differences:
 
 - A listener added while an event is dispatched does not get that same event.
