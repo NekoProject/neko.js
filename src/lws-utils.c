@@ -799,12 +799,18 @@ static void tjs__lws_init(TJSRuntime *qrt) {
             qrt->lws.vh_https_proxy = tjs__create_client_vhost(qrt, "tjs-https-proxy", &https_proxy);
         }
     }
+
+    /* Otherwise lws waits with this until the loop runs, and says nothing of the end
+     * of a vhost that is gone by then: one of two servers with the same port, closed
+     * in the turn that started it. From here on it is done as a vhost is created. */
+    lws_protocol_init(qrt->lws.ctx);
 }
 
 void tjs__lws_keepalive_init(TJSRuntime *qrt) {
     /* Stays unrefed when idle so the loop can exit, gets refed while client
      * connections are in flight to prevent the loop from exiting during async
-     * DNS resolution. Owned by the runtime, which closes it at teardown, rather
+     * DNS resolution, and while a server closes: lws does that from timers, which
+     * are unrefed too. Owned by the runtime, which closes it at teardown, rather
      * than by the lazily created lws context. */
     CHECK_EQ(uv_async_init(&qrt->loop, &qrt->lws.keepalive, tjs__lws_keepalive_cb), 0);
     uv_unref((uv_handle_t *) &qrt->lws.keepalive);

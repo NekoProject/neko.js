@@ -30,9 +30,10 @@
  *
  * Liveness model: every handle lws needs is unref'd so lws never keeps the
  * loop alive on its own, with one exception: listen socket watchers stay
- * ref'd so servers keep running.  In-flight client connections are covered
- * by the keepalive async in lws-utils.c (tjs__lws_conn_ref/unref).  Their
- * own watchers cannot provide that liveness: a connecting wsi has no fd at
+ * ref'd so servers keep running.  In-flight client connections and servers
+ * that are closing are covered by the keepalive async in lws-utils.c
+ * (tjs__lws_conn_ref/unref).  The watchers of client connections cannot
+ * provide that liveness: a connecting wsi has no fd at
  * all while async DNS resolves (and briefly between connect retries), and
  * the lws-internal wsis that do have fds the whole time (the per-pt event
  * pipe, the resolver UDP sockets) arrive through the same accept path on

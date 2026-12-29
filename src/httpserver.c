@@ -166,6 +166,7 @@ typedef struct {
     int vhost_count;              /* live vhosts (1, or 2 with h3); s is released on the last PROTOCOL_DESTROY */
     int port;
     bool closed;
+    bool holds_loop; /* from close() until the last vhost is gone */
     uint64_t next_req_id;
     TJSHttpRequest *active_requests; /* uthash table keyed by id */
     TJSWsConnection *websockets;     /* uthash table keyed by wsi, from upgrade() until the connection is gone */
@@ -1260,10 +1261,9 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             /* Fired once per vhost whose protocol lws actually initialized.
              * With HTTP/3 the server owns two vhosts (TCP + QUIC), both bound to
              * this protocol/user; release s only after the last one is gone, or
-             * the second teardown reads freed memory. A vhost destroyed before
-             * lws got round to its (deferred) protocol init never reports here,
-             * so this count can stay above zero forever — the pin is registered
-             * with the runtime, which releases it at teardown. */
+             * the second teardown reads freed memory. Every vhost of a server
+             * reports here, because tjs__lws_init() has lws initialize the
+             * protocols of a vhost as soon as it is created. */
             if (--s->vhost_count > 0) {
                 return 0;
             }
@@ -1280,6 +1280,10 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                 s->close_callback = JS_UNDEFINED;
                 tjs_call_handler(s->ctx, cb, 0, NULL);
                 JS_FreeValue(s->ctx, cb);
+            }
+            if (s->holds_loop) {
+                s->holds_loop = false;
+                tjs__lws_conn_unref(s->ctx);
             }
             tjs__handle_unpin(s->ctx, &s->pin);
             return 0;
@@ -1675,12 +1679,11 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
             /*
              * The QUIC listener could not be brought up (eg, the UDP port the
              * TCP listener was auto-assigned is already taken). Tear down the
-             * vhosts that were created, mirroring close(): a created vhost's
-             * deferred protocol init / PROTOCOL_DESTROY runs on a later service
-             * loop and reads s via the vhost user pointer, so s must be kept
-             * alive (via the pin) until then or that callback reads freed
-             * memory. The server never started, so drop the close callback
-             * rather than firing it.
+             * vhosts that were created, mirroring close(): the PROTOCOL_DESTROY
+             * of the TCP vhost runs on a later service loop and reads s via the
+             * vhost user pointer, so s must be kept alive (via the pin) until
+             * then or that callback reads freed memory. The server never
+             * started, so drop the close callback rather than firing it.
              */
             JS_FreeValue(ctx, s->close_callback);
             s->close_callback = JS_UNDEFINED;
@@ -1728,6 +1731,15 @@ static JSValue tjs_httpserver_close(JSContext *ctx, JSValue this_val, int argc, 
     TJSHttpServer *s = tjs_httpserver_get(ctx, this_val);
     if (!s) {
         return JS_EXCEPTION;
+    }
+
+    /* lws closes the listening socket and the connections from timers, one for each,
+     * and the watcher of the socket is the only one that keeps the loop running. The
+     * socket can go a pass of the loop before the connections: its timer is a little
+     * older, and the clock of lws moves in steps of a millisecond or more on Windows. */
+    if (!s->closed) {
+        s->holds_loop = true;
+        tjs__lws_conn_ref(ctx);
     }
 
     s->closed = true;
