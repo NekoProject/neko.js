@@ -423,7 +423,8 @@ static JSValue tjs_sock_recv(JSContext *ctx, JSValue this_val, int argc, JSValue
     int flags;
     TJS_CHECK_ARG_RET(ctx, !JS_ToUint32(ctx, &count, argv[0]) && count > 0, 0, "positive integer");
     TJS_CHECK_ARG_RET(ctx, !JS_ToUint32(ctx, (unsigned *) &flags, argv[1]), 1, "positive integer");
-    uint8_t *buf = js_malloc(ctx, count);
+    /* With MSG_TRUNC, TCP on Linux drops the data and returns its length without writing to the buffer. */
+    uint8_t *buf = (flags & MSG_TRUNC) ? js_mallocz(ctx, count) : js_malloc(ctx, count);
     if (!buf) {
         return JS_EXCEPTION;
     }
