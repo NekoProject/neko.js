@@ -134,17 +134,3 @@ async function handleConnection(conn, connIndex, state, mode) {
 
     conn.close();
 }
-
-// Settle within 5 s, or fail: a hang must fail the test, not time out the suite.
-export async function withWatchdog(promise, what) {
-    let timer;
-    const watchdog = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${what}: never settled`)), 5000);
-    });
-
-    try {
-        return await Promise.race([ promise, watchdog ]);
-    } finally {
-        clearTimeout(timer);
-    }
-}

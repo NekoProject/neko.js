@@ -12,7 +12,7 @@ import assert from 'tjs:assert';
 import { withWatchdog } from './helpers/delayed-h1-server.js';
 import { startHeldHandshakeServer } from './helpers/held-handshake-server.js';
 
-const ATTEMPTS = 20;
+const ATTEMPTS = tjs.env.TJS_GC_STRESS ? 5 : 20;
 
 async function attempt(n) {
     const { base, state, close } = await startHeldHandshakeServer();

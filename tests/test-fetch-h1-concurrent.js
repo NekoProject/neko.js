@@ -5,7 +5,7 @@ import assert from 'neko:assert';
 
 import { startDelayedServer, withWatchdog } from './helpers/delayed-h1-server.js';
 
-const REQUESTS = 50;
+const REQUESTS = neko.env.TJS_GC_STRESS ? 10 : 50;
 const all = Promise.withResolvers();
 const { base, state, close } = await startDelayedServer(() => 0, async () => {
     if (state.paths.length === REQUESTS) {

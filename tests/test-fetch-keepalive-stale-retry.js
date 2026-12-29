@@ -9,7 +9,8 @@
 // the fresh connection.
 import assert from 'tjs:assert';
 
-import { startStaleKeepAliveServer, withWatchdog } from './helpers/stale-keepalive-server.js';
+import { withWatchdog } from './helpers/delayed-h1-server.js';
+import { startStaleKeepAliveServer } from './helpers/stale-keepalive-server.js';
 
 const settle = p => p.then(r => r.text().then(t => `${r.status} ${t}`), e => e.name);
 

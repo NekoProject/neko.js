@@ -85,11 +85,13 @@ async function handleConnection(conn, state, delayFor, beforeReply) {
     conn.close();
 }
 
-// Settle within 5 s, or fail: a hang must fail the test, not time out the suite.
+const WATCHDOG_MS = tjs.env.TJS_GC_STRESS ? 60_000 : 5_000;
+
+// Settle in time, or fail: a hang must fail the test, not time out the suite.
 export async function withWatchdog(promise, what) {
     let timer;
     const watchdog = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${what}: never settled`)), 5000);
+        timer = setTimeout(() => reject(new Error(`${what}: never settled`)), WATCHDOG_MS);
     });
 
     try {
