@@ -1,5 +1,7 @@
 import { getFormDataBlob } from '../form-data.js';
 
+import { extractMimeType, serializeMimeType } from './mime-type.js';
+
 
 // The WHATWG spec models Body as a mixin that Request and Response "include",
 // not a base class. We mirror that: mixinBody() installs the members onto each
@@ -286,7 +288,8 @@ const bodyMixin = {
     },
 
     blob() {
-        const type = this.headers.get('content-type') ?? '';
+        const mimeType = extractMimeType(this.headers);
+        const type = mimeType ? serializeMimeType(mimeType) : '';
 
         return readBytes(this).then(bytes => new Blob([ bytes ], { type }));
     },

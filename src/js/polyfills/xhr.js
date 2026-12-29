@@ -4,23 +4,8 @@ import { defineEventAttribute } from './event-target.js';
 import { extractBody } from './fetch/body.js';
 import { Headers, isValidHeaderName, isValidHeaderValue, trimHeaderValue } from './fetch/headers.js';
 import { isForbiddenMethod, isValidMethod, normalizeMethod } from './fetch/method.js';
+import { extractMimeType, parseMimeType, serializeMimeType } from './fetch/mime-type.js';
 import { HttpClient, isHttpUrl } from './http-client.js';
-
-
-// Extract the charset parameter from a MIME type string (e.g. the value of a
-// Content-Type header or the argument to overrideMimeType). Mirrors the
-// pragmatic getBoundary() helper in fetch/body.js. The leading ';' keeps a bare
-// "charset=…" (no type/subtype) from matching, approximating the spec's
-// "parse failure → application/octet-stream" (which carries no charset).
-function getCharset(mimeType) {
-    const match = /;\s*charset=(?:"([^"]+)"|([^;]+))/i.exec(mimeType);
-
-    if (!match) {
-        return null;
-    }
-
-    return (match[1] ?? match[2]).trim();
-}
 
 
 function statusTextForCode(code) {
@@ -222,8 +207,8 @@ class XMLHttpRequest extends EventTarget {
     // charset wins, otherwise the response's own Content-Type is used, and an
     // unknown/unsupported label falls back to UTF-8.
     #decodeText() {
-        const label = getCharset(this.#overrideMimeType ?? '') ??
-            getCharset(this.getResponseHeader('content-type') ?? '');
+        const label = this.#overrideMimeType?.parameters.get('charset') ??
+            extractMimeType(this.#responseHeaders)?.parameters.get('charset');
 
         if (label) {
             try {
@@ -241,11 +226,13 @@ class XMLHttpRequest extends EventTarget {
             return null;
         }
 
-        // https://xhr.spec.whatwg.org/#final-mime-type, but not normalized, like the type
-        // of response.blob().
-        this.#responseBlob ??= new Blob([ this.#responseBody ], {
-            type: (this.#overrideMimeType ?? this.getResponseHeader('content-type')) || 'text/xml'
-        });
+        if (this.#responseBlob === null) {
+            // https://xhr.spec.whatwg.org/#final-mime-type
+            const mimeType = this.#overrideMimeType ?? extractMimeType(this.#responseHeaders);
+            const type = mimeType ? serializeMimeType(mimeType) : 'text/xml';
+
+            this.#responseBlob = new Blob([ this.#responseBody ], { type });
+        }
 
         return this.#responseBlob;
     }
@@ -434,7 +421,7 @@ class XMLHttpRequest extends EventTarget {
             );
         }
 
-        this.#overrideMimeType = String(mimeType);
+        this.#overrideMimeType = parseMimeType(mimeType) ?? parseMimeType('application/octet-stream');
     }
 
     send(body) {

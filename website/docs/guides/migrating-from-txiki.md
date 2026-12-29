@@ -119,6 +119,8 @@ As in Node.js, `type` is in lowercase, with its parameters: `response.blob()` gi
 
 This includes the `boundary` of a form, so `new Response(await request.blob()).formData()` doesn't find the fields if the boundary has capitals. Call `request.formData()`, or pass the `Content-Type` of the request to the new `Response`.
 
+As in Node.js, `response.blob()` and `request.blob()` parse and normalize the `Content-Type`: `text/plain; charset=utf-8` gives a `Blob` of type `text/plain;charset=utf-8`, and an invalid type such as `json` gives `''`. If there are several values, the last valid one counts. In txiki.js the type is the text of the header. To get that text, read `response.headers.get('content-type')`. If you send the `Blob` on and the type is invalid, set the `Content-Type` yourself.
+
 As in Node.js, `structuredClone()` and `postMessage()` copy a `Blob` or `File` itself, without the properties your program added to it and without the fields of a subclass. In txiki.js the copy is a plain object that has only those. Send them next to the `Blob`: `postMessage({ blob, id: blob.id })`.
 
 As in Node.js, a `Blob` made from other ones contains their real bytes, also if a subclass overrides `stream()` or `slice()`. txiki.js calls these methods to read the inner `Blob`. To use what they return, read it first: `new Blob([ await new Response(part.stream()).bytes() ])`.

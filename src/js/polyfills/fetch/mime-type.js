@@ -35,3 +35,30 @@ export function serializeMimeType({ essence, parameters }) {
 
     return result;
 }
+
+// Returns null without a valid Content-Type.
+// https://fetch.spec.whatwg.org/#concept-header-extract-mime-type
+export function extractMimeType(headers) {
+    // A comma separates values, but not within quotes.
+    const values = headers.get('content-type')?.match(/(?:[^",]|"(?:[^"\\]|\\.?)*"?)+/gs) ?? [];
+    let result = null;
+    let charset;
+
+    for (const value of values) {
+        const mimeType = parseMimeType(value);
+
+        if (mimeType === null || mimeType.essence === '*/*') {
+            continue;
+        }
+
+        if (mimeType.essence !== result?.essence) {
+            charset = mimeType.parameters.get('charset');
+        } else if (charset !== undefined && !mimeType.parameters.has('charset')) {
+            mimeType.parameters.set('charset', charset);
+        }
+
+        result = mimeType;
+    }
+
+    return result;
+}
