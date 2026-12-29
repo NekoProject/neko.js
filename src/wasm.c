@@ -2035,13 +2035,16 @@ static bool tjs__wasm_link_functions(JSContext *ctx,
             }
             /* Both versions of WASI have the same functions in WAMR. One that the module
              * declares with another type stays unlinked, and a call to it traps: Node.js
-             * creates such an instance, too. */
-            import->func_ptr_linked = wasm_native_resolve_symbol("wasi_snapshot_preview1",
-                                                                 name,
-                                                                 import->func_type,
-                                                                 &import->signature,
-                                                                 &import->attachment,
-                                                                 &import->call_conv_raw);
+             * creates such an instance, too. WAMR doesn't notice additional results. */
+            import->func_ptr_linked = NULL;
+            if (import->func_type->result_count <= 1) {
+                import->func_ptr_linked = wasm_native_resolve_symbol("wasi_snapshot_preview1",
+                                                                     name,
+                                                                     import->func_type,
+                                                                     &import->signature,
+                                                                     &import->attachment,
+                                                                     &import->call_conv_raw);
+            }
             JS_FreeCString(ctx, name);
         } else {
             JS_FreeValue(ctx, func);
