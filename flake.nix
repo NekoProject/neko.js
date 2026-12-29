@@ -61,10 +61,13 @@
 
         # Attribute names sort parents before children, so mbedtls exists by the
         # time its framework is copied into it.
+        # Timestamps are kept because nixpkgs takes SOURCE_DATE_EPOCH, and so
+        # __DATE__, from the newest file. It skips files made during the build,
+        # but without a sandbox not those made before another build started.
         postUnpack = lib.concatStrings (lib.mapAttrsToList
           (path: src: ''
             mkdir -p $sourceRoot/${path}
-            cp -r --no-preserve=mode ${src}/. $sourceRoot/${path}
+            cp -r --preserve=timestamps --no-preserve=mode ${src}/. $sourceRoot/${path}
           '')
           submodules);
       };
