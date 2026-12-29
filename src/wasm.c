@@ -2577,7 +2577,7 @@ static JSValue tjs_wasm_parsemodule(JSContext *ctx, JSValue this_val, int argc, 
     }
 
     if (size == 0) {
-        return JS_ThrowTypeError(ctx, "invalid buffer");
+        return tjs_throw_wasm_error(ctx, "CompileError", "BufferSource argument is empty");
     }
 
     JSValue obj = tjs_new_wasm_module(ctx);

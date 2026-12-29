@@ -433,6 +433,7 @@ Some programs that work in txiki.js throw an error, as they do in Node.js:
 - `table.get()` and `table.set()` throw a `TypeError` for an index that is not a number from 0 to 4294967295. txiki.js reads 4294967296 as 0.
 - `new WebAssembly.Table()` throws a `RangeError` if `initial` is more than 10,000,000.
 - `WebAssembly.validate()` throws a `TypeError` for anything but an `ArrayBuffer` or a typed array. txiki.js returns `false`.
+- Compiling a buffer that is empty or detached throws a `CompileError`, and not a `TypeError`.
 - An exported function throws a `TypeError` if you leave out an argument of type `funcref`.
 - An exported function throws a `TypeError` if it takes or returns a `v128`, which has no counterpart in JavaScript. txiki.js runs the function if you leave out such an argument, and returns `undefined` for a result of that type.
 - A call throws the error if the result of an imported function cannot be converted to the declared type, for example a `BigInt` for an `i32`, or `undefined` for an `i64`. txiki.js continues with 0 or `NaN`.
