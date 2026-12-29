@@ -1075,7 +1075,8 @@ class ReadlineInterface {
                 if (this.#searchQuery.length === 0) {
                     this.#searchAbort();
                 } else {
-                    this.#searchQuery = this.#searchQuery.slice(0, -1);
+                    // By character: half an emoji would match others that start with the same half.
+                    this.#searchQuery = [ ...this.#searchQuery ].slice(0, -1).join('');
                     // Reset match index to search from the end again.
                     this.#searchMatchIndex = this.#searchDirection === -1
                         ? this.#historyArr.length - 1
