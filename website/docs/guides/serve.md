@@ -142,6 +142,8 @@ The `close` handler gets the code and the reason that the client's Close frame h
 
 If the client closes first, it still gets the messages that you sent before its Close frame came, and the `close` handler runs after that. What you send later is dropped. A client that takes none of them for 15 seconds is cut off.
 
+`server.close()` closes the WebSockets as well. Each client gets the messages sent so far, then a Close frame with the code `1001`, and the `close` handler is called as usual. A client that takes longer than 5 seconds for this is cut off, and the handler gets `1006`. `await server.close()` waits for all of them.
+
 WebSockets use HTTP/1.1. A server with `tls` offers it next to HTTP/2, and a client opens a connection of its own for a WebSocket, so there is nothing to configure, unless you set [`tls.alpn`](#http2) to a list without `http/1.1`: clients can't open a WebSocket then.
 
 ## HTTPS

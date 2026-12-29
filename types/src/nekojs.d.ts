@@ -1393,9 +1393,13 @@ declare global {
             /** The port the server is listening on. */
             readonly port: number;
             /**
-            * Stop accepting new connections and close the server. The returned
-            * promise resolves once the listening socket has been fully torn
-            * down. Idempotent; subsequent calls return the same promise.
+            * Stop accepting new connections and close the server. Requests in
+            * progress are cut off. Clients of a WebSocket get the messages sent
+            * so far and a Close frame with the code `1001`. One that takes
+            * longer than 5 seconds for all of it is cut off. The returned
+            * promise resolves once all connections are closed and the `close`
+            * handlers have run. Idempotent; subsequent calls return the same
+            * promise.
             *
             * Aliased as `Symbol.asyncDispose`, so
             * `await using server = neko.serve(...)` closes it automatically at

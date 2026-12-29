@@ -119,6 +119,10 @@ typedef struct TJSHttpRequest {
  * cut off: one that stopped reading could keep the connection forever. */
 #define TJS_WS_CLOSE_STALL_SECS 15
 
+/* Once the server was closed, a client has this long for all of it: the messages it still gets and the closing
+ * handshake. */
+#define TJS_WS_SERVER_CLOSE_SECS 5
+
 /*
  * Per-WS-connection state (allocated when server.upgrade() is called).
  */
@@ -127,7 +131,8 @@ typedef struct TJSWsConnection {
     JSValue this_val; /* prevent GC (the JS ws object) */
     JSValue data;     /* ws.data (user-provided per-connection state) */
     struct lws *wsi;
-    UT_hash_handle hh; /* for pending_upgrades hash table (keyed by wsi) */
+    UT_hash_handle hh; /* in TJSHttpServer websockets, keyed by wsi */
+    bool established;  /* the handshake is done */
     TBuf recv_buf;
     bool recv_is_binary;
     struct list_head pending_writes;
@@ -162,8 +167,8 @@ typedef struct {
     int port;
     bool closed;
     uint64_t next_req_id;
-    TJSHttpRequest *active_requests;   /* uthash table keyed by id */
-    TJSWsConnection *pending_upgrades; /* uthash table keyed by wsi */
+    TJSHttpRequest *active_requests; /* uthash table keyed by id */
+    TJSWsConnection *websockets;     /* uthash table keyed by wsi, from upgrade() until the connection is gone */
     /* TLS data, kept alive for the lifetime of the vhost. */
     char *ssl_cert_mem;
     char *ssl_key_mem;
@@ -228,9 +233,9 @@ static void tjs_http_req_remove(TJSHttpServer *s, TJSHttpRequest *req) {
 /* Drop a WebSocket whose handshake did not get to its end. */
 static void tjs_http_drop_pending_upgrade(TJSHttpServer *s, struct lws *wsi) {
     TJSWsConnection *ws = NULL;
-    HASH_FIND_PTR(s->pending_upgrades, &wsi, ws);
+    HASH_FIND_PTR(s->websockets, &wsi, ws);
     if (ws) {
-        HASH_DEL(s->pending_upgrades, ws);
+        HASH_DEL(s->websockets, ws);
         JSValue this_val = ws->this_val;
         ws->this_val = JS_UNDEFINED;
         JS_FreeValue(ws->ctx, this_val);
@@ -313,8 +318,8 @@ static void tjs_httpserver_finalizer(JSRuntime *rt, JSValue val) {
 
         /* Release any pending WS upgrades that never completed. */
         TJSWsConnection *ws, *ws_tmp;
-        HASH_ITER(hh, s->pending_upgrades, ws, ws_tmp) {
-            HASH_DEL(s->pending_upgrades, ws);
+        HASH_ITER(hh, s->websockets, ws, ws_tmp) {
+            HASH_DEL(s->websockets, ws);
             JSValue cls_val = ws->this_val;
             ws->this_val = JS_UNDEFINED;
             JS_FreeValueRT(rt, cls_val);
@@ -790,6 +795,16 @@ static TJSHttpRequest *tjs_http_new_request(TJSHttpServer *s, struct lws *wsi) {
     return req;
 }
 
+static void tjs_wsconn_start_close(TJSWsConnection *ws, int code, const char *reason, size_t len) {
+    if (ws->closing.started) {
+        return;
+    }
+
+    tjs__ws_close_start(&ws->closing, code, reason, len);
+    lws_set_timeout(ws->wsi, PENDING_TIMEOUT_USER_OK, TJS_WS_CLOSE_STALL_SECS);
+    lws_callback_on_writable(ws->wsi);
+}
+
 /*
  * LWS HTTP server callback.
  *
@@ -816,12 +831,24 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
     /* If the server is closed, still allow cleanup callbacks through. */
     if (s->closed) {
         switch (reason) {
-            case LWS_CALLBACK_WS_PEER_INITIATED_CLOSE:
-            case LWS_CALLBACK_CLOSED:
             case LWS_CALLBACK_CLOSED_HTTP:
             case LWS_CALLBACK_WSI_DESTROY:
             case LWS_CALLBACK_PROTOCOL_DESTROY:
+            /* The WebSockets still get closed in good order. */
+            case LWS_CALLBACK_ADD_HEADERS:
+            case LWS_CALLBACK_ESTABLISHED:
+            case LWS_CALLBACK_SERVER_WRITEABLE:
+            case LWS_CALLBACK_WS_PEER_INITIATED_CLOSE:
+            case LWS_CALLBACK_WS_PEER_CLOSE_ACK:
+            case LWS_CALLBACK_CLOSED:
                 break;
+            case LWS_CALLBACK_HTTP_CONFIRM_UPGRADE:
+                /* 0 would have lws accept it. */
+                return -1;
+            case LWS_CALLBACK_TIMER:
+                /* Not in good order any more. */
+                lws_wsi_close(wsi, LWS_TO_KILL_ASYNC);
+                return 0;
             default:
                 return 0;
         }
@@ -834,7 +861,7 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
         case LWS_CALLBACK_ADD_HEADERS: {
             /* Add custom headers to the 101 upgrade response. */
             TJSWsConnection *ws = NULL;
-            HASH_FIND_PTR(s->pending_upgrades, &wsi, ws);
+            HASH_FIND_PTR(s->websockets, &wsi, ws);
             if (!ws || !JS_IsArray(ws->header_names)) {
                 break;
             }
@@ -894,11 +921,11 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
 
         case LWS_CALLBACK_ESTABLISHED: {
             TJSWsConnection *ws = NULL;
-            HASH_FIND_PTR(s->pending_upgrades, &wsi, ws);
+            HASH_FIND_PTR(s->websockets, &wsi, ws);
             if (!ws) {
                 return -1;
             }
-            HASH_DEL(s->pending_upgrades, ws);
+            ws->established = true;
             lws_set_wsi_user(wsi, ws);
             tjs__lws_conn_ref(ws->ctx);
 
@@ -906,6 +933,11 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                 JSValue arg = JS_DupValue(ws->ctx, ws->this_val);
                 tjs_call_handler(ws->ctx, s->ws_callbacks[WS_EVENT_OPEN], 1, &arg);
                 JS_FreeValue(ws->ctx, arg);
+            }
+
+            /* The fetch handler can have closed the server after it called upgrade(). */
+            if (s->closed) {
+                tjs_wsconn_start_close(ws, LWS_CLOSE_STATUS_GOINGAWAY, "", 0);
             }
             return 0;
         }
@@ -979,12 +1011,9 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             }
 
             tjs__ws_close_receive(&ws->closing, in, len);
-            /* A closed server handles no writeable callbacks, which the answer would wait for. */
-            if (!s->closed) {
-                ws->closing.started = true;
-                lws_ws_hold_close_answer(wsi, 1);
-                lws_set_timeout(wsi, PENDING_TIMEOUT_USER_OK, TJS_WS_CLOSE_STALL_SECS);
-            }
+            ws->closing.started = true;
+            lws_ws_hold_close_answer(wsi, 1);
+            lws_set_timeout(wsi, PENDING_TIMEOUT_USER_OK, TJS_WS_CLOSE_STALL_SECS);
             return 0;
         }
 
@@ -1005,6 +1034,7 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             }
 
             ws->wsi = NULL;
+            HASH_DEL(s->websockets, ws);
 
             if (JS_IsFunction(ws->ctx, s->ws_callbacks[WS_EVENT_CLOSE])) {
                 JSValue args[4];
@@ -1238,6 +1268,11 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                 return 0;
             }
 
+            for (int i = 0; i < WS_EVENT_MAX; i++) {
+                JS_FreeValue(s->ctx, s->ws_callbacks[i]);
+                s->ws_callbacks[i] = JS_UNDEFINED;
+            }
+
             /* We are inside lws's vhost teardown: onClose must not re-enter lws
              * (e.g. create a vhost), so the JS side defers its work. */
             if (JS_IsFunction(s->ctx, s->close_callback)) {
@@ -1270,7 +1305,7 @@ static TJSHttpRequest *tjs_http_find_request(TJSHttpServer *s, uint64_t req_id) 
  * HttpServer.prototype.acceptUpgrade(requestId, data, headerNames, headerValues)
  *
  * Called from JS server.upgrade(). Allocates a TJSWsConnection for the request, and
- * adds it to the pending_upgrades hash.
+ * adds it to the websockets hash.
  */
 static JSValue tjs_httpserver_accept_upgrade(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSHttpServer *s = tjs_httpserver_get(ctx, this_val);
@@ -1284,7 +1319,7 @@ static JSValue tjs_httpserver_accept_upgrade(JSContext *ctx, JSValue this_val, i
     }
 
     TJSHttpRequest *req = tjs_http_find_request(s, req_id);
-    if (!req || !req->can_upgrade) {
+    if (!req || !req->can_upgrade || s->closed) {
         return JS_FALSE;
     }
 
@@ -1324,7 +1359,7 @@ static JSValue tjs_httpserver_accept_upgrade(JSContext *ctx, JSValue this_val, i
     req->can_upgrade = false;
     req->upgraded = true;
 
-    HASH_ADD_PTR(s->pending_upgrades, wsi, ws);
+    HASH_ADD_PTR(s->websockets, wsi, ws);
     JS_FreeValue(ctx, ws_obj);
     return JS_TRUE;
 }
@@ -1677,8 +1712,17 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     return obj;
 }
 
+static bool tjs_http_is_websocket(void *opaque, struct lws *wsi) {
+    TJSHttpServer *s = opaque;
+    TJSWsConnection *ws = NULL;
+    HASH_FIND_PTR(s->websockets, &wsi, ws);
+    return ws != NULL;
+}
+
 /*
  * HttpServer.prototype.close()
+ *
+ * Requests are cut off, but the client of a WebSocket gets the messages sent so far and a Close frame.
  */
 static JSValue tjs_httpserver_close(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSHttpServer *s = tjs_httpserver_get(ctx, this_val);
@@ -1694,13 +1738,26 @@ static JSValue tjs_httpserver_close(JSContext *ctx, JSValue this_val, int argc, 
     }
 
     if (s->vhost) {
-        lws_vhost_destroy(s->vhost);
+        TJSWsConnection *ws, *tmp;
+        HASH_ITER(hh, s->websockets, ws, tmp) {
+            lws_set_timer_usecs(ws->wsi, TJS_WS_SERVER_CLOSE_SECS * LWS_USEC_PER_SEC);
+            if (ws->established) {
+                tjs_wsconn_start_close(ws, LWS_CLOSE_STATUS_GOINGAWAY, "", 0);
+            }
+        }
+
+        if (s->websockets) {
+            tjs__lws_vhost_destroy_except(tjs__lws_get_context(ctx), s->vhost, tjs_http_is_websocket, s);
+        } else {
+            lws_vhost_destroy(s->vhost);
+        }
         s->vhost = NULL;
     }
 
     /* Release callback references to break reference cycles.
      * The server struct must stay alive (via the pin) until lws
-     * fires PROTOCOL_DESTROY, so we only release callbacks here. */
+     * fires PROTOCOL_DESTROY, so we only release callbacks here.
+     * Those of the WebSockets go then too: they still close. */
     JS_FreeValue(ctx, s->callback);
     s->callback = JS_UNDEFINED;
 
@@ -1709,11 +1766,6 @@ static JSValue tjs_httpserver_close(JSContext *ctx, JSValue this_val, int argc, 
 
     JS_FreeValue(ctx, s->request_close_callback);
     s->request_close_callback = JS_UNDEFINED;
-
-    for (int i = 0; i < WS_EVENT_MAX; i++) {
-        JS_FreeValue(ctx, s->ws_callbacks[i]);
-        s->ws_callbacks[i] = JS_UNDEFINED;
-    }
 
     return JS_UNDEFINED;
 }
@@ -2305,10 +2357,8 @@ static JSValue tjs_wsconn_close(JSContext *ctx, JSValue this_val, int argc, JSVa
         }
     }
 
-    if (ws->wsi && !ws->closing.started) {
-        tjs__ws_close_start(&ws->closing, code, reason, rlen);
-        lws_set_timeout(ws->wsi, PENDING_TIMEOUT_USER_OK, TJS_WS_CLOSE_STALL_SECS);
-        lws_callback_on_writable(ws->wsi);
+    if (ws->wsi) {
+        tjs_wsconn_start_close(ws, code, reason, rlen);
     }
 
     if (argc > 1 && !JS_IsUndefined(argv[1])) {

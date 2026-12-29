@@ -411,6 +411,12 @@ void tjs__sab_tab_free(JSContext *ctx, JSSABTab *sab_tab);
 #define TJS__CLONE_READ_FLAGS  (JS_READ_OBJ_SAB | JS_READ_OBJ_REFERENCE | JS_READ_OBJ_HOST)
 
 extern const lws_plugin_evlib_t tjs_lws_evlib;
+/* As lws_vhost_destroy(), but leaves the connections open that keep() returns true for, of which there has to be
+ * one. The vhost is gone once they are. */
+void tjs__lws_vhost_destroy_except(struct lws_context *cx,
+                                   struct lws_vhost *vh,
+                                   bool (*keep)(void *opaque, struct lws *wsi),
+                                   void *opaque);
 
 struct lws_context *tjs__lws_get_context(JSContext *ctx);
 void tjs__lws_setup(void);

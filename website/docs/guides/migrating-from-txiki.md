@@ -206,6 +206,8 @@ The table leaves out the scheme and the host. Take the parts from `new URL(reque
 
 `server.upgrade()` accepts a WebSocket client whatever subprotocols it offers. In txiki.js, the client gets a `400` if you don't choose one of them. To refuse such a client, check the `Sec-WebSocket-Protocol` header of the request, and return a `Response` with an error status instead of calling `server.upgrade()`.
 
+`server.close()` closes open WebSockets with the code `1001` and calls the `close` handler for each. In txiki.js, clients see a lost connection and the handler isn't called. If a client doesn't answer, `await server.close()` takes up to 5 seconds. An error thrown in the `close` handler ends the program, as it does at any other time.
+
 ## Host names
 
 As in Node.js, a host name or address with a null byte (`\0`) is refused with a `TypeError`. This applies to `neko.connect()`, `neko.listen()`, `neko.lookup()`, `TCPSocket`, `TLSSocket`, `UDPSocket`, `TCPServerSocket` and `TLSServerSocket`. txiki.js ignores the null byte and what follows it, so for `evil.example\0.trusted.example` it connects to `evil.example` and also accepts the certificate of that server.

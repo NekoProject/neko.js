@@ -704,6 +704,25 @@ static void tjs__evlib_destroy_pt(struct lws_context *cx, int tsi) {
     }
 }
 
+void tjs__lws_vhost_destroy_except(struct lws_context *cx,
+                                   struct lws_vhost *vh,
+                                   bool (*keep)(void *opaque, struct lws *wsi),
+                                   void *opaque) {
+    TJSEvlibPt *evpt = lws_evlib_tsi_to_evlib_pt(cx, 0);
+    TJSEvlibWatcher *watcher, *tmp;
+
+    /* lws_vhost_destroy() is this and a loop that closes every connection. */
+    lws_vhost_destroy1(vh);
+
+    HASH_ITER(hh, evpt->watchers, watcher, tmp) {
+        struct lws *wsi = watcher->key.wsi;
+
+        if (lws_get_vhost(wsi) == vh && !keep(opaque, wsi)) {
+            lws_wsi_close(wsi, LWS_TO_KILL_ASYNC);
+        }
+    }
+}
+
 static const struct lws_event_loop_ops tjs_event_loop_ops = {
     .name = "txiki-uv",
     .init_pt = tjs__evlib_init_pt,
