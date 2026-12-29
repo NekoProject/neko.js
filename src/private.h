@@ -157,6 +157,9 @@ struct TJSRuntime {
      * tjs.exit(); read by the worker's interrupt handler to abort the running JS, and
      * by WAMR's interpreter to abort WebAssembly code: every instance has the address. */
     atomic_bool terminating;
+    /* Whether the worker's thread may be waiting in the system for a WASI call. It does not
+     * see `terminating` there, so the parent thread interrupts the call. */
+    atomic_bool in_blocking_op;
     /* Set by self.close(): the callback that called it still finishes. */
     bool closing;
     /* Set once TJS_FreeRuntime has begun. */

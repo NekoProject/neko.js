@@ -710,6 +710,7 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
     qrt->is_worker = is_worker;
     JS_SetCanBlock(rt, is_worker);
     atomic_init(&qrt->terminating, false);
+    atomic_init(&qrt->in_blocking_op, false);
     if (is_worker) {
         JS_SetInterruptHandler(rt, tjs__worker_interrupt_handler, qrt);
     }

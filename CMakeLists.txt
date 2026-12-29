@@ -397,6 +397,9 @@ endif()
 # Include WAMR build scripts
 include(${WAMR_ROOT_DIR}/build-scripts/runtime_lib.cmake)
 
+# src/wasm.c has these functions instead.
+list(FILTER WAMR_RUNTIME_LIB_SOURCE EXCLUDE REGEX "/wasm_blocking_op\\.c$")
+
 add_library(vmlib STATIC ${WAMR_RUNTIME_LIB_SOURCE})
 target_include_directories(vmlib PUBLIC ${WAMR_ROOT_DIR}/core/iwasm/include)
 # The limit of the WebAssembly JS API. WAMR lowers the maximum that a module declares

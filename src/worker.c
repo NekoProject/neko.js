@@ -26,6 +26,10 @@
 #include "private.h"
 #include "tjs.h"
 
+#ifndef _WIN32
+#include <pthread.h>
+#include <signal.h>
+#endif
 #include <string.h>
 
 
@@ -226,9 +230,41 @@ static void worker_init_import_map(JSContext *ctx, char **import_map) {
     JS_FreeValue(ctx, args[0]);
 }
 
+#ifndef _WIN32
+/* One that programs can't listen to, because libuv's handler has SA_RESTART: tjs_signal_map in
+ * utils.c doesn't have it. QEMU doesn't support the last real-time signals. */
+#ifdef __APPLE__
+#define TJS__INTERRUPT_SIGNAL SIGEMT
+#else
+#define TJS__INTERRUPT_SIGNAL (SIGRTMIN + 10)
+#endif
+
+static void worker_interrupt_handler(int signum) {
+}
+
+static void worker_interrupt_init(void) {
+    /* Without SA_RESTART, so that the calls fail with EINTR. */
+    struct sigaction sa = { .sa_handler = worker_interrupt_handler };
+    sigemptyset(&sa.sa_mask);
+    CHECK_EQ(sigaction(TJS__INTERRUPT_SIGNAL, &sa, NULL), 0);
+}
+
+/* A process inherits the blocked signals of the program that started it. */
+static void worker_unblock_interrupts(void) {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, TJS__INTERRUPT_SIGNAL);
+    CHECK_EQ(pthread_sigmask(SIG_UNBLOCK, &set, NULL), 0);
+}
+#endif
+
 /* This is what the worker runs */
 static void worker_entry(void *arg) {
     worker_data_t *wd = arg;
+
+#ifndef _WIN32
+    worker_unblock_interrupts();
+#endif
 
     TJSRuntime *wrt = TJS_NewRuntimeWorker();
     CHECK_NOT_NULL(wrt);
@@ -293,6 +329,21 @@ static void worker_entry(void *arg) {
     uv_async_send(exit_async);
 }
 
+/* Interrupt the WASI call that a terminated worker is waiting in. */
+static void worker_interrupt(TJSWorker *w) {
+    /* More than once, because the thread may not have reached the system call yet. */
+    while (atomic_load(&w->wrt->in_blocking_op)) {
+#ifdef _WIN32
+        CancelSynchronousIo(w->tid);
+#else
+        static uv_once_t once = UV_ONCE_INIT;
+        uv_once(&once, worker_interrupt_init);
+        pthread_kill(w->tid, TJS__INTERRUPT_SIGNAL);
+#endif
+        uv_sleep(1);
+    }
+}
+
 /* Stop the worker (if still running), wait for its thread to finish and free its
  * runtime. The parent owns the worker runtime's lifetime, so this is safe whether
  * the worker is still running or has already stopped itself. */
@@ -301,6 +352,7 @@ static void worker_reap(TJSWorker *w) {
         /* Aborts JS and WebAssembly code that never returns to the worker's loop (a busy
          * loop, Atomics.wait). */
         tjs__runtime_terminate(w->wrt);
+        worker_interrupt(w);
         CHECK_EQ(uv_thread_join(&w->tid), 0);
         TJS_FreeRuntime(w->wrt);
         w->wrt = NULL;
