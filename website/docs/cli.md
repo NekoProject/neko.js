@@ -209,6 +209,7 @@ By default, neko.js trusts:
 
 - the Mozilla CA bundle, which is embedded in it
 - on macOS and Windows, the CAs that a user or an administrator installed in the system, such as the private CA of a company
+- on Windows, a few root certificates of Microsoft that come with it, which some of Microsoft's own servers need, such as those of Windows Update
 
 Whoever can install a CA in the system can therefore decrypt the HTTPS traffic of your program, as with a browser. Set `NODE_USE_SYSTEM_CA=0` to trust the embedded bundle only. Node.js has the same variable, but reads the system's CAs only when it is `1`.
 
