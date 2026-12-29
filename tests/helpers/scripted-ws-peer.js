@@ -5,6 +5,8 @@
 //   next()               the next frame { opcode, payload } it gets, or null once the connection ended
 //   rest()               all messages until the connection ends: strings, Uint8Arrays, and { code, reason }
 //                        for a Close frame
+//   readWhile(condition), readSlowly(seconds, bytesPerSecond)
+//                        read ahead, for next() and rest() to start with
 //   send(opcode, bytes)  sends a frame
 //   close()              closes the connection without a Close frame
 
@@ -52,19 +54,28 @@ class Peer {
         this.#masks = masks;
     }
 
+    // Returns how many bytes it read, 0 once the connection ended.
+    async #fill() {
+        const { value, done } = await this.#reader.read().catch(() => ({ done: true }));
+
+        if (done) {
+            return 0;
+        }
+
+        const merged = new Uint8Array(this.#buffer.length + value.length);
+
+        merged.set(this.#buffer);
+        merged.set(value, this.#buffer.length);
+        this.#buffer = merged;
+
+        return value.length;
+    }
+
     async #take(length) {
         while (this.#buffer.length < length) {
-            const { value, done } = await this.#reader.read().catch(() => ({ done: true }));
-
-            if (done) {
+            if (!await this.#fill()) {
                 return null;
             }
-
-            const merged = new Uint8Array(this.#buffer.length + value.length);
-
-            merged.set(this.#buffer);
-            merged.set(value, this.#buffer.length);
-            this.#buffer = merged;
         }
 
         const taken = this.#buffer.slice(0, length);
@@ -94,6 +105,26 @@ class Peer {
         return this.#writer.write(typeof text === 'string' ? enc.encode(text) : text);
     }
 
+    async readWhile(condition) {
+        while (condition() && await this.#fill() > 0) {
+            // A server in this process gets to send more before we look again.
+            await new Promise(resolve => setTimeout(resolve, 5));
+        }
+    }
+
+    async readSlowly(seconds, bytesPerSecond) {
+        const start = performance.now();
+        const elapsed = () => (performance.now() - start) / 1000;
+
+        for (let read = 0, got = 1; got > 0 && elapsed() < seconds; read += got) {
+            got = await this.#fill();
+
+            while (read + got > elapsed() * bytesPerSecond && elapsed() < seconds) {
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+        }
+    }
+
     async next() {
         const start = await this.#take(2);
 
@@ -109,10 +140,13 @@ class Peer {
             length = bytes.reduce((n, byte) => n * 256 + byte, 0);
         }
 
-        const mask = start[1] & 0x80 ? await this.#take(4) : [ 0, 0, 0, 0 ];
+        const mask = start[1] & 0x80 ? await this.#take(4) : null;
         const payload = await this.#take(length);
 
-        return payload && { opcode: start[0] & 0x0f, payload: payload.map((byte, i) => byte ^ mask[i & 3]) };
+        return payload && {
+            opcode: start[0] & 0x0f,
+            payload: mask ? payload.map((byte, i) => byte ^ mask[i & 3]) : payload,
+        };
     }
 
     async rest() {

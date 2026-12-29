@@ -1360,8 +1360,12 @@ declare global {
             /** Send a binary message. */
             sendBinary(data: ArrayBuffer | Uint8Array): void;
             /**
-             * Close the connection, after the messages sent so far. A client that takes none of
-             * them, or does not answer, for 15 seconds is cut off.
+             * Close the connection, after the messages sent so far. A slow client gets the time that
+             * it needs for them, but one that takes nothing for 15 seconds is cut off. This can also
+             * happen to one that reads less than about 40 KB per second.
+             *
+             * Once all of it is on its way, the client has 15 seconds to answer the Close frame. One
+             * that is still reading the last messages by then is cut off too.
              *
              * @param code `1000` by default. Any code that may be sent: `1000` to `1003`, `1007` to
              * `1014` and `3000` to `4999`. For `1005` and `1006`, which the close handler can get,

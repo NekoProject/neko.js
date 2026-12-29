@@ -115,8 +115,8 @@ typedef struct TJSHttpRequest {
     struct list_head pending_writes;
 } TJSHttpRequest;
 
-/* Once either side closes, the client has this long to take the next frame, or it is
- * cut off: one that stopped reading could keep the connection forever. */
+/* Once either side closes, a client that takes nothing for this long is cut off: one
+ * that stopped reading could keep the connection forever. */
 #define TJS_WS_CLOSE_STALL_SECS 15
 
 /* Once the server was closed, a client has this long for all of it: the messages it still gets and the closing
@@ -1001,6 +1001,14 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                 }
             } else if (ws->closing.started) {
                 return tjs__ws_close_send(&ws->closing, wsi);
+            }
+            return 0;
+        }
+
+        case LWS_CALLBACK_WS_TX_PROGRESS: {
+            TJSWsConnection *ws = (TJSWsConnection *) lws_wsi_user(wsi);
+            if (ws && ws->closing.started) {
+                lws_set_timeout(wsi, PENDING_TIMEOUT_USER_OK, TJS_WS_CLOSE_STALL_SECS);
             }
             return 0;
         }

@@ -140,7 +140,7 @@ The `message` handler gets a string for a text message and an `ArrayBuffer` for 
 
 The `close` handler gets the code and the reason that the client's Close frame has, also when it is the answer to `ws.close()`. The code is `1005` if the frame has none, and `1006` if the connection ended without a Close frame.
 
-If the client closes first, it still gets the messages that you sent before its Close frame came, and the `close` handler runs after that. What you send later is dropped. A client that takes none of them for 15 seconds is cut off.
+If the client closes first, it still gets the messages that you sent before its Close frame came, and the `close` handler runs after that. What you send later is dropped. A slow client gets the time that it needs, but one that takes nothing for 15 seconds is cut off. This can also happen to a client that reads less than about 40 KB per second, because the system only reports in large steps what the client took.
 
 `server.close()` closes the WebSockets as well. Each client gets the messages sent so far, then a Close frame with the code `1001`, and the `close` handler is called as usual. A client that takes longer than 5 seconds for this is cut off, and the handler gets `1006`. `await server.close()` waits for all of them.
 
