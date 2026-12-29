@@ -401,6 +401,14 @@ target_compile_definitions(vmlib PUBLIC WASM_TABLE_MAX_SIZE=10000000)
 if(WIN32)
     target_link_libraries(vmlib PUBLIC ntdll)
 endif()
+if(MSVC)
+    # For patches/wamr-terminate.patch. Set on the C files, because there are C++ and MASM
+    # files, too, and Visual Studio generators evaluate COMPILE_LANGUAGE as CXX for all of
+    # a target that has any C++ file.
+    set(wamr_c_sources ${WAMR_RUNTIME_LIB_SOURCE})
+    list(FILTER wamr_c_sources INCLUDE REGEX "\\.c$")
+    set_property(SOURCE ${wamr_c_sources} APPEND PROPERTY COMPILE_OPTIONS /experimental:c11atomics)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Android")
     # WAMR's android platform logs via bionic liblog (__android_log_*).
     target_link_libraries(vmlib PUBLIC log)

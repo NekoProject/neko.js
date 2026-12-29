@@ -1,0 +1,87 @@
+Let the host stop running code from another thread, which worker.terminate()
+needs: an endless loop never comes back to JS, where QuickJS would stop it.
+
+The host gives each instance the address of a flag. The interpreter reads it at
+every taken branch and at the entry of every function. There is no other way to
+run forever. If it is set, the call ends with an exception, as for a trap.
+
+WAMR's own wasm_runtime_terminate() needs its thread manager. With that, each
+access to the memory reads the size of it again, and the host has to know all
+exec_envs that run code. C code compiled with -O2 took up to 10 % more
+instructions with it, and about 5 % with this check.
+
+Only the fast interpreter is changed, which is the one that we build.
+
+Upstream has no such interface.
+
+diff --git a/core/iwasm/interpreter/wasm_interp_fast.c b/core/iwasm/interpreter/wasm_interp_fast.c
+--- a/core/iwasm/interpreter/wasm_interp_fast.c
++++ b/core/iwasm/interpreter/wasm_interp_fast.c
+@@ -1395,6 +1395,17 @@ wasm_interp_call_func_import(WASMModuleInstance *module_inst,
+     } while (0)
+ #endif
+ 
++/* Belongs on every path that code can take forever: taken branches, and calls,
++   because of functions that call themselves twice. Relaxed, because nothing
++   else is read that the other thread wrote before. */
++#define CHECK_HOST_INTERRUPTED()                                            \
++    do {                                                                    \
++        if (atomic_load_explicit(host_interrupted, memory_order_relaxed)) { \
++            wasm_set_exception(module, "interrupted");                      \
++            goto got_exception;                                             \
++        }                                                                   \
++    } while (0)
++
+ #if WASM_ENABLE_OPCODE_COUNTER != 0
+ typedef struct OpcodeInfo {
+     char *name;
+@@ -1515,6 +1526,8 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
+     WASMGlobalInstance *globals = module->e ? module->e->globals : NULL;
+     WASMGlobalInstance *global;
+     uint8 *global_data = module->global_data;
++    const atomic_bool *host_interrupted =
++        module->e ? module->e->host_interrupted : NULL;
+     uint8 opcode_IMPDEP = WASM_OP_IMPDEP;
+     WASMInterpFrame *frame = NULL;
+     /* Points to this special opcode so as to jump to the
+@@ -1645,6 +1658,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
+                 CHECK_SUSPEND_FLAGS();
+ #endif
+             recover_br_info:
++                CHECK_HOST_INTERRUPTED();
+                 RECOVER_BR_INFO();
+                 HANDLE_OP_END();
+             }
+@@ -7821,6 +7835,8 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
+ #endif
+ 
+             wasm_exec_env_set_cur_frame(exec_env, (WASMRuntimeFrame *)frame);
++
++            CHECK_HOST_INTERRUPTED();
+         }
+ #if WASM_ENABLE_THREAD_MGR != 0
+         CHECK_SUSPEND_FLAGS();
+diff --git a/core/iwasm/interpreter/wasm_runtime.h b/core/iwasm/interpreter/wasm_runtime.h
+--- a/core/iwasm/interpreter/wasm_runtime.h
++++ b/core/iwasm/interpreter/wasm_runtime.h
+@@ -6,6 +6,8 @@
+ #ifndef _WASM_RUNTIME_H
+ #define _WASM_RUNTIME_H
+ 
++#include <stdatomic.h>
++
+ #include "wasm.h"
+ #include "bh_atomic.h"
+ #include "bh_bitmap.h"
+@@ -396,6 +398,11 @@ typedef struct WASMModuleInstanceExtra {
+         && WASM_ENABLE_LAZY_JIT != 0)
+     WASMModuleInstance *next;
+ #endif
++
++    /* Provided by the host: once it is true, code of this instance stops with
++       an exception. Any thread can set it. Instances that call each other have
++       the same one. */
++    const atomic_bool *host_interrupted;
+ } WASMModuleInstanceExtra;
+ 
+ struct AOTFuncPerfProfInfo;

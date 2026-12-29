@@ -995,6 +995,12 @@ static JSValue tjs__wasm_throw(JSContext *ctx, TJSWasmInstance *i, const char *f
         return JS_Throw(ctx, state->pending_exception);
     }
 
+    /* In a worker that is being terminated, throw what no JS code can catch. */
+    if (JS_PollInterrupts(ctx)) {
+        wasm_runtime_clear_exception(i->module_inst);
+        return JS_EXCEPTION;
+    }
+
     const char *exception = wasm_runtime_get_exception(i->module_inst);
     /* Use the exception string before clearing, since clear zeroes the buffer */
     JSValue err = tjs_throw_wasm_error(ctx, "RuntimeError", exception ? exception : fallback);
@@ -2374,6 +2380,9 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
     for (uint32_t j = 0; j < i->import_func_count; j++) {
         ((WASMModuleInstance *) i->module_inst)->e->functions[j].u.func_import = &i->func_imports[j];
     }
+
+    // Lets tjs__runtime_terminate stop an endless loop
+    ((WASMModuleInstance *) i->module_inst)->e->host_interrupted = &qrt->terminating;
 
     // Lets the import trampoline find the instance
     wasm_runtime_set_custom_data(i->module_inst, i);

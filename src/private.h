@@ -154,7 +154,8 @@ struct TJSRuntime {
     uv_async_t stop;
     bool is_worker;
     /* Set by the parent thread when it reaps the worker, or by the worker itself in
-     * tjs.exit(); read by the worker's interrupt handler to abort the running JS. */
+     * tjs.exit(); read by the worker's interrupt handler to abort the running JS, and
+     * by WAMR's interpreter to abort WebAssembly code: every instance has the address. */
     atomic_bool terminating;
     /* Set by self.close(): the callback that called it still finishes. */
     bool closing;
