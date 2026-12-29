@@ -60,8 +60,6 @@ const unrelated = new WebAssembly.Module(new Uint8Array([
 function check(when) {
     const { f0 } = new Instance(unrelated).exports;
 
-    // The module doesn't get the value of an imported Global of a reference type yet, so it reads
-    // null, whatever the value is. Node.js passes the function: NJS-380.
     for (const value of [ null, f0 ]) {
         const message = `${when}, a Global of ${value ? 'a function' : 'null'}`;
         const { t, values, f, init, globals, argument, second, result, ...rest } = new Instance(module, { env: {
@@ -71,14 +69,14 @@ function check(when) {
         } }).exports;
         const elements = () => Array.from({ length: t.length }, (_, i) => t.get(i));
 
-        assert.eq(elements(), [ null, null, f, null, null, null, null, null ], `${message}: elem`);
+        assert.eq(elements(), [ value, null, f, null, null, null, null, null ], `${message}: elem`);
         init();
-        assert.eq(elements(), [ null, null, f, null, null, f, null, null ], `${message}: table.init`);
+        assert.eq(elements(), [ value, null, f, value, null, f, null, null ], `${message}: table.init`);
         t.set(6, f);
         t.set(7, f);
         globals();
-        assert.eq(elements(), [ null, null, f, null, null, f, null, null ], `${message}: global.get`);
-        assert.is(rest.copy.value, null, `${message}: a global that starts with it`);
+        assert.eq(elements(), [ value, null, f, value, null, f, value, value ], `${message}: global.get`);
+        assert.is(rest.copy.value, value, `${message}: a global that starts with it`);
         assert.is(rest.null.value, null, `${message}: ref.null`);
         assert.is(rest.own.value, f, `${message}: ref.func`);
         assert.is(values.get(0), null, `${message}: externref`);

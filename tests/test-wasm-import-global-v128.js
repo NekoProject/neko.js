@@ -60,4 +60,10 @@ if (navigator.userAgentData.platform !== 'Windows') {
     assert.eq(link(importer, { g: immutable.g }).get(), 9, 'an immutable one is copied');
     assert.throws(() => link(importer, { g: a.g }), WebAssembly.LinkError, 'a mutable one for an immutable one');
     assert.throws(() => link(mutableImporter, { g: immutable.g }), WebAssembly.LinkError, 'and the other way round');
+
+    // No JS value can stand for a v128. A number used to end the process (NJS-473).
+    for (const g of [ 1, 1n, null, undefined, 'text' ]) {
+        assert.throws(() => link(importer, { g }), WebAssembly.LinkError, `${typeof g} for an immutable one`);
+        assert.throws(() => link(mutableImporter, { g }), WebAssembly.LinkError, `${typeof g} for a mutable one`);
+    }
 }

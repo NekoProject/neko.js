@@ -384,8 +384,12 @@ As in Node.js, what you pass for a global import has to match its declaration in
 - A `WebAssembly.Global` needs the same type and the same `mutable`.
 - A mutable global needs a `WebAssembly.Global`. A number is not enough.
 - An `i64` needs a `BigInt`, and `i32`, `f32` and `f64` need a number.
+- An `externref` takes any value. If you leave it out, the module gets `undefined`.
+- A `funcref` needs `null` or a function that a WebAssembly instance exports.
 
 A mutable `WebAssembly.Global` is shared: when a module changes it, JS and every other instance that imports it see the new value. In txiki.js each instance has a copy. To keep that, create a `Global` for each instance.
+
+A `WebAssembly.Global` of type `externref` that you create without a value starts with `undefined`. In txiki.js it starts with `null`.
 
 The same goes for a `WebAssembly.Memory`: its contents, size and `maximum` stay as they are when a module imports it. In txiki.js every instance gets a new, empty memory. The instantiation throws a `LinkError` if the memory has fewer pages than the module declares, or if the module declares a maximum and that of the memory is larger or missing.
 

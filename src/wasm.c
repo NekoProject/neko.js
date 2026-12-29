@@ -51,7 +51,7 @@ typedef struct TJSWasmMemory TJSWasmMemory;
 typedef struct {
     JSValue value;
     /* How many globals, table elements and C functions have it. Each of them owns a
-     * reference to the value, so the instance or table that it is in has to mark it. */
+     * reference to the value, so the instance, table or Global that it is in has to mark it. */
     uint32_t count;
     uint32_t next;
     bool is_dropped;
@@ -92,8 +92,7 @@ static TJSWasmState *tjs__wasm_state_rt(JSRuntime *rt) {
     return qrt->wasm_ctx.state;
 }
 
-/* NULL for a null reference, and for the 0 in an imported Global, whose value we don't
- * pass yet. */
+/* NULL for a null reference: NULL_REF, or 0 in the arguments and results of a call. */
 static TJSWasmExternref *tjs__externref_get(const TJSWasmState *state, uint32_t ref) {
     return ref > 0 && ref < state->externref_count ? &state->externrefs[ref] : NULL;
 }
@@ -214,11 +213,11 @@ static void tjs__wasm_free_dropped_externrefs(JSRuntime *rt, TJSWasmState *state
     }
 }
 
-/* What an instance or a table keeps alive because it can have a reference to it,
- * which is a number that the garbage collector can't see. That something is no
+/* What an instance, a table or a Global that JS created keeps alive because it can have a
+ * reference to it, which is a number that the garbage collector can't see. That something is no
  * longer referred to can't be seen either, so it all goes away with the owner. */
 typedef struct {
-    /* Native Instances whose functions it can refer to, and the native Tables and
+    /* Native Instances whose functions it can refer to, and the native Tables, Globals and
      * Instances that those functions can bring back references from */
     JSValue *objects;
     uint32_t object_count;
@@ -596,16 +595,20 @@ static const uint32_t *tjs__wasm_next_externref_global(const TJSWasmInstance *i,
     return NULL;
 }
 
-/* global.set for a global of type externref. */
-static void tjs__wasm_set_externref_global(WASMModuleInstance *module_inst, uint32 *global_addr, uint32 ref) {
-    TJSWasmInstance *i = wasm_runtime_get_custom_data((wasm_module_inst_t) module_inst);
-    CHECK_NOT_NULL(i);
-    JSRuntime *rt = JS_GetRuntime(i->ctx);
-    TJSWasmState *state = tjs__wasm_state(i->ctx);
+static void tjs__wasm_store_externref(JSContext *ctx, uint32_t *global_addr, uint32_t ref) {
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    TJSWasmState *state = tjs__wasm_state(ctx);
     uint32_t previous = *global_addr;
     tjs__externref_retain(rt, state, ref);
     *global_addr = ref;
     tjs__externref_release(rt, state, previous, false);
+}
+
+/* global.set for a global of type externref. */
+static void tjs__wasm_set_externref_global(WASMModuleInstance *module_inst, uint32 *global_addr, uint32 ref) {
+    TJSWasmInstance *i = wasm_runtime_get_custom_data((wasm_module_inst_t) module_inst);
+    CHECK_NOT_NULL(i);
+    tjs__wasm_store_externref(i->ctx, global_addr, ref);
 }
 
 static void tjs_wasm_instance_finalizer(JSRuntime *rt, JSValue val) {
@@ -705,12 +708,24 @@ typedef struct {
      * for one that JS created. */
     JSValue instance;
     TJSWasmHostGlobal *host;
+    /* For `host`. An Instance has its own. */
+    TJSWasmRefs refs;
 } TJSWasmGlobal;
+
+/* The externref in the storage of a Global that JS created, or NULL. */
+static const uint32_t *tjs__wasm_host_externref(const TJSWasmGlobal *g) {
+    return g->host && g->host->global.type == VALUE_TYPE_EXTERNREF ? &g->host->value.ref_index : NULL;
+}
 
 static void tjs_wasm_global_finalizer(JSRuntime *rt, JSValue val) {
     TJSWasmGlobal *g = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_WASM_GLOBAL));
     if (g) {
+        const uint32_t *ref = tjs__wasm_host_externref(g);
+        if (ref) {
+            tjs__externref_release(rt, tjs__wasm_state_rt(rt), *ref, true);
+        }
         JS_FreeValueRT(rt, g->instance);
+        tjs__wasm_refs_free(rt, &g->refs);
         js_free_rt(rt, g->host);
         js_free_rt(rt, g);
     }
@@ -719,7 +734,12 @@ static void tjs_wasm_global_finalizer(JSRuntime *rt, JSValue val) {
 static void tjs_wasm_global_mark(JSRuntime *rt, JSValue val, JS_MarkFunc *mark_func) {
     TJSWasmGlobal *g = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_WASM_GLOBAL));
     if (g) {
+        const uint32_t *ref = tjs__wasm_host_externref(g);
+        if (ref) {
+            tjs__externref_mark(rt, tjs__wasm_state_rt(rt), *ref, mark_func);
+        }
         JS_MarkValue(rt, g->instance, mark_func);
+        tjs__wasm_refs_mark(rt, &g->refs, mark_func);
     }
 }
 
@@ -1128,6 +1148,34 @@ static WASMFunctionInstance *tjs__wasm_resolve_func(WASMModuleInstance *module_i
         i->imported_funcs[idx] = f;
     }
     return &f->func;
+}
+
+/* Let `owner`, a native Instance, Table or Global with these `refs`, keep a function alive
+ * that is about to be stored there. */
+static bool tjs__wasm_keep_func(JSContext *ctx, JSValue owner, TJSWasmRefs *refs, uint32_t ref) {
+    if (ref == NULL_REF) {
+        return true;
+    }
+
+    TJSWasmInstance *i = tjs__wasm_find_instance(tjs__wasm_state(ctx), ref);
+    CHECK_NOT_NULL(i);
+    if (JS_VALUE_GET_PTR(i->obj) == JS_VALUE_GET_PTR(owner)) {
+        return true;
+    }
+
+    if (!tjs__wasm_refs_add_object(ctx, refs, i->obj)) {
+        return false;
+    }
+    /* A call of such a function can bring back functions of the owner. For any
+     * other function this would only keep the owner alive for no reason. */
+    const WASMFunctionInstance *func = &((WASMModuleInstance *) i->module_inst)->e->functions[ref - i->func_ref_base];
+    return !tjs__wasm_has_type(tjs__wasm_func_type(func), VALUE_TYPE_FUNCREF) ||
+           tjs__wasm_refs_add_object(ctx, &i->refs, owner);
+}
+
+/* What keeps the functions in a global of funcref alive. */
+static TJSWasmRefs *tjs__wasm_global_refs(JSContext *ctx, TJSWasmGlobal *g) {
+    return g->host ? &g->refs : &tjs_wasm_instance_get(ctx, g->instance)->refs;
 }
 
 /* Make room for `size` elements. Can move t->inst. */
@@ -1979,7 +2027,10 @@ static bool tjs__wasm_link_globals(JSContext *ctx, TJSWasmModule *m, TJSWasmInst
         imp->host_module_inst = NULL;
         imp->host_global_inst = NULL;
 
-        if (JS_IsObject(val)) {
+        if (JS_IsUndefined(val)) {
+            /* WAMR refuses it, but tjs__wasm_keep_imported_funcs comes first. */
+            imp->global_data_linked.ref_index = NULL_REF;
+        } else if (JS_IsObject(val)) {
             TJSWasmGlobal *g = tjs_wasm_global_get(ctx, val);
             CHECK_NOT_NULL(g);
             /* Anything else would access memory out of bounds. */
@@ -1992,13 +2043,12 @@ static bool tjs__wasm_link_globals(JSContext *ctx, TJSWasmModule *m, TJSWasmInst
                 continue;
             }
             memcpy(&imp->global_data_linked, tjs__wasm_global_data(g), wasm_value_type_size(imp->type.val_type));
-        } else if (JS_IsNumber(val) || JS_IsBigInt(val)) {
+        } else {
             wasm_val_t v;
+            CHECK(JS_IsNumber(val) || JS_IsBigInt(val));
             CHECK(!imp->type.is_mutable);
             CHECK(tjs__js_to_wasm_val(ctx, val, tjs__wasm_value_type(imp->type.val_type)->kind, &v));
             memcpy(&imp->global_data_linked, &v.of, wasm_value_type_size(imp->type.val_type));
-        } else if (imp->type.val_type == VALUE_TYPE_FUNCREF) {
-            imp->global_data_linked.ref_index = NULL_REF;
         }
         JS_FreeValue(ctx, val);
     }
@@ -2296,6 +2346,50 @@ static void tjs__wasm_clear_tables(JSContext *ctx, TJSWasmInstance *inst) {
     }
 }
 
+/* The function in an immutable global import of the instance that is being created, or
+ * NULL_REF if it is something else. */
+static uint32_t tjs__wasm_imported_func_ref(const TJSWasmModule *m, uint32_t idx) {
+    const WASMGlobalImport *imp = &((WASMModule *) m->module)->import_globals[idx].u.global;
+    return imp->type.val_type == VALUE_TYPE_FUNCREF && !imp->type.is_mutable ? imp->global_data_linked.ref_index
+                                                                             : NULL_REF;
+}
+
+/* An element segment can put a function from an imported global into an imported table. It
+ * stays there even if the instance can't be created and keeps nothing alive. */
+static bool tjs__wasm_keep_imported_funcs(JSContext *ctx, TJSWasmModule *m, TJSWasmInstance *inst) {
+    WASMModule *module = (WASMModule *) m->module;
+
+    for (uint32_t j = 0; j < module->import_table_count; j++) {
+        TJSWasmTable *t = tjs_wasm_table_get(ctx, inst->tables[j]);
+        if (t->inst->elem_type != VALUE_TYPE_FUNCREF) {
+            continue;
+        }
+        for (uint32_t k = 0; k < module->import_global_count; k++) {
+            if (!tjs__wasm_keep_func(ctx, inst->tables[j], &t->refs, tjs__wasm_imported_func_ref(m, k))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* Like tjs__wasm_share_tables, for the mutable globals of funcref that the instance imports.
+ * It has copies of the immutable ones, and keeps their functions alive itself. */
+static bool tjs__wasm_share_globals(JSContext *ctx, TJSWasmModule *m, TJSWasmInstance *inst) {
+    for (uint32_t j = 0; j < inst->import_global_count; j++) {
+        if (!JS_IsUndefined(inst->import_globals[j])) {
+            TJSWasmGlobal *g = tjs_wasm_global_get(ctx, inst->import_globals[j]);
+            if (g->global->type == VALUE_TYPE_FUNCREF &&
+                !tjs__wasm_refs_add_object(ctx, tjs__wasm_global_refs(ctx, g), inst->obj)) {
+                return false;
+            }
+        } else if (!tjs__wasm_keep_func(ctx, inst->obj, &inst->refs, tjs__wasm_imported_func_ref(m, j))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* Call a function without parameters and results. */
 static bool tjs__wasm_run(JSContext *ctx, TJSWasmInstance *i, wasm_function_inst_t func) {
     WASMModuleInstance *previous = tjs__wasm_enter(ctx, i);
@@ -2312,8 +2406,7 @@ static bool tjs__wasm_run(JSContext *ctx, TJSWasmInstance *i, wasm_function_inst
  *
  * globals has an entry for each global import, by position:
  *  - a native Global of exactly the declared type: shared if it's mutable, copied if not;
- *  - a number or BigInt: the value of an immutable import;
- *  - null: a reference type, which cannot be passed yet;
+ *  - a number or BigInt: the value of an immutable import of a numeric type;
  *  - undefined: JS has nothing for it, and WAMR fails to link it.
  *
  * memory is the native Memory to import, or undefined.
@@ -2340,7 +2433,8 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
 
     if (!tjs__wasm_link_functions(ctx, m, i, argv[1], wasi->is_given) || !tjs__wasm_link_globals(ctx, m, i, argv[2]) ||
         !tjs__wasm_init_memory(ctx, m, i, argv[3]) || !tjs__wasm_init_tables(ctx, m, i, argv[4]) ||
-        !tjs__wasm_register_instance(ctx, m, i) || !tjs__wasm_init_func_wrappers(ctx, i, argv[6])) {
+        !tjs__wasm_keep_imported_funcs(ctx, m, i) || !tjs__wasm_register_instance(ctx, m, i) ||
+        !tjs__wasm_init_func_wrappers(ctx, i, argv[6])) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
@@ -2385,6 +2479,13 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
     i->module = m;
     m->ref_count++;
 
+    /* The instance marks the values that its globals have got from the imported ones, so it
+     * has to own them before the garbage collector can run. */
+    const uint32_t *ref;
+    for (uint32_t j = 0; (ref = tjs__wasm_next_externref_global(i, &j));) {
+        tjs__externref_retain(JS_GetRuntime(ctx), tjs__wasm_state(ctx), *ref);
+    }
+
     for (uint32_t j = 0; j < i->import_func_count; j++) {
         ((WASMModuleInstance *) i->module_inst)->e->functions[j].u.func_import = &i->func_imports[j];
     }
@@ -2397,7 +2498,7 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
 
     // Create execution environment
     i->exec_env = wasm_runtime_create_exec_env(i->module_inst, stack_size);
-    if (!i->exec_env || !tjs__wasm_share_tables(ctx, m, i)) {
+    if (!i->exec_env || !tjs__wasm_share_tables(ctx, m, i) || !tjs__wasm_share_globals(ctx, m, i)) {
         tjs__wasm_clear_tables(ctx, i);
         JS_FreeValue(ctx, obj);
         return JS_ThrowOutOfMemory(ctx);
@@ -2607,48 +2708,6 @@ static JSValue tjs_wasm_growmemory(JSContext *ctx, JSValue this_val, int argc, J
     return JS_NewUint32(ctx, old_pages);
 }
 
-/* newGlobal(type, value): the storage of a mutable numeric Global that JS created. */
-static JSValue tjs_wasm_newglobal(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *name = JS_ToCString(ctx, argv[0]);
-    if (!name) {
-        return JS_EXCEPTION;
-    }
-    const TJSWasmValueType *type = NULL;
-    for (size_t j = 0; j < countof(tjs__wasm_value_types); j++) {
-        if (strcmp(tjs__wasm_value_types[j].name, name) == 0) {
-            type = &tjs__wasm_value_types[j];
-            break;
-        }
-    }
-    JS_FreeCString(ctx, name);
-    CHECK_NOT_NULL(type);
-
-    wasm_val_t val;
-    if (!tjs__js_to_wasm_val(ctx, argv[1], type->kind, &val)) {
-        return JS_EXCEPTION;
-    }
-
-    JSValue obj = tjs_new_wasm_global(ctx);
-    if (JS_IsException(obj)) {
-        return obj;
-    }
-
-    TJSWasmGlobal *g = tjs_wasm_global_get(ctx, obj);
-    g->host = js_mallocz(ctx, sizeof(*g->host));
-    if (!g->host) {
-        JS_FreeValue(ctx, obj);
-        return JS_EXCEPTION;
-    }
-    memcpy(&g->host->value, &val.of, wasm_value_type_size(type->type));
-    g->host->global.type = type->type;
-    g->host->global.is_mutable = true;
-    g->host->module_inst.global_data = (uint8_t *) &g->host->value;
-    g->module_inst = &g->host->module_inst;
-    g->global = &g->host->global;
-
-    return obj;
-}
-
 /* Index of an export among the functions, tables or globals of the module, where the
  * imported ones come first. */
 static bool tjs__wasm_get_export_index(JSContext *ctx,
@@ -2837,8 +2896,8 @@ static JSValue tjs__wasm_funcref_to_js(JSContext *ctx, uint32_t ref) {
     return arr;
 }
 
-/* The other way round, for a funcref that JS gives to `owner`, a native Instance or Table
- * with these `refs`. js_instance is null for a null reference. */
+/* The other way round, for a funcref that JS gives to `owner`, a native Instance, Table or
+ * Global with these `refs`. js_instance is null for a null reference. */
 static bool tjs__wasm_funcref_from_js(JSContext *ctx,
                                       JSValue owner,
                                       TJSWasmRefs *refs,
@@ -2860,21 +2919,8 @@ static bool tjs__wasm_funcref_from_js(JSContext *ctx,
         return false;
     }
 
-    if (JS_VALUE_GET_PTR(js_instance) != JS_VALUE_GET_PTR(owner)) {
-        if (!tjs__wasm_refs_add_object(ctx, refs, js_instance)) {
-            return false;
-        }
-        /* A call of such a function can bring back functions of the owner. For any
-         * other function this would only keep the owner alive for no reason. */
-        const WASMFunctionInstance *func = &((WASMModuleInstance *) i->module_inst)->e->functions[idx];
-        if (tjs__wasm_has_type(tjs__wasm_func_type(func), VALUE_TYPE_FUNCREF) &&
-            !tjs__wasm_refs_add_object(ctx, &i->refs, owner)) {
-            return false;
-        }
-    }
-
     *p_ref = i->func_ref_base + idx;
-    return true;
+    return tjs__wasm_keep_func(ctx, owner, refs, *p_ref);
 }
 
 static JSValue tjs_wasm_getglobal(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -2904,7 +2950,87 @@ static JSValue tjs_wasm_getglobal(JSContext *ctx, JSValue this_val, int argc, JS
     }
 }
 
-/* setGlobal(global, value, index): for a funcref, the arguments of tjs__wasm_funcref_from_js. */
+/* Convert a JS value and store it in a native Global. For a funcref, `value` and `index` are
+ * the arguments of tjs__wasm_funcref_from_js. */
+static bool tjs__wasm_store_global(JSContext *ctx, JSValue obj, JSValue value, JSValue index) {
+    TJSWasmGlobal *g = tjs_wasm_global_get(ctx, obj);
+    void *data = tjs__wasm_global_data(g);
+
+    switch (g->global->type) {
+        case VALUE_TYPE_EXTERNREF: {
+            uint32_t ref;
+            if (!tjs__externref_hold(ctx, value, &ref)) {
+                return false;
+            }
+            tjs__wasm_store_externref(ctx, data, ref);
+            tjs__externref_unhold(ctx, ref);
+            return true;
+        }
+        case VALUE_TYPE_FUNCREF: {
+            uint32_t ref;
+            JSValue owner = g->host ? obj : g->instance;
+            if (!tjs__wasm_funcref_from_js(ctx, owner, tjs__wasm_global_refs(ctx, g), value, index, &ref)) {
+                return false;
+            }
+            memcpy(data, &ref, sizeof(ref));
+            return true;
+        }
+        case VALUE_TYPE_V128:
+            JS_ThrowTypeError(ctx, "unsupported global type");
+            return false;
+        default: {
+            wasm_val_t val;
+            if (!tjs__js_to_wasm_val(ctx, value, tjs__wasm_value_type(g->global->type)->kind, &val)) {
+                return false;
+            }
+            memcpy(data, &val.of, wasm_value_type_size(g->global->type));
+            return true;
+        }
+    }
+}
+
+/* newGlobal(type, mutable, value, index): the storage of a Global that JS created. */
+static JSValue tjs_wasm_newglobal(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    const char *name = JS_ToCString(ctx, argv[0]);
+    if (!name) {
+        return JS_EXCEPTION;
+    }
+    const TJSWasmValueType *type = NULL;
+    for (size_t j = 0; j < countof(tjs__wasm_value_types); j++) {
+        if (strcmp(tjs__wasm_value_types[j].name, name) == 0) {
+            type = &tjs__wasm_value_types[j];
+            break;
+        }
+    }
+    JS_FreeCString(ctx, name);
+    CHECK_NOT_NULL(type);
+
+    JSValue obj = tjs_new_wasm_global(ctx);
+    if (JS_IsException(obj)) {
+        return obj;
+    }
+
+    TJSWasmGlobal *g = tjs_wasm_global_get(ctx, obj);
+    g->host = js_mallocz(ctx, sizeof(*g->host));
+    if (!g->host) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    g->host->global.type = type->type;
+    g->host->global.is_mutable = JS_ToBool(ctx, argv[1]);
+    g->host->module_inst.global_data = (uint8_t *) &g->host->value;
+    g->module_inst = &g->host->module_inst;
+    g->global = &g->host->global;
+
+    if (!tjs__wasm_store_global(ctx, obj, argv[2], argv[3])) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+
+    return obj;
+}
+
+/* setGlobal(global, value, index) */
 static JSValue tjs_wasm_setglobal(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSWasmGlobal *g = tjs_wasm_global_get(ctx, argv[0]);
     if (!g) {
@@ -2915,40 +3041,7 @@ static JSValue tjs_wasm_setglobal(JSContext *ctx, JSValue this_val, int argc, JS
         return JS_ThrowTypeError(ctx, "cannot set an immutable global");
     }
 
-    void *data = tjs__wasm_global_data(g);
-
-    switch (g->global->type) {
-        case VALUE_TYPE_EXTERNREF: {
-            uint32_t ref;
-            if (!tjs__externref_hold(ctx, argv[1], &ref)) {
-                return JS_EXCEPTION;
-            }
-            tjs__wasm_set_externref_global(g->module_inst, data, ref);
-            tjs__externref_unhold(ctx, ref);
-            break;
-        }
-        case VALUE_TYPE_FUNCREF: {
-            uint32_t ref;
-            TJSWasmInstance *i = tjs_wasm_instance_get(ctx, g->instance);
-            if (!tjs__wasm_funcref_from_js(ctx, g->instance, &i->refs, argv[1], argv[2], &ref)) {
-                return JS_EXCEPTION;
-            }
-            memcpy(data, &ref, sizeof(ref));
-            break;
-        }
-        case VALUE_TYPE_V128:
-            return JS_ThrowTypeError(ctx, "unsupported global type");
-        default: {
-            wasm_val_t val;
-            if (!tjs__js_to_wasm_val(ctx, argv[1], tjs__wasm_value_type(g->global->type)->kind, &val)) {
-                return JS_EXCEPTION;
-            }
-            memcpy(data, &val.of, wasm_value_type_size(g->global->type));
-            break;
-        }
-    }
-
-    return JS_UNDEFINED;
+    return tjs__wasm_store_global(ctx, argv[0], argv[1], argv[2]) ? JS_UNDEFINED : JS_EXCEPTION;
 }
 
 static JSValue tjs__wasm_new_global_type(JSContext *ctx, uint8_t type, bool is_mutable) {
@@ -3278,7 +3371,7 @@ static const JSCFunctionListEntry tjs_wasm_funcs[] = {
     TJS_CFUNC_DEF("growMemory", 2, tjs_wasm_growmemory),
     TJS_CFUNC_DEF("moduleExports", 1, tjs_wasm_moduleexports),
     TJS_CFUNC_DEF("moduleImports", 1, tjs_wasm_moduleimports),
-    TJS_CFUNC_DEF("newGlobal", 2, tjs_wasm_newglobal),
+    TJS_CFUNC_DEF("newGlobal", 4, tjs_wasm_newglobal),
     TJS_CFUNC_DEF("newMemory", 2, tjs_wasm_newmemory),
     TJS_CFUNC_DEF("newTable", 3, tjs_wasm_newtable),
     TJS_CFUNC_DEF("parseModule", 1, tjs_wasm_parsemodule),

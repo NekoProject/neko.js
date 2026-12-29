@@ -185,17 +185,23 @@ WebAssembly is powered by the [WAMR](https://github.com/bytecodealliance/wasm-mi
 
 - `WebAssembly.validate()`, `compile()`, `instantiate()`, and the `compileStreaming()` / `instantiateStreaming()` variants.
 - `Module` (including `Module.exports()` and `Module.imports()`), `Instance`, `Memory`, `Table`, `Global`, and the `CompileError` / `LinkError` / `RuntimeError` types.
-- Function, global, memory, and table imports.
+- Function, global, memory, and table imports. A global import can be of any type, including `externref` and `funcref`. A mutable `Global` is shared with every instance that imports it.
 - The reference-types, SIMD, and bulk-memory proposals. `externref` / `funcref` work for exported functions, globals, and tables.
 
 The following are **not** currently supported:
 
 - **Reference types in imported functions** — `externref` / `funcref` as parameters or results of JS-backed imported functions.
-- **Importing a `Global` of type `externref` or `funcref`** — the module links, but it doesn't see the value. Numeric types work, and a mutable `Global` is shared with every instance that imports it.
 - **Multi-value returns from imported functions** — multi-value returns from *exported* functions work.
 - **A `memory.buffer` of 2 GiB or more** — the memory itself can grow to 4 GiB and the module can use all of it, but reading `buffer` throws a `RangeError` from 2 GiB on.
 
 A `Table` of `funcref` keeps every instance that has imported or exported it in memory, for as long as the table itself is in use. That includes instances whose functions are no longer in the table. If your program keeps creating instances, give them a new table from time to time.
+
+A mutable `Global` of type `funcref` also keeps every instance that has imported it in memory, even if the instance has never stored a function there. How long depends on where the `Global` comes from:
+
+- If you create it with `new WebAssembly.Global()`, the instances stay for as long as the `Global` itself is in use.
+- If a module exports it, the instances stay for as long as the instance that exports it is in use. It is not enough to drop the `Global` object: if you still use a function of the exporting instance, for example, all the importing instances stay.
+
+In both cases, an instance that you still use also keeps the `Global` that it has imported, and with it all the other instances that have imported the same one. This does not apply to an immutable `Global`, or to one of another type.
 
 An instance also keeps every instance whose functions you pass to it as a `funcref` argument, for as long as it is in use itself.
 
