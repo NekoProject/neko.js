@@ -43,7 +43,6 @@
 /* WAMR has no header for it. */
 uint32 get_libc_wasi_export_apis(NativeSymbol **p_libc_wasi_apis);
 
-#define TJS__WASM_MAX_ARGS       32
 #define TJS__WASM_STACK_ARGS     32
 #define TJS__WASM_ERROR_BUF_SIZE 256
 
@@ -1788,44 +1787,57 @@ static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
                                         wasm_function_inst_t func,
                                         int argc,
                                         JSValue *argv) {
-    uint32_t param_count = wasm_func_get_param_count(func, inst->module_inst);
-    uint32_t result_count = wasm_func_get_result_count(func, inst->module_inst);
-
-    if (param_count > TJS__WASM_MAX_ARGS || result_count > TJS__WASM_MAX_ARGS) {
-        return tjs_throw_wasm_error(ctx, "RuntimeError", "too many parameters or results");
-    }
-    if (tjs__wasm_has_type(tjs__wasm_func_type(func), VALUE_TYPE_V128)) {
+    const WASMFuncType *type = tjs__wasm_func_type(func);
+    if (tjs__wasm_has_type(type, VALUE_TYPE_V128)) {
         return JS_ThrowTypeError(ctx, "JS cannot call a function that takes or returns a v128");
     }
 
-    wasm_valkind_t param_types[TJS__WASM_MAX_ARGS];
-    if (param_count > 0) {
-        wasm_func_get_param_types(func, inst->module_inst, param_types);
-    }
-    wasm_valkind_t result_types[TJS__WASM_MAX_ARGS];
-    if (result_count > 0) {
-        wasm_func_get_result_types(func, inst->module_inst, result_types);
-    }
+    uint32_t param_count = type->param_count;
+    uint32_t result_count = type->result_count;
+    const uint8_t *param_types = type->types;
+    const uint8_t *result_types = type->types + param_count;
 
-    wasm_val_t params[TJS__WASM_MAX_ARGS];
-    wasm_val_t results[TJS__WASM_MAX_ARGS];
-    JSValue rets[TJS__WASM_MAX_ARGS];
     JSValue ret = JS_EXCEPTION;
     uint32_t converted = 0;
+
+    /* The module decides how many there are. */
+    wasm_val_t stack_params[TJS__WASM_STACK_ARGS];
+    wasm_val_t stack_results[TJS__WASM_STACK_ARGS];
+    JSValue stack_rets[TJS__WASM_STACK_ARGS];
+    wasm_val_t *params = stack_params;
+    wasm_val_t *results = stack_results;
+    JSValue *rets = stack_rets;
+    if (param_count > countof(stack_params)) {
+        params = js_malloc(ctx, sizeof(*params) * param_count);
+        if (!params) {
+            goto done;
+        }
+    }
+    if (result_count > countof(stack_results)) {
+        results = js_malloc(ctx, sizeof(*results) * result_count);
+        if (!results) {
+            goto done;
+        }
+        rets = js_malloc(ctx, sizeof(*rets) * result_count);
+        if (!rets) {
+            goto done;
+        }
+    }
 
     for (; converted < param_count; converted++) {
         uint32_t j = converted;
         JSValue arg = (int) j < argc ? argv[j] : JS_UNDEFINED;
-        if (param_types[j] == WASM_FUNCREF) {
+        wasm_valkind_t kind = tjs__wasm_value_type(param_types[j])->kind;
+        if (kind == WASM_FUNCREF) {
             if (!tjs__wasm_funcref_arg(ctx, inst, j, arg, &params[j])) {
                 goto done;
             }
-        } else if ((int) j < argc || param_types[j] == WASM_EXTERNREF) {
-            if (!tjs__js_to_wasm_val(ctx, arg, param_types[j], &params[j])) {
+        } else if ((int) j < argc || kind == WASM_EXTERNREF) {
+            if (!tjs__js_to_wasm_val(ctx, arg, kind, &params[j])) {
                 goto done;
             }
         } else {
-            params[j].kind = param_types[j];
+            params[j].kind = kind;
             params[j].of.i64 = 0;
         }
     }
@@ -1834,7 +1846,7 @@ static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
     bool ok = wasm_runtime_call_wasm_a(inst->exec_env, func, result_count, results, param_count, params);
     /* Now, because an externref in the results is only valid until something drops it. */
     for (uint32_t j = 0; ok && j < result_count; j++) {
-        rets[j] = tjs__wasm_result_to_js(ctx, result_types[j], &results[j]);
+        rets[j] = tjs__wasm_result_to_js(ctx, tjs__wasm_value_type(result_types[j])->kind, &results[j]);
     }
     tjs__wasm_leave(ctx, inst, previous);
 
@@ -1850,9 +1862,18 @@ static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
 
 done:
     for (uint32_t j = 0; j < converted; j++) {
-        if (param_types[j] == WASM_EXTERNREF) {
+        if (param_types[j] == VALUE_TYPE_EXTERNREF) {
             tjs__externref_unhold(ctx, (uint32_t) params[j].of.foreign);
         }
+    }
+    if (params != stack_params) {
+        js_free(ctx, params);
+    }
+    if (results != stack_results) {
+        js_free(ctx, results);
+    }
+    if (rets != stack_rets) {
+        js_free(ctx, rets);
     }
     return ret;
 }
