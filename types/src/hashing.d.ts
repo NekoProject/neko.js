@@ -30,7 +30,7 @@ declare module 'neko:hashing'{
         digest(): string;
 
         /** Finalize the hash and return the raw digest bytes. */
-        bytes(): Uint8Array;
+        bytes(): neko.NonSharedUint8Array;
     }
 
     /** Array of all supported hash algorithm names (the keys accepted by {@link createHash}). */

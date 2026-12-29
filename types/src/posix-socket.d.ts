@@ -33,9 +33,9 @@ declare module 'neko:posix-socket' {
         listen(backlog: number): void;
         accept(): PosixSocket;
         sendmsg(addr: Uint8Array|undefined, control: Uint8Array|undefined, flags: number, ...data: Uint8Array[]): number;
-        recv(size: number): Uint8Array;
-        recvmsg(size: number): {data: Uint8Array, addr: Uint8Array};
-        recvmsg(size: number, controllen: number): {data: Uint8Array, addr: Uint8Array, control: Uint8Array};
+        recv(size: number): neko.NonSharedUint8Array;
+        recvmsg(size: number): {data: neko.NonSharedUint8Array, addr: neko.NonSharedUint8Array};
+        recvmsg(size: number, controllen: number): {data: neko.NonSharedUint8Array, addr: neko.NonSharedUint8Array, control: neko.NonSharedUint8Array};
         /**
          * Closes the socket. Idempotent.
          *
@@ -47,8 +47,8 @@ declare module 'neko:posix-socket' {
         /**
         * By default 128byte are reserved for the option, provide size argument for larger buffer or to save memory.
         */
-        getopt(level: number, name: number, size?: number): Uint8Array;
-        read(size: number): Uint8Array;
+        getopt(level: number, name: number, size?: number): neko.NonSharedUint8Array;
+        read(size: number): neko.NonSharedUint8Array;
         write(data: Uint8Array): number;
         
         poll(cbs: {
@@ -115,7 +115,7 @@ declare module 'neko:posix-socket' {
          *
          * @param ip IPv4 or IPv6 address. Names such as `localhost` are not looked up, they throw.
          */
-        static createSockaddrIn(ip: string, port: number): Uint8Array;
+        static createSockaddrIn(ip: string, port: number): neko.NonSharedUint8Array;
         static readonly pollEvents: {
             READABLE: number,
             WRITABLE: number,

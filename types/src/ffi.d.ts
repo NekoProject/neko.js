@@ -61,7 +61,7 @@ declare module 'neko:ffi'{
          * every view over it; accessing a view after the memory has been freed,
          * moved or reallocated is undefined behaviour and can crash the process.
          */
-        toUint8Array(byteLength: number, byteOffset?: number): Uint8Array;
+        toUint8Array(byteLength: number, byteOffset?: number): neko.NonSharedUint8Array;
         /**
          * Like {@link NativePointer.toUint8Array}, but returns a zero-copy
          * {@link ExternalArrayBuffer}. The same lifetime caveats apply.
@@ -199,7 +199,7 @@ declare module 'neko:ffi'{
     export const suffix: string;
 
     export function bufferToString(buf: Uint8Array): string;
-    export function stringToBuffer(s: string): Uint8Array;
+    export function stringToBuffer(s: string): neko.NonSharedUint8Array;
     export function bufferToPointer(buf: Uint8Array): NativePointer;
 
     /**
@@ -234,7 +234,7 @@ declare module 'neko:ffi'{
 
     export class PointerType<T, ST extends SimpleType<T>, N extends number = 1> extends AdvancedType<Pointer<T, N>, PointerType<T, ST, N>>{
         constructor(type: ST, level?: N);
-        toBuffer(data: Pointer<T, N>|NativePointer|null, ctx?: {}): Uint8Array;
+        toBuffer(data: Pointer<T, N>|NativePointer|null, ctx?: {}): neko.NonSharedUint8Array;
         fromBuffer(buf: Uint8Array, ctx?: {}): Pointer<T, N>;
         get type(): ST;
         get level(): N;
@@ -244,11 +244,13 @@ declare module 'neko:ffi'{
         [K in keyof Obj]: [K, SimpleType<Obj[K]>]
     })[keyof Obj]>> extends AdvancedType<Obj, StructType<Obj, FT>>{
         constructor(fields: FT, name: string);
+        toBuffer(data: Obj, ctx?: {}): neko.NonSharedUint8Array;
         readonly fields: FT;
     }
 
     export class ArrayType<T, V = Array<T>> extends AdvancedType<V, ArrayType<T, V>>{
         constructor(type: SimpleType<T>, length: number, name: string);
+        toBuffer(data: V, ctx?: {}): neko.NonSharedUint8Array;
         readonly ffiTypeStruct: SimpleType<V>;
         readonly length: number
         readonly size: number;
@@ -398,7 +400,8 @@ declare module 'neko:ffi'{
      */
     export interface StructDef extends AdvancedType<StructValues, SimpleType<StructValues>> {
         /** Struct bytes for `obj`, `size` bytes long. */
-        pack(obj: StructValues): Uint8Array;
+        pack(obj: StructValues): neko.NonSharedUint8Array;
+        toBuffer(data: StructValues, ctx?: {}): neko.NonSharedUint8Array;
         /** The object `buf` holds. Reads the struct at offset 0. */
         unpack(buf: ArrayBuffer | ArrayBufferView): StructValues;
         /**
@@ -514,13 +517,13 @@ declare module 'neko:ffi'{
          * array field already written. Pass them where C wants a
          * `struct foo *`, then {@link StructDef.unpack} them to read the result.
          */
-        bytes: Uint8Array;
+        bytes: neko.NonSharedUint8Array;
         /**
          * The element buffer allocated for each field named in
          * {@link AllocStructOptions.lengths} — the very memory the struct points
          * at, not a copy.
          */
-        arrays: Record<string, Uint8Array>;
+        arrays: Record<string, neko.NonSharedUint8Array>;
     }
 
     /**

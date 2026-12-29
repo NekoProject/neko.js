@@ -88,11 +88,11 @@ declare module 'neko:uuid'{
 
     /** Convert a v1 UUID to a v6 UUID. */
     export function v1ToV6(uuid: string): string;
-    export function v1ToV6(uuid: Uint8Array): Uint8Array;
+    export function v1ToV6(uuid: Uint8Array): neko.NonSharedUint8Array;
 
     /** Convert a v6 UUID to a v1 UUID. */
     export function v6ToV1(uuid: string): string;
-    export function v6ToV1(uuid: Uint8Array): Uint8Array;
+    export function v6ToV1(uuid: Uint8Array): neko.NonSharedUint8Array;
 
     /** Nil UUID: `"00000000-0000-0000-0000-000000000000"`. */
     export const NIL: string;
@@ -101,7 +101,7 @@ declare module 'neko:uuid'{
     export const MAX: string;
 
     /** Parse a UUID string into a `Uint8Array`. */
-    export function parse(uuid: string): Uint8Array;
+    export function parse(uuid: string): neko.NonSharedUint8Array;
 
     /** Convert a UUID byte array to a string. */
     export function stringify(arr: Uint8Array, offset?: number): string;

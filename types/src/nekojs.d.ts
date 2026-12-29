@@ -111,7 +111,7 @@ declare global {
              * @param compiledCode The compiled code that needs to be serialized.
              * @returns Serialized bytecode.
              */
-            serialize: (compiledCode: CompiledCode) => Uint8Array;
+            serialize: (compiledCode: CompiledCode) => NonSharedUint8Array;
 
             /**
              * Deserializes the given bytecode.
@@ -437,7 +437,7 @@ declare global {
             */
             path: string;
 
-            readable: ReadableStream<Uint8Array>;
+            readable: ReadableStream<NonSharedUint8Array>;
             writable: WritableStream<Uint8Array>;
         }
 
@@ -687,7 +687,7 @@ declare global {
         * `SharedArrayBuffer`. TypeScript only accepts this kind for `Response`,
         * `Blob` and other Web APIs.
         *
-        * @category Filesystem
+        * @category Utilities
         */
         type NonSharedUint8Array = ReturnType<Uint8Array['slice']>;
 
@@ -824,7 +824,7 @@ declare global {
         /**
         * @category System
         */
-        interface StdioInputStream extends ReadableStream<Uint8Array> {
+        interface StdioInputStream extends ReadableStream<NonSharedUint8Array> {
             isTerminal: boolean;
             type: StdioType;
             setRawMode(enable: boolean): void;
@@ -876,7 +876,7 @@ declare global {
         /**
         * @category Process
         */
-        interface ProcessReadableStream extends ReadableStream<Uint8Array> {
+        interface ProcessReadableStream extends ReadableStream<NonSharedUint8Array> {
             arrayBuffer(): Promise<ArrayBuffer>;
             bytes(): Promise<NonSharedUint8Array>;
             text(): Promise<string>;
@@ -1552,7 +1552,7 @@ declare global {
     * @category Networking
     */
     interface TCPSocketOpenInfo {
-        readable: ReadableStream<Uint8Array>;
+        readable: ReadableStream<neko.NonSharedUint8Array>;
         writable: WritableStream<Uint8Array>;
         localAddress: string;
         localPort: number;
@@ -1638,7 +1638,7 @@ declare global {
     * @category Networking
     */
     interface TLSSocketOpenInfo {
-        readable: ReadableStream<Uint8Array>;
+        readable: ReadableStream<neko.NonSharedUint8Array>;
         writable: WritableStream<Uint8Array>;
         localAddress: string;
         localPort: number;
@@ -1758,9 +1758,11 @@ declare global {
 
     /**
     * @category Networking
+    * @typeParam TData {@link neko.NonSharedUint8Array} in the messages you receive. The ones you
+    * send can hold any `Uint8Array`.
     */
-    interface UDPMessage {
-        data: Uint8Array;
+    interface UDPMessage<TData extends Uint8Array = Uint8Array> {
+        data: TData;
         remoteAddress?: string;
         remotePort?: number;
     }
@@ -1769,7 +1771,7 @@ declare global {
     * @category Networking
     */
     interface UDPSocketOpenInfo {
-        readable: ReadableStream<UDPMessage>;
+        readable: ReadableStream<UDPMessage<neko.NonSharedUint8Array>>;
         writable: WritableStream<UDPMessage>;
         localAddress: string;
         localPort: number;
@@ -1857,7 +1859,7 @@ declare global {
     * @category Networking
     */
     interface PipeSocketOpenInfo {
-        readable: ReadableStream<Uint8Array>;
+        readable: ReadableStream<neko.NonSharedUint8Array>;
         writable: WritableStream<Uint8Array>;
         localAddress: string;
         remoteAddress: string;
@@ -1938,7 +1940,7 @@ declare global {
          * The received messages: a string for a text message, a `Uint8Array` for a binary one.
          * Canceling it closes the connection.
          */
-        readable: ReadableStream<string | Uint8Array>;
+        readable: ReadableStream<string | neko.NonSharedUint8Array>;
         /**
          * Sends each chunk as one message: a string as text, anything else as binary. Closing or
          * aborting it closes the connection.
