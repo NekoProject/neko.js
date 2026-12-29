@@ -4,6 +4,17 @@ import { registerCloneable } from './cloneable.js';
 
 // 64 KiB (same size chrome slice theirs blob into Uint8array's)
 const POOL_SIZE = 65536;
+
+// A Blob with at most this many parts is not nested in another one, which takes its parts
+// instead. Structured clone is recursive, so it fails for Blobs that are nested too deep, and
+// a program that appends piece by piece now adds a level only once in so many pieces. Without
+// a limit, that program would take quadratic time, and new Blob([ blob, blob ]) in a loop
+// exponential memory.
+//
+// A slice is nested too if one of its parts is a view on a part of a buffer. writeBlob()
+// replaces such a view with a copy of its bytes, in each Blob that has it, so many Blobs with
+// the same slice would each keep a copy.
+const MAX_COPIED_PARTS = 64;
 const { isView } = ArrayBuffer;
 
 // For structured clone, which must not run user code: see cloneable.js.
@@ -31,25 +42,46 @@ let writeBlob;
 /** Make a Blob from the data of writeBlob(), or a File if that is `newTarget`. */
 const restoreBlob = (data, newTarget) => construct(Blob, [ kRestore, data ], newTarget);
 
+const isPartOfBuffer = part => isView(part) && part.byteLength !== part.buffer.byteLength;
+
+/**
+ * The parts of a Blob and of all Blobs in it. This is not recursive, because Blobs can be
+ * nested deeper than the call stack allows.
+ *
+ * @param {(Blob | Uint8Array)[]} parts
+ * @returns {IterableIterator<Uint8Array>}
+ */
+function * flattenParts (parts) {
+    const stack = [ parts.values() ];
+
+    while (stack.length) {
+        const { value: part, done } = stack.at(-1).next();
+
+        if (done) {
+            stack.pop();
+        } else if (isView(part)) {
+            yield part;
+        } else {
+            stack.push(getBlobParts(part).values());
+        }
+    }
+}
+
 /**
  * @param {(Blob | Uint8Array)[]} parts
  * @returns {AsyncIterableIterator<Uint8Array>}
  */
 async function * toIterator (parts) {
-    for (const part of parts) {
-        if (isView(part)) {
-            let position = part.byteOffset;
-            const end = part.byteOffset + part.byteLength;
+    for (const part of flattenParts(parts)) {
+        let position = part.byteOffset;
+        const end = part.byteOffset + part.byteLength;
 
-            while (position !== end) {
-                const size = Math.min(end - position, POOL_SIZE);
-                const chunk = new Uint8Array(part.buffer, position, size).slice();
+        while (position !== end) {
+            const size = Math.min(end - position, POOL_SIZE);
+            const chunk = new Uint8Array(part.buffer, position, size).slice();
 
-                position += chunk.byteLength;
-                yield chunk;
-            }
-        } else {
-            yield * part.stream();
+            position += chunk.byteLength;
+            yield chunk;
         }
     }
 }
@@ -128,12 +160,19 @@ class Blob {
                 // The standard has no SharedArrayBuffer here, but Node takes one.
                 part = new Uint8Array(element).slice();
             } else if (element instanceof Blob) {
+                if (element.#parts.length <= MAX_COPIED_PARTS && !element.#parts.some(isPartOfBuffer)) {
+                    this.#size += element.#size;
+                    this.#parts.push(...element.#parts);
+
+                    continue;
+                }
+
                 part = element;
             } else {
                 part = encoder.encode(`${element}`);
             }
 
-            const size = isView(part) ? part.byteLength : part.size;
+            const size = Blob.#sizeOf(part);
 
             // Avoid pushing empty parts into the array to better GC them
             if (size) {
@@ -255,56 +294,64 @@ class Blob {
      * @param {number} [end]
      * @param {string} [type]
      */
-    slice (start = 0, end = this.size, type = '') {
-        const { size } = this;
+    slice (start = 0, end = this.#size, type = '') {
+        const size = this.#size;
 
         start = toClampedInteger(start);
         end = toClampedInteger(end);
 
-        let relativeStart = start < 0 ? Math.max(size + start, 0) : Math.min(start, size);
-        let relativeEnd = end < 0 ? Math.max(size + end, 0) : Math.min(end, size);
-
+        const relativeStart = start < 0 ? Math.max(size + start, 0) : Math.min(start, size);
+        const relativeEnd = end < 0 ? Math.max(size + end, 0) : Math.min(end, size);
         const span = Math.max(relativeEnd - relativeStart, 0);
-        const parts = this.#parts;
-        const blobParts = [];
-        let added = 0;
-
-        for (const part of parts) {
-            // don't add the overflow to new blobParts
-            if (added >= span) {
-                break;
-            }
-
-            const size = isView(part) ? part.byteLength : part.size;
-
-            if (relativeStart && size <= relativeStart) {
-                // Skip the beginning and change the relative
-                // start & end position as we skip the unwanted parts
-                relativeStart -= size;
-                relativeEnd -= size;
-            } else {
-                let chunk;
-
-                if (isView(part)) {
-                    chunk = part.subarray(relativeStart, Math.min(size, relativeEnd));
-                    added += chunk.byteLength;
-                } else {
-                    chunk = part.slice(relativeStart, Math.min(size, relativeEnd));
-                    added += chunk.size;
-                }
-
-                relativeEnd -= size;
-                blobParts.push(chunk);
-                relativeStart = 0; // All next sequential parts should start at 0
-            }
-        }
-
         const blob = new Blob([], { type: `${type}` });
 
-        blob.#size = span;
-        blob.#parts = blobParts;
+        if (span) {
+            blob.#size = span;
+            blob.#parts = this.#partsBetween(relativeStart, relativeEnd);
+        }
 
         return blob;
+    }
+
+    // Blobs that are completely between them are kept as they are. Like flattenParts(), this
+    // must not be recursive.
+    #partsBetween (start, end) {
+        const result = [];
+        const stack = [ this.#parts.values() ];
+        let position = 0;
+
+        while (position < end) {
+            const { value: part, done } = stack.at(-1).next();
+
+            if (done) {
+                stack.pop();
+                continue;
+            }
+
+            const size = Blob.#sizeOf(part);
+            const from = Math.max(start - position, 0);
+            const to = Math.min(end - position, size);
+
+            if (from < size && to - from < size) {
+                if (!isView(part)) {
+                    stack.push(part.#parts.values());
+                    continue;
+                }
+
+                result.push(part.subarray(from, to));
+            } else if (from < size) {
+                result.push(part);
+            }
+
+            position += size;
+        }
+
+        return result;
+    }
+
+    // Not the size property of a Blob, which a subclass can replace.
+    static #sizeOf (part) {
+        return isView(part) ? part.byteLength : part.#size;
     }
 
     get [Symbol.toStringTag] () {
@@ -348,7 +395,7 @@ class Blob {
 
 registerCloneable(writeBlob, data => restoreBlob(data, Blob));
 
-export { getBlobParts, getFileInfo, setFileInfo, writeBlob, restoreBlob };
+export { flattenParts, getBlobParts, getFileInfo, setFileInfo, writeBlob, restoreBlob };
 
 Object.defineProperties(Blob.prototype, {
     size: { enumerable: true },

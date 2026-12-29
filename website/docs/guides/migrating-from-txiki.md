@@ -120,6 +120,8 @@ This includes the `boundary` of a form, so `new Response(await request.blob()).f
 
 As in Node.js, `structuredClone()` and `postMessage()` copy a `Blob` or `File` itself, without the properties your program added to it and without the fields of a subclass. In txiki.js the copy is a plain object that has only those. Send them next to the `Blob`: `postMessage({ blob, id: blob.id })`.
 
+As in Node.js, a `Blob` made from other ones contains their real bytes, also if a subclass overrides `stream()` or `slice()`. txiki.js calls these methods to read the inner `Blob`. To use what they return, read it first: `new Blob([ await new Response(part.stream()).bytes() ])`.
+
 ## FormData
 
 As in Node.js, a loop over the form gets a copy of each pair, so `pair[1] = 'new'` doesn't change the form. In txiki.js it does. Call `form.set(name, 'new')`.

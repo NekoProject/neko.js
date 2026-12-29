@@ -1,7 +1,7 @@
 import core from 'tjs:internal/core';
 import path from 'tjs:internal/path';
 
-import { getBlobParts } from './blob.js';
+import { flattenParts, getBlobParts } from './blob.js';
 import { defineEventAttribute, hasListeners, reportException } from './event-target';
 import { postMessageWithTransfer, DELIVER_ERROR, DELIVER_MESSAGE_ERROR } from './message-channel.js';
 import { getObjectURL } from './url.js';
@@ -13,21 +13,14 @@ function blobTextSync(blob) {
         return undefined;
     }
 
-    // Inner blobs share it, because a character can be split between two of them.
+    // One for all parts, because a character can be split between two of them.
     const decoder = new TextDecoder();
     const partsStr = [];
 
-    const decodeParts = blob => {
-        for (const part of getBlobParts(blob)) {
-            if (part instanceof Blob) {
-                decodeParts(part);
-            } else {
-                partsStr.push(decoder.decode(part, { stream: true }));
-            }
-        }
-    };
+    for (const part of flattenParts(getBlobParts(blob))) {
+        partsStr.push(decoder.decode(part, { stream: true }));
+    }
 
-    decodeParts(blob);
     partsStr.push(decoder.decode());
 
     return partsStr.join('');
