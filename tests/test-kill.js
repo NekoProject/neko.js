@@ -4,6 +4,7 @@ import path from 'tjs:path';
 
 const args = [
     tjs.exePath,
+    'run',
     path.join(import.meta.dirname, 'helpers', 'sleep.js')
 ];
 const proc = tjs.spawn(args, { stdout: 'ignore', stderr: 'ignore' });
