@@ -32,3 +32,7 @@ async function run(mode, inputs) {
 assert.eq(await run('concurrent', [ [ '', 'one' ], [ 'first: one\n', 'two' ] ]), 'first: one\nsecond: two\n');
 assert.eq(await run('release', [ [ 'waiting\n', 'one' ] ]), 'TypeError\nwaiting\nfirst: one\n');
 assert.eq(await run('cancel', [ [ 'waiting\n', 'one' ] ]), 'waiting\nfirst: one\n');
+assert.eq(
+    await run('cancelReader', [ [ 'locked: false\n', 'one' ] ]),
+    'locked: true\nlocked: false\nfirst: one\n'
+);

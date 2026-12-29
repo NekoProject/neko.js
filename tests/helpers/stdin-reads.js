@@ -47,6 +47,20 @@ const modes = {
         console.log(`first: ${await read(reader)}`);
         reader.releaseLock();
     },
+
+    async cancelReader() {
+        const cancelled = neko.stdin.getReader();
+
+        console.log(`locked: ${neko.stdin.locked}`);
+        await cancelled.cancel();
+        cancelled.releaseLock();
+        console.log(`locked: ${neko.stdin.locked}`);
+
+        const reader = neko.stdin.getReader();
+
+        console.log(`first: ${await read(reader)}`);
+        reader.releaseLock();
+    },
 };
 
 await modes[neko.args.at(-1)]();

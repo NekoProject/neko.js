@@ -27,13 +27,3 @@ for (const label of [ 'first', 'second' ]) {
 
     assert.eq(tjs.stderr.locked, false, `stderr should not be locked after ${label} releaseLock`);
 }
-
-// Test 3: stdin reader can be reused after cancel + releaseLock.
-// (Only testable when stdin is a pipe, which it is during test runs.)
-if (tjs.stdin.type === 'pipe') {
-    const reader = tjs.stdin.getReader();
-    assert.eq(tjs.stdin.locked, true, 'stdin should be locked after getReader');
-    await reader.cancel();
-    reader.releaseLock();
-    assert.eq(tjs.stdin.locked, false, 'stdin should not be locked after cancel + releaseLock');
-}
