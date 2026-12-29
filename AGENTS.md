@@ -86,19 +86,24 @@ BUILD_WITH_SQLITE=OFF make    # Disable SQLite (drops the neko:sqlite module; lo
 
 #### Size-optimized builds
 
-These flags shrink the binary; they are orthogonal to one another and can be combined.
+These flags shrink the binary. Choose either `BUILD_WITH_SMALL_COLD_CODE` or `MinSizeRel`; all others can be
+combined freely.
 
 ```bash
-BUILD_WITH_STRIP=ON make        # Strip the symbol table from the binary after linking
-BUILD_WITH_LTO=ON make          # Enable link-time optimization (slower link, smaller/faster binary)
-BUILD_WITH_GC_SECTIONS=ON make  # Per-function/data sections + linker dead-code stripping
-BUILDTYPE=MinSizeRel make       # Optimize for size instead of speed (-Os)
+BUILD_WITH_STRIP=ON make            # Strip the symbol table from the binary after linking
+BUILD_WITH_LTO=ON make              # Enable link-time optimization (slower link, usually faster, not always smaller)
+BUILD_WITH_GC_SECTIONS=ON make      # Per-function/data sections + linker dead-code stripping
+BUILD_WITH_SMALL_COLD_CODE=ON make  # -Os for SQLite, the networking libraries and most of src/ (with Release)
+BUILDTYPE=MinSizeRel make           # Optimize for size instead of speed (-Os)
 ```
 
 `BUILD_WITH_STRIP` runs `${CMAKE_STRIP}` as a post-build step (skipped when `CMAKE_STRIP` is
 unset, e.g. MSVC). `BUILD_WITH_LTO` falls back to a warning if the toolchain can't do IPO.
 `BUILD_WITH_GC_SECTIONS` maps to `-Wl,--gc-sections` (GNU/lld), `-Wl,-dead_strip` (Apple), or
 `/OPT:REF /OPT:ICF` (MSVC). `BUILDTYPE=MinSizeRel` is a standard CMake build type (no extra flag).
+`BUILD_WITH_SMALL_COLD_CODE` is what we release: JS runs as fast as without it, parsing URLs is about 6%
+slower and SQLite about 2%. With `MinSizeRel` it would only set two files back to `-O3`. Configuring fails
+with it on MSVC.
 
 ASAN and mimalloc are mutually exclusive. UBSAN is not supported on MSVC.
 
