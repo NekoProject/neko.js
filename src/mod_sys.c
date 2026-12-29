@@ -122,16 +122,6 @@ static JSValue tjs_isUndetachableArrayBuffer(JSContext *ctx, JSValue this_val, i
     return JS_NewBool(ctx, JS_IsUndetachableArrayBuffer(argv[0]) == 1);
 }
 
-static JSValue tjs_detachArrayBuffer(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    if (!tjs__check_buf_transfer(ctx, argv[0])) {
-        return JS_EXCEPTION;
-    }
-
-    JS_DetachArrayBuffer(ctx, argv[0]);
-
-    return JS_UNDEFINED;
-}
-
 static JSValue tjs_exepath(JSContext *ctx, JSValue this_val) {
     char buf[1024];
     size_t size = sizeof(buf);
@@ -213,7 +203,6 @@ static const JSCFunctionListEntry tjs_sys_funcs[] = {
     TJS_CFUNC_DEF("isArrayBuffer", 1, tjs_isArrayBuffer),
     TJS_CFUNC_DEF("isImmutableArrayBuffer", 1, tjs_isImmutableArrayBuffer),
     TJS_CFUNC_DEF("isUndetachableArrayBuffer", 1, tjs_isUndetachableArrayBuffer),
-    TJS_CFUNC_DEF("detachArrayBuffer", 1, tjs_detachArrayBuffer),
     TJS_CFUNC_MAGIC_DEF("stdoutPrint", 1, tjs_print, 0),
     TJS_CFUNC_MAGIC_DEF("stderrPrint", 1, tjs_print, 1),
     TJS_CGETSET_DEF("exePath", tjs_exepath, NULL),

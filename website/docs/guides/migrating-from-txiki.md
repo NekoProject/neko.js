@@ -167,6 +167,7 @@ As in Node.js:
 
 - Enumerable getters of the object itself are read, and the copy has the values they return. Getters of its class are not. What a getter throws is thrown by `structuredClone()` and `postMessage()`. In txiki.js, copying an object with an enumerable getter always fails.
 - `postMessage()` throws a `DataCloneError` for a value that can't be copied, as `structuredClone()` does. In txiki.js it throws a `TypeError`. Check `error.name === 'DataCloneError'`. For a value that is nested too deeply, `structuredClone()` throws a `RangeError`; in txiki.js it throws a `DataCloneError`.
+- `structuredClone()` throws a `DataCloneError` if an object is in the `transfer` list twice, as `postMessage()` does. In txiki.js, an `ArrayBuffer` can be listed twice. To remove duplicates, pass `[...new Set(list)]`.
 - Properties with a symbol as their key are not copied. Use a string.
 - The copy of a frozen array is not frozen. In txiki.js, the copy that `structuredClone()` makes can't be changed. Call `Object.freeze()` on the copy if you need that.
 - A `CryptoKey` is copied as a key, without the properties your program added to it. In txiki.js the copy is a plain object that has only those. Send them next to the key: `postMessage({ key, kid: key.kid })`.

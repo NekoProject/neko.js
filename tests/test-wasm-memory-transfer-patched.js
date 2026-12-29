@@ -27,6 +27,6 @@ port1.close();
 port2.close();
 
 assert.eq(replaced, 1, 'the native code got the buffer of the memory');
-assert.ok(error instanceof TypeError);
+assert.eq(error?.name, 'DataCloneError');
 assert.eq(buffer.detached, false);
 assert.eq(memory.buffer, buffer);

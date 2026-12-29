@@ -16,6 +16,13 @@ const listeningPorts = new Set();
 const DELIVER_MESSAGE_ERROR = 1;
 const DELIVER_ERROR = 2;
 
+/**
+ * structuredClone() with a transfer list.
+ *
+ * @type {(value: any, transfer: object[]) => any}
+ */
+let cloneWithTransfer;
+
 function normalizeTransfer(transferOrOptions) {
     if (Array.isArray(transferOrOptions)) {
         return transferOrOptions;
@@ -137,21 +144,15 @@ class MessagePort extends EventTarget {
         }
     }
 
-    // Post `message` on a native port handle, transferring the ports and ArrayBuffers
-    // in the transfer list. Shared by MessagePort.postMessage and the Worker channel.
-    // `sourcePort` (if any) cannot appear in its own transfer list.
-    static postMessageWithTransfer(handle, message, transferOrOptions, sourcePort) {
-        const transfer = normalizeTransfer(transferOrOptions);
+    // Check a transfer list and sort it into what the native side takes. `sourcePort` (if
+    // any) cannot appear in its own transfer list.
+    static #sortTransfer(transfer, sourcePort) {
         const ports = [];
         const portHandles = [];
         const buffers = [];
         const seen = new Set();
 
         for (const t of transfer) {
-            if (t === sourcePort) {
-                throw new DOMException('The source port cannot be transferred', 'DataCloneError');
-            }
-
             if (seen.has(t)) {
                 throw new DOMException('A transferable was listed more than once', 'DataCloneError');
             }
@@ -159,6 +160,10 @@ class MessagePort extends EventTarget {
             seen.add(t);
 
             if (t instanceof MessagePort) {
+                if (t === sourcePort) {
+                    throw new DOMException('The source port cannot be transferred', 'DataCloneError');
+                }
+
                 const h = t.#handle;
 
                 if (!h) {
@@ -185,6 +190,15 @@ class MessagePort extends EventTarget {
             }
         }
 
+        return { ports, portHandles, buffers };
+    }
+
+    // Post `message` on a native port handle, transferring the ports and ArrayBuffers
+    // in the transfer list. Shared by MessagePort.postMessage and the Worker channel.
+    static postMessageWithTransfer(handle, message, transferOrOptions, sourcePort) {
+        const transfer = normalizeTransfer(transferOrOptions);
+        const { ports, portHandles, buffers } = MessagePort.#sortTransfer(transfer, sourcePort);
+
         // The native side serializes first, so a clone failure throws before
         // anything is transferred. On success the transferred ports' underlying
         // handles have been neutered, so neuter the JS wrappers too.
@@ -193,6 +207,23 @@ class MessagePort extends EventTarget {
         for (const port of ports) {
             MessagePort.#detach(port);
         }
+    }
+
+    static {
+        cloneWithTransfer = (value, transfer) => {
+            const { ports, portHandles, buffers } = MessagePort.#sortTransfer(transfer, null);
+
+            try {
+                return core.structuredCloneWithTransfer(value, ports, portHandles, buffers);
+            } finally {
+                // Reading the copy can fail after the ports were transferred.
+                for (const port of ports) {
+                    if (port.#handle?.isTransferred()) {
+                        MessagePort.#detach(port);
+                    }
+                }
+            }
+        };
     }
 }
 
@@ -267,4 +298,11 @@ Object.defineProperty(globalThis, 'MessageChannel', {
     value: MessageChannel
 });
 
-export { MessagePort, MessageChannel, postMessageWithTransfer, DELIVER_MESSAGE_ERROR, DELIVER_ERROR };
+export {
+    MessagePort,
+    MessageChannel,
+    postMessageWithTransfer,
+    cloneWithTransfer,
+    DELIVER_MESSAGE_ERROR,
+    DELIVER_ERROR
+};

@@ -36,7 +36,7 @@ try {
 
     assert.throws(
         () => port1.postMessage(msg, [ extra, data.buffer, inner.port2 ]),
-        TypeError,
+        { name: 'DataCloneError' },
         'transfer of a buffer pinned during serialization is refused');
     assert.ok(p, 'the getter ran');
     assert.eq(data.buffer.detached, false, 'pinned buffer not detached');

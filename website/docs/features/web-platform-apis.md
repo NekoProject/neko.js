@@ -35,7 +35,7 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 | [setTimeout, setInterval](https://developer.mozilla.org/en-US/docs/Web/API/setTimeout) | As in Node.js, a delay below 1 ms or above 2147483647 ms counts as 1 ms |
 | [Storage API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Storage_API) | `localStorage` persists to SQLite at `$NEKO_HOME/localStorage.db`, or stays in memory when that file cannot be used; `sessionStorage` is in-memory |
 | [Streams API](https://developer.mozilla.org/en-US/docs/Web/API/Streams_API) | |
-| [structuredClone](https://developer.mozilla.org/en-US/docs/Web/API/structuredClone) | |
+| [structuredClone](https://developer.mozilla.org/en-US/docs/Web/API/structuredClone) | Transferables: `ArrayBuffer`, `MessagePort` |
 | [URL](https://developer.mozilla.org/en-US/docs/Web/API/URL) | |
 | [URLPattern](https://developer.mozilla.org/en-US/docs/Web/API/URLPattern) | |
 | [URLSearchParams](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams) | |

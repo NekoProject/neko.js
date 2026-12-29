@@ -362,11 +362,11 @@ int tjs_buf_ref_get(JSContext *ctx, JSValueConst obj, TJSBufferRef *ref) {
  * WebAssembly.Memory isn't immutable then, but JS must never detach it. */
 bool tjs__check_buf_transfer(JSContext *ctx, JSValueConst abuf) {
     if (JS_IsImmutableArrayBuffer(abuf) == 1) {
-        JS_ThrowTypeError(ctx, "Cannot transfer an immutable ArrayBuffer");
+        JS_ThrowDOMException(ctx, "DataCloneError", "Cannot transfer an immutable ArrayBuffer");
         return false;
     }
     if (JS_IsUndetachableArrayBuffer(abuf) == 1) {
-        JS_ThrowTypeError(ctx, "Cannot transfer the buffer of a WebAssembly.Memory");
+        JS_ThrowDOMException(ctx, "DataCloneError", "Cannot transfer the buffer of a WebAssembly.Memory");
         return false;
     }
     return true;
