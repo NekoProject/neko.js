@@ -381,7 +381,7 @@ import assert from 'tjs:assert';
     }
 }
 
-// 14. Error: ECDH deriveBits with length not multiple of 8
+// 14. Error: ECDH deriveBits with more bits than the secret has
 {
     const keyPairA = await crypto.subtle.generateKey(
         { name: 'ECDH', namedCurve: 'P-256' },
@@ -399,11 +399,11 @@ import assert from 'tjs:assert';
         await crypto.subtle.deriveBits(
             { name: 'ECDH', public: keyPairB.publicKey },
             keyPairA.privateKey,
-            100
+            257
         );
         assert.ok(false, 'should have thrown');
     } catch (e) {
-        assert.eq(e.name, 'OperationError', 'non-multiple of 8 throws OperationError');
+        assert.eq(e.name, 'OperationError', 'length beyond the secret throws OperationError');
     }
 }
 

@@ -15,6 +15,7 @@ import {
     toUint8Array,
     base64urlEncode,
     base64urlDecode,
+    leadingBits,
 } from './helpers.js';
 
 const curveByteSizes = { 'P-256': 32, 'P-384': 48, 'P-521': 66 };
@@ -178,10 +179,6 @@ export function ecdhDeriveBits(algorithm, baseKey, length, requiredUsage = 'deri
         return Promise.reject(new DOMException('Curve mismatch between keys', 'InvalidAccessError'));
     }
 
-    if (length !== null && length % 8 !== 0) {
-        return Promise.reject(new DOMException('length must be null or a multiple of 8', 'OperationError'));
-    }
-
     if (length === 0) {
         return Promise.resolve(new ArrayBuffer(0));
     }
@@ -200,13 +197,7 @@ export function ecdhDeriveBits(algorithm, baseKey, length, requiredUsage = 'deri
         if (err) {
             reject(new DOMException(err, 'OperationError'));
         } else {
-            const byteLength = length === null ? result.byteLength : length / 8;
-
-            if (byteLength < result.byteLength) {
-                resolve(result.buffer.slice(0, byteLength));
-            } else {
-                resolve(result.buffer);
-            }
+            resolve(leadingBits(result, length));
         }
     });
 

@@ -5,6 +5,7 @@ import {
     nativeX25519GetPublicKey,
     base64urlEncode,
     base64urlDecode,
+    leadingBits,
 } from './helpers.js';
 
 // OID 1.3.101.110 (id-X25519)
@@ -74,10 +75,6 @@ export function x25519DeriveBits(algorithm, baseKey, length, requiredUsage = 'de
         return Promise.reject(new DOMException('Public key algorithm mismatch', 'InvalidAccessError'));
     }
 
-    if (length !== null && length % 8 !== 0) {
-        return Promise.reject(new DOMException('length must be null or a multiple of 8', 'OperationError'));
-    }
-
     if (length === 0) {
         return Promise.resolve(new ArrayBuffer(0));
     }
@@ -92,13 +89,7 @@ export function x25519DeriveBits(algorithm, baseKey, length, requiredUsage = 'de
         if (err) {
             reject(new DOMException(err, 'OperationError'));
         } else {
-            const byteLength = length === null ? result.byteLength : length / 8;
-
-            if (byteLength < result.byteLength) {
-                resolve(result.buffer.slice(0, byteLength));
-            } else {
-                resolve(result.buffer);
-            }
+            resolve(leadingBits(result, length));
         }
     });
 

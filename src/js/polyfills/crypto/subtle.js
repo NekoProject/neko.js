@@ -206,7 +206,8 @@ export class SubtleCrypto {
             case 'HMAC': {
                 const hashName = normalizeHashAlgorithm(derivedKeyType.hash);
 
-                length = derivedKeyType.length || (hashBlockSizes[hashName] * 8);
+                length = normalizeLength(derivedKeyType.length) || (hashBlockSizes[hashName] * 8);
+                derivedKeyType.length = length;
                 break;
             }
 

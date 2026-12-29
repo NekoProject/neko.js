@@ -76,6 +76,20 @@ export function copyBufferSource(data) {
     return toUint8Array(data).slice();
 }
 
+// The first bits of a shared secret, or all of them for a length of null. The
+// result is made of whole bytes, and the bits it has too many are 0.
+export function leadingBits(secret, length) {
+    if (length === null) {
+        return secret.buffer;
+    }
+
+    const bytes = secret.slice(0, Math.ceil(length / 8));
+
+    bytes[bytes.length - 1] &= 0xff << (bytes.length * 8 - length);
+
+    return bytes.buffer;
+}
+
 export const curveAlgorithms = {
     'P-256': nativeEcGenerateKey.CURVE_P256,
     'P-384': nativeEcGenerateKey.CURVE_P384,
