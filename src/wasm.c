@@ -40,6 +40,9 @@
 #include "wasm_native.h"
 #include "wasm_runtime.h"
 
+/* WAMR has no header for it. */
+uint32 get_libc_wasi_export_apis(NativeSymbol **p_libc_wasi_apis);
+
 #define TJS__WASM_MAX_ARGS       32
 #define TJS__WASM_STACK_ARGS     32
 #define TJS__WASM_ERROR_BUF_SIZE 256
@@ -1985,10 +1988,9 @@ static bool tjs__wasm_has_number_types(const WASMFuncType *type) {
     return true;
 }
 
-/* Link each imported function to the JS function for it, or to WAMR's own one if there is
- * none and the instance has WASI. By position and not by name: a module can import the
- * same name twice with different types, and must not get WASI for the one that doesn't fit
- * the JS function. */
+/* Link each imported function to the JS function for it, or to the one of WASI that JS names.
+ * By position and not by name: a module can import the same name twice with different types,
+ * and must not get WASI for the one that doesn't fit the JS function. */
 static bool tjs__wasm_link_functions(JSContext *ctx,
                                      TJSWasmModule *m,
                                      TJSWasmInstance *inst,
@@ -2015,24 +2017,34 @@ static bool tjs__wasm_link_functions(JSContext *ctx,
         if (JS_IsException(func)) {
             return false;
         }
-        inst->import_funcs[j] = func;
+        inst->import_funcs[j] = JS_UNDEFINED;
         inst->import_func_count++;
 
-        if (!JS_IsUndefined(func)) {
+        if (JS_IsFunction(ctx, func)) {
+            inst->import_funcs[j] = func;
             import->func_ptr_linked =
                 tjs__wasm_has_number_types(import->func_type) ? tjs__wasm_import_trampoline : NULL;
             import->signature = NULL;
             import->attachment = import;
             import->call_conv_raw = true;
-        } else if (has_wasi) {
-            /* Both versions of WASI have the same functions in WAMR. */
+        } else if (has_wasi && JS_IsString(func)) {
+            const char *name = JS_ToCString(ctx, func);
+            JS_FreeValue(ctx, func);
+            if (!name) {
+                return false;
+            }
+            /* Both versions of WASI have the same functions in WAMR. One that the module
+             * declares with another type stays unlinked, and a call to it traps: Node.js
+             * creates such an instance, too. */
             import->func_ptr_linked = wasm_native_resolve_symbol("wasi_snapshot_preview1",
-                                                                 import->field_name,
+                                                                 name,
                                                                  import->func_type,
                                                                  &import->signature,
                                                                  &import->attachment,
                                                                  &import->call_conv_raw);
+            JS_FreeCString(ctx, name);
         } else {
+            JS_FreeValue(ctx, func);
             char msg[TJS__WASM_ERROR_BUF_SIZE];
             snprintf(msg,
                      sizeof(msg),
@@ -2454,8 +2466,8 @@ static bool tjs__wasm_run(JSContext *ctx, TJSWasmInstance *i, wasm_function_inst
 /*
  * buildInstance(module, funcs, globals, memory, tables, wasiOptions, wrappers)
  *
- * funcs has the JS function for each function import, by position, or undefined for one
- * that WASI has.
+ * funcs has the JS function for each function import, by position, or a string for one of
+ * WASI: its name in getWasiFunctionNames().
  *
  * globals has an entry for each global import, by position:
  *  - a native Global of exactly the declared type: shared if it's mutable, copied if not;
@@ -3402,6 +3414,26 @@ static JSValue tjs_wasm_runwasistart(JSContext *ctx, JSValue this_val, int argc,
     return tjs__wasm_throw(ctx, i, "_start failed");
 }
 
+/* getWasiFunctionNames(): what buildInstance can link. */
+static JSValue tjs_wasm_getwasifunctionnames(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    NativeSymbol *symbols;
+    uint32_t n = get_libc_wasi_export_apis(&symbols);
+
+    JSValue names = JS_NewArray(ctx);
+    if (JS_IsException(names)) {
+        return names;
+    }
+    for (uint32_t j = 0; j < n; j++) {
+        JSValue name = JS_NewString(ctx, symbols[j].symbol);
+        if (JS_IsException(name) || JS_DefinePropertyValueUint32(ctx, names, j, name, JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(ctx, names);
+            return JS_EXCEPTION;
+        }
+    }
+
+    return names;
+}
+
 static JSValue tjs_wasm_validate(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     const uint8_t *buf;
     size_t buf_len;
@@ -3453,6 +3485,7 @@ static const JSCFunctionListEntry tjs_wasm_funcs[] = {
     TJS_CFUNC_DEF("getMemoryBuffer", 1, tjs_wasm_getmemorybuffer),
     TJS_CFUNC_DEF("getModuleSource", 1, tjs_wasm_getmodulesource),
     TJS_CFUNC_DEF("getTableInfo", 2, tjs_wasm_gettableinfo),
+    TJS_CFUNC_DEF("getWasiFunctionNames", 0, tjs_wasm_getwasifunctionnames),
     TJS_CFUNC_DEF("growMemory", 2, tjs_wasm_growmemory),
     TJS_CFUNC_DEF("moduleExports", 1, tjs_wasm_moduleexports),
     TJS_CFUNC_DEF("moduleImports", 1, tjs_wasm_moduleimports),

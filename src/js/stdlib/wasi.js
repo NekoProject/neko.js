@@ -16,6 +16,8 @@ const SUPPORTED_WASI_VERSIONS = [ 'wasi_unstable', 'wasi_snapshot_preview1' ];
 // invoker closures; the real logic stays in the #private methods they call.
 const kWasiHooks = Symbol.for('tjs.wasi.hooks');
 
+const functionNames = wasm.getWasiFunctionNames();
+
 function validateFd(value, name) {
     if (value === undefined) {
         return undefined;
@@ -26,6 +28,16 @@ function validateFd(value, name) {
     }
 
     return value;
+}
+
+// Stands for a function that WAMR implements, which needs the instance that calls it.
+function newWasiFunction(name) {
+    return {
+        [name]() {
+            throw new Error(`${name}() can only be called by a WebAssembly instance ` +
+                'that has all its WASI functions from the same WASI object');
+        }
+    }[name];
 }
 
 export class WASI {
@@ -78,15 +90,21 @@ export class WASI {
             stderr: validateFd(options.stderr, 'stderr')
         };
 
-        // The import namespace WAMR sees is opaque (WASI functions are resolved
-        // internally). Its only content is a symbol-keyed hook table the
-        // polyfill uses to read our #private options and to drive postInstantiate.
-        this.#wasiImport = Object.freeze({
-            [kWasiHooks]: Object.freeze({
-                getOptions: () => this.#options,
-                postInstantiate: (instance, nativeInstance) => this.#postInstantiate(instance, nativeInstance),
-            }),
+        // What the polyfill uses to read our #private options and to drive postInstantiate.
+        const hooks = Object.freeze({
+            getOptions: () => this.#options,
+            postInstantiate: (instance, nativeInstance) => this.#postInstantiate(instance, nativeInstance),
         });
+
+        // The hooks are also here for start() of a module that imports none of the functions.
+        this.#wasiImport = { [kWasiHooks]: hooks };
+
+        for (const name of functionNames) {
+            const fn = newWasiFunction(name);
+
+            core.wasiFunctions.set(fn, { hooks, name });
+            this.#wasiImport[name] = fn;
+        }
     }
 
     get wasiImport() {

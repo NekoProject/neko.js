@@ -12,6 +12,13 @@ function getWasiHooks(ns) {
     return ns && typeof ns === 'object' ? ns[kWasiHooks] : undefined;
 }
 
+// The { hooks, name } of every function that tjs:wasi has put on a `wasiImport`. WAMR
+// implements them, so an import that gets one is linked by its name. Not a property of the
+// function, because a Proxy around it would have that as well and never be called.
+const wasiFunctions = new WeakMap();
+
+core.wasiFunctions = wasiFunctions;
+
 // The { instance, index } of every function that wraps one of a module: its native instance
 // and its index there. The native instance has the wrappers by index, so the same funcref
 // always reads back as the same wrapper, and a funcref to an exported function is the very
@@ -299,10 +306,10 @@ class Instance {
 
         // Validate and collect imports from importObject
         const moduleImports = Module.imports(module);
-        // Of the WASI object that the module has functions of. WAMR has those itself.
+        // Of the WASI object that the module has functions of.
         let wasiHooks;
         // By position among the function imports, because a module can import the same name
-        // twice. One of WASI has no entry.
+        // twice. One of WASI is its name there.
         const funcs = { __proto__: null };
         // Those that are functions of an instance already, which stay the same object for JS.
         // For any other one, this instance makes a new function.
@@ -312,7 +319,7 @@ class Instance {
         // from the first export on.
         let memory;
         // By position among the global imports, because a module can declare the same name
-        // twice. One that is skipped here has no entry.
+        // twice.
         const globalTypes = wasm.getGlobalImportTypes(nativeModule);
         const globals = { __proto__: null };
         // The Global that was passed, if it was one, for a module that exports it again.
@@ -337,18 +344,24 @@ class Instance {
             const value = ns[imp.name];
 
             if (imp.kind === 'function') {
-                const hooks = value === undefined ? getWasiHooks(ns) : undefined;
+                if (typeof value !== 'function') {
+                    throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name} is not a function`);
+                }
 
-                if (hooks) {
-                    wasiHooks ??= hooks;
-                } else if (typeof value === 'function') {
+                const wasiFunction = wasiFunctions.get(value);
+
+                wasiHooks ??= wasiFunction?.hooks;
+
+                // An instance has the options of one WASI object only. A function of another
+                // one must not run with those, so it is called like any other and throws.
+                if (wasiFunction && wasiFunction.hooks === wasiHooks) {
+                    funcs[funcIndex] = wasiFunction.name;
+                } else {
                     funcs[funcIndex] = value;
 
                     if (funcRefs.has(value)) {
                         wrappers[funcIndex] = value;
                     }
-                } else {
-                    throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name} is not a function`);
                 }
             } else if (imp.kind === 'global') {
                 globals[globalIndex] = resolveGlobalImport(value, globalTypes[globalIndex],

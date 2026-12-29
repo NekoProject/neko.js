@@ -75,17 +75,30 @@ declare module 'neko:wasi' {
         constructor(options: WASIOptions);
 
         /**
-         * The WASI functions, for the import object of `WebAssembly.Instance`. You can also
-         * replace some of them: `{ ...wasi.wasiImport, fd_write: myFunction }`.
+         * The WASI functions by name, for the import object of `WebAssembly.Instance`. A
+         * module gets only the functions that you pass, so you can leave some out or replace
+         * them:
+         *
+         * ```js
+         * const { path_open, ...wasiImport } = wasi.wasiImport;
+         *
+         * wasiImport.fd_write = myFunction;
+         * ```
+         *
+         * If the module imports a function that is not there, its instantiation throws a
+         * `LinkError`.
+         *
+         * Only WebAssembly instances can call these functions, and an instance can only use
+         * those of one `WASI` object. Any other call throws an `Error`.
          */
-        readonly wasiImport: object;
+        readonly wasiImport: Record<string, Function>;
 
         /**
          * Returns an import object with {@link WASI.wasiImport} under the name of the
          * {@link WASIOptions.version}. The module has to import that name, otherwise its
          * instantiation throws a `LinkError`.
          */
-        getImportObject(): Record<string, object>;
+        getImportObject(): Record<string, Record<string, Function>>;
 
         /**
          * Start the WASI instance, running its `_start` export.
