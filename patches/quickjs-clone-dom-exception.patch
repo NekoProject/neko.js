@@ -1,0 +1,134 @@
+Let JS_WriteObject() and JS_ReadObject() handle DOMExceptions, as the Web IDL standard
+describes and Node.js implements: `name`, `message` and `stack` are kept, other properties
+and the fields of a subclass are not. The copy of a subclass is a plain DOMException.
+
+As with other errors, a `stack` that is not a string is left out.
+
+The encoding of all other values is unchanged, and so is BC_VERSION.
+
+What a getter of the stack throws is kept, see quickjs-clone-getters.patch, which declares
+keep_exception.
+
+Upstream has the same limitation (f7a7f074).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..abe9f4c 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -38843,6 +38843,10 @@ static int JS_WriteBigInt(BCWriterState *s, JSValueConst obj)
+ 
+ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj);
+ 
++#define BC_TAG_DOM_EXCEPTION 0x84 /* not in upstream, so not next to its tags */
++
++static int JS_WriteDOMException(BCWriterState *s, JSValueConst obj);
++
+ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
+ {
+     JSFunctionBytecode *b = JS_VALUE_GET_PTR(obj);
+@@ -39242,6 +39246,9 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+                 bc_put_u8(s, BC_TAG_OBJECT_VALUE);
+                 ret = JS_WriteObjectRec(s, p->u.object_data);
+                 break;
++            case JS_CLASS_DOM_EXCEPTION:
++                ret = JS_WriteDOMException(s, obj);
++                break;
+             case JS_CLASS_MAP:
+                 bc_put_u8(s, BC_TAG_MAP);
+                 ret = JS_WriteMap(s, p->u.map_state);
+@@ -39749,6 +39756,7 @@ static JSValue JS_ReadBigInt(BCReaderState *s)
+ }
+ 
+ static JSValue JS_ReadObjectRec(BCReaderState *s);
++static JSValue JS_ReadDOMException(BCReaderState *s);
+ 
+ static int BC_add_object_ref1(BCReaderState *s, JSObject *p)
+ {
+@@ -40537,6 +40545,9 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
+     case BC_TAG_SET:
+         obj = JS_ReadSet(s);
+         break;
++    case BC_TAG_DOM_EXCEPTION:
++        obj = JS_ReadDOMException(s);
++        break;
+     case BC_TAG_SYMBOL:
+         {
+             JSAtom atom;
+@@ -63910,6 +63921,77 @@ JSValue JS_PRINTF_FORMAT_ATTR(3, 4) JS_ThrowDOMException(JSContext *ctx, const c
+     return JS_Throw(ctx, obj);
+ }
+ 
++static int JS_WriteDOMException(BCWriterState *s, JSValueConst obj)
++{
++    JSContext *ctx = s->ctx;
++    JSDOMExceptionData *d = JS_GetOpaque(obj, JS_CLASS_DOM_EXCEPTION);
++    JSValue stack;
++    bool has_stack;
++
++    /* an own property that the program can replace, unlike the name and message */
++    stack = JS_GetProperty(ctx, obj, JS_ATOM_stack);
++    if (JS_IsString(stack))
++        stack = JS_ToStringFree(ctx, stack); /* flatten a rope */
++    if (JS_IsException(stack)) {
++        s->keep_exception = true;
++        return -1;
++    }
++    has_stack = JS_IsString(stack);
++    bc_put_u8(s, BC_TAG_DOM_EXCEPTION);
++    JS_WriteString(s, JS_VALUE_GET_STRING(d->name));
++    JS_WriteString(s, JS_VALUE_GET_STRING(d->message));
++    bc_put_u8(s, has_stack);
++    if (has_stack)
++        JS_WriteString(s, JS_VALUE_GET_STRING(stack));
++    JS_FreeValue(ctx, stack);
++    return 0;
++}
++
++static JSValue JS_ReadDOMException(BCReaderState *s)
++{
++    JSContext *ctx = s->ctx;
++    JSDOMExceptionData *d;
++    JSValue obj;
++    JSString *str;
++    uint8_t has_stack;
++
++    obj = JS_NewObjectClass(ctx, JS_CLASS_DOM_EXCEPTION);
++    if (JS_IsException(obj))
++        return JS_EXCEPTION;
++    d = js_malloc(ctx, sizeof(*d));
++    if (!d)
++        goto fail;
++    d->name = JS_UNDEFINED;
++    d->message = JS_UNDEFINED;
++    d->code = -1;
++    JS_SetOpaqueInternal(obj, d);
++    if (BC_add_object_ref(s, obj))
++        goto fail;
++    str = JS_ReadString(s);
++    if (!str)
++        goto fail;
++    d->name = JS_MKPTR(JS_TAG_STRING, str);
++    str = JS_ReadString(s);
++    if (!str)
++        goto fail;
++    d->message = JS_MKPTR(JS_TAG_STRING, str);
++    if (bc_get_u8(s, &has_stack))
++        goto fail;
++    if (has_stack) {
++        str = JS_ReadString(s);
++        if (!str)
++            goto fail;
++        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_stack,
++                                   JS_MKPTR(JS_TAG_STRING, str),
++                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
++            goto fail;
++    }
++    return obj;
++ fail:
++    JS_FreeValue(ctx, obj);
++    return JS_EXCEPTION;
++}
++
+ int JS_AddIntrinsicDOMException(JSContext *ctx)
+ {
+     JSRuntime *rt = ctx->rt;
