@@ -10,6 +10,8 @@ import {
 } from './event-target.js';
 import { WeakObjects } from './weak-objects.js';
 
+const MAX_TIMEOUT = 2 ** 32 - 1;
+
 function defaultAbortReason() {
     return new DOMException('This operation was aborted', 'AbortError');
 }
@@ -151,7 +153,17 @@ class AbortSignal extends EventTarget {
         return signal;
     }
 
+    // Checks the delay as Node does. The standard converts it to a number first, and then
+    // allows fractions and up to 2 ** 53 - 1.
     static timeout(ms) {
+        if (typeof ms !== 'number') {
+            throw new TypeError('AbortSignal.timeout() takes a number of milliseconds.');
+        }
+
+        if (!Number.isInteger(ms) || ms < 0 || ms > MAX_TIMEOUT) {
+            throw new RangeError(`AbortSignal.timeout() takes an integer from 0 to ${MAX_TIMEOUT}, not ${ms}.`);
+        }
+
         const signal = new AbortSignal();
 
         const timer = core.setTimeout(() => {

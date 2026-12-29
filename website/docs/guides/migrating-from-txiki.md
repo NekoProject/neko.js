@@ -225,6 +225,8 @@ As in Node.js, `setTimeout()` and `setInterval()` wait for 1 ms if the delay is 
 
 `AbortSignal.timeout()` does not keep the program running. A program that waits for nothing else ends before the time is up. Use `setTimeout()` to wait.
 
+It also checks the delay, which has to be an integer from 0 to 4294967295 (about 50 days). Other numbers, such as `-1`, `0.5`, `NaN` and `Infinity`, throw a `RangeError`, and anything that is not a number throws a `TypeError`, also a string like `'5000'`. txiki.js accepts them all. Round a delay that you calculate, and if it can be negative, use `Math.max(0, delay)`. For no timeout at all, leave the signal out.
+
 ## Top-level await
 
 As in Node.js, a program exits with 13 and a warning if it ends while a top-level `await` is still waiting, because the rest of it never ran. txiki.js exits with 0. If such an `await` is there on purpose, call `neko.exit()` instead.
