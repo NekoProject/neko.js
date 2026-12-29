@@ -1,3 +1,5 @@
+/* global tjs */
+
 import { c } from './color.js';
 import { characterWidth, textWidth } from './width.js';
 
@@ -96,9 +98,12 @@ class ReadlineInterface {
     #lastCursorPos = 0;
     // Of the cursor on the terminal. The prompt starts in row 0.
     #position = { row: 0, column: 0 };
+    // What is before the line, from row 0 on: usually the prompt.
+    #beforeLine = '';
     // Where the line starts, after the prompt.
     #lineStart = { row: 0, column: 0 };
     #termWidth = 80;
+    #onResize = () => this.#followWidth();
     #killRing = [];
     #killRingIndex = 0;
     #yankLen = 0;
@@ -166,11 +171,8 @@ class ReadlineInterface {
         this.#onInterrupt = onInterrupt;
 
         if (this.#terminal) {
-            try {
-                this.#termWidth = output.width || 80;
-            } catch {
-                this.#termWidth = 80;
-            }
+            this.#followWidth();
+            tjs.addSignalListener('SIGWINCH', this.#onResize);
         }
 
         this.#startReadLoop();
@@ -252,8 +254,8 @@ class ReadlineInterface {
             this.#moveTo({ row: 0, column: 0 });
         }
 
-        this.#puts('\r\x1b[J');
         this.#startLine();
+        this.#puts(`\r${this.#eraseRest}`);
     }
 
     moveCursor(dx) {
@@ -318,6 +320,7 @@ class ReadlineInterface {
         }
 
         if (this.#terminal) {
+            this.#followWidth();
             this.#printPrompt();
             this.#prompted = true;
             this.#update();
@@ -383,10 +386,19 @@ class ReadlineInterface {
         this.#puts(styled);
     }
 
+    // Erases what is at the cursor and after it.
+    get #eraseRest() {
+        // Not from the first column. That would also make the row above end there, so terminals no
+        // longer join the two when they get wider. And in the top left corner, tmux takes it for
+        // clearing the screen and keeps the old rows in its history.
+        return this.#position.column === 0 ? ' \x1b[J\x08' : '\x1b[J';
+    }
+
     // --- Private: Display ---
 
     #startLine() {
         this.#position = { row: 0, column: 0 };
+        this.#beforeLine = '';
         this.#lineStart = this.#position;
         this.#lastLine = '';
         this.#lastCursorPos = 0;
@@ -413,6 +425,7 @@ class ReadlineInterface {
             }
 
             text = lastRow;
+            this.#beforeLine += text;
         }
 
         this.#position = advance(this.#position, c.strip(text), this.#termWidth);
@@ -430,6 +443,53 @@ class ReadlineInterface {
             : advance(this.#position, line.substring(this.#lastCursorPos, index), this.#termWidth);
 
         return column === this.#termWidth ? { row: row + 1, column: 0 } : { row, column };
+    }
+
+    // Draws the line again if the terminal has another width than before.
+    #followWidth() {
+        let width;
+
+        try {
+            width = this.#output.width || 80;
+        } catch {
+            // Not a terminal, or no longer.
+            return;
+        }
+
+        if (width === this.#termWidth) {
+            return;
+        }
+
+        const start = { row: 0, column: 0 };
+        const beforeLine = this.#beforeLine;
+        const before = c.strip(beforeLine);
+        const line = this.#lastLine;
+        const fillsRow = text => advance(start, before + text, this.#termWidth).column === this.#termWidth;
+        let cursor = this.#lastCursorPos;
+
+        // After a full row the cursor is in the next one, which is already behind a line break.
+        if (line[cursor] === '\n' && fillsRow(line.substring(0, cursor))) {
+            cursor++;
+        }
+
+        // #print() writes a space after text that ends with a full row.
+        const [ next = '' ] = line.substring(cursor) + (fillsRow(line) ? ' ' : '');
+
+        // Most terminals wrap their rows again for the new width. The cursor stays on its character,
+        // or after the last one, also if the row is full.
+        this.#lineStart = advance(start, before, width);
+        this.#position = advance(this.#lineStart, line.substring(0, cursor), width);
+        this.#termWidth = width;
+
+        if (next && next !== '\n' && advance(this.#position, next, width).row > this.#position.row) {
+            this.#position = { row: this.#position.row + 1, column: 0 };
+        }
+
+        if (this.#prompted) {
+            this.clearLine();
+            this.#printPrompt(beforeLine);
+            this.#update();
+        }
     }
 
     #colorizeLine(line) {
@@ -458,7 +518,7 @@ class ReadlineInterface {
 
             // Erases before writing, because a wide character that doesn't fit into a row skips its
             // last column.
-            this.#print(text, `\x1b[J${this.#colorizeLine(text)}`);
+            this.#print(text, `${this.#eraseRest}${this.#colorizeLine(text)}`);
             this.#lastLine = line;
             this.#lastCursorPos = line.length;
         }
@@ -471,6 +531,7 @@ class ReadlineInterface {
 
     #printPrompt(prompt = this.#prompt) {
         this.#startLine();
+        this.#beforeLine = prompt;
         this.#print(c.strip(prompt), prompt);
         this.#lineStart = this.#position;
     }
@@ -1327,6 +1388,8 @@ class ReadlineInterface {
         this.#reader.releaseLock();
 
         if (this.#terminal) {
+            tjs.removeSignalListener('SIGWINCH', this.#onResize);
+
             try {
                 this.#input.setRawMode(false);
             } catch {
@@ -1383,6 +1446,9 @@ class ReadlineInterface {
 
                 break;
             }
+
+            // The keys can arrive before the signal.
+            this.#followWidth();
 
             for (let i = 0; i < value.byteLength && !this.#inputEnded; i++) {
                 this.#handleByte(value[i]);

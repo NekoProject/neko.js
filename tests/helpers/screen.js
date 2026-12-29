@@ -9,6 +9,8 @@ const combining = /[\p{Mn}\u200d]/u;
 export class Screen {
     #columns;
     #rows = [ [] ];
+    // The rows that continue the one above, because it was full.
+    #continued = new Set();
     #row = 0;
     #column = 0;
     // Whether the last column was written. Only the next character moves to the next row then.
@@ -24,7 +26,7 @@ export class Screen {
         this.output = new WritableStream({
             write: chunk => this.#write(decoder.decode(chunk, { stream: true })),
         });
-        Object.defineProperty(this.output, 'width', { value: columns });
+        Object.defineProperty(this.output, 'width', { get: () => this.#columns });
     }
 
     /**
@@ -48,6 +50,61 @@ export class Screen {
 
     get cursor() {
         return { row: this.#row, column: this.#column };
+    }
+
+    /**
+     * Changes the width and wraps the rows again, as tmux and most other terminals do. The cursor
+     * stays on its character.
+     */
+    resize(columns) {
+        const rows = [];
+        let cursor;
+
+        this.#rows.forEach((row, i) => {
+            if (!this.#continued.has(i)) {
+                rows.push([]);
+            }
+
+            if (i === this.#row) {
+                cursor = { line: rows.length - 1, index: rows.at(-1).length + this.#column + this.#wrapPending };
+            }
+
+            rows.at(-1).push(...row);
+        });
+
+        this.#columns = columns;
+        this.#rows = [];
+        this.#continued.clear();
+
+        rows.forEach((cells, line) => {
+            this.#rows.push([]);
+
+            cells.forEach((cell, index) => {
+                // The second column of a wide character is an empty string.
+                const width = cells[index + 1] === '' ? 2 : 1;
+
+                if (cell !== '' && this.#rows.at(-1).length + width > columns) {
+                    this.#continued.add(this.#rows.length);
+                    this.#rows.push([]);
+                }
+
+                if (cursor.line === line && cursor.index === index) {
+                    this.#row = this.#rows.length - 1;
+                    this.#column = this.#rows.at(-1).length;
+                    this.#wrapPending = false;
+                }
+
+                this.#rows.at(-1).push(cell);
+            });
+
+            if (cursor.line === line && cursor.index >= cells.length) {
+                const column = this.#rows.at(-1).length + cursor.index - cells.length;
+
+                this.#row = this.#rows.length - 1;
+                this.#column = Math.min(column, columns - 1);
+                this.#wrapPending = column >= columns;
+            }
+        });
     }
 
     #moveTo(row, column) {
@@ -76,6 +133,7 @@ export class Screen {
         // A wide character leaves the last column as it is if it doesn't fit.
         if (this.#wrapPending || this.#column + width > this.#columns) {
             this.#moveTo(this.#row + 1, 0);
+            this.#continued.add(this.#row);
         }
 
         this.#rows[this.#row].splice(this.#column, width, character, ...Array(width - 1).fill(''));
@@ -102,6 +160,16 @@ export class Screen {
             } else if (command === 'D') {
                 this.#moveTo(this.#row, this.#column - n);
             } else if (command === 'J') {
+                if (this.#row === 0 && this.#column === 0) {
+                    throw new Error('tmux would keep the erased rows in its history');
+                }
+
+                for (const row of this.#continued) {
+                    if (row > this.#row || (row === this.#row && this.#column === 0)) {
+                        this.#continued.delete(row);
+                    }
+                }
+
                 this.#rows.length = this.#row + 1;
                 this.#rows[this.#row].length = Math.min(this.#rows[this.#row].length, this.#column);
             } else if (command === 'm') {

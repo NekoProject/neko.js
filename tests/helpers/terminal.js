@@ -23,7 +23,7 @@ if (!canUseTerminal) {
 }
 
 /**
- * Runs neko on a terminal of its own, which has 80 columns.
+ * Runs neko on a terminal of its own, which has 80 columns at first.
  */
 export class TerminalProcess {
     #proc;
@@ -99,6 +99,10 @@ export class TerminalProcess {
 
     async type(keys) {
         await this.#writer.write(new TextEncoder().encode(keys));
+    }
+
+    async resize(columns) {
+        await this.type(`\x1b[8;24;${columns}t`);
     }
 
     /**

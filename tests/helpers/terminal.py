@@ -1,22 +1,30 @@
 """Runs a command on a new terminal, which is connected to the stdin and stdout of this script.
 
-The terminal is closed when stdin ends. Exits with the status of the command.
+It has 80 columns, until stdin contains ESC [ 8 ; rows ; columns t, which is how programs ask a
+terminal for another size. The terminal is closed when stdin ends. Exits with the status of the
+command.
 """
 
 import fcntl
 import os
 import pty
+import re
 import select
 import signal
 import struct
 import sys
 import termios
 
+
+def set_size(fd, rows, columns):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
+
+
 pid, terminal = pty.fork()
 
 if pid == 0:
     # Before the command starts, which may ask for the size right away.
-    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+    set_size(0, 24, 80)
     os.execvp(sys.argv[1], sys.argv[1:])
 
 inputs = [terminal, 0]
@@ -33,7 +41,13 @@ while terminal in inputs:
         if fd == terminal and data:
             os.write(1, data)
         elif data:
-            os.write(terminal, data)
+            for part in re.split(rb'(\x1b\[8;\d+;\d+t)', data):
+                size = re.fullmatch(rb'\x1b\[8;(\d+);(\d+)t', part)
+
+                if size:
+                    set_size(terminal, int(size[1]), int(size[2]))
+                elif part:
+                    os.write(terminal, part)
         else:
             inputs.remove(fd)
 
