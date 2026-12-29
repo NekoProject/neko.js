@@ -2445,7 +2445,7 @@ extern "C"
         tinfl_bit_buf_t bit_buf;
         const mz_uint8 *pIn_buf_cur = pIn_buf_next, *const pIn_buf_end = pIn_buf_next + *pIn_buf_size;
         mz_uint8 *pOut_buf_cur = pOut_buf_next, *const pOut_buf_end = pOut_buf_next ? pOut_buf_next + *pOut_buf_size : NULL;
-        size_t out_buf_size_mask = (decomp_flags & TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF) ? (size_t)-1 : ((pOut_buf_next - pOut_buf_start) + *pOut_buf_size) - 1, dist_from_out_buf_start;
+        size_t out_buf_size_mask = (decomp_flags & TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF) ? (size_t)-1 : ((pOut_buf_next - pOut_buf_start) + *pOut_buf_size) - 1, dist_from_out_buf_start, dict_size;
 
         /* Ensure the output buffer's size is a power of 2, unless the output buffer is large enough to hold the entire output file (in which case it doesn't matter). */
         if (((out_buf_size_mask + 1) & out_buf_size_mask) || (pOut_buf_next < pOut_buf_start))
@@ -2467,10 +2467,12 @@ extern "C"
         counter = r->m_counter;
         num_extra = r->m_num_extra;
         dist_from_out_buf_start = r->m_dist_from_out_buf_start;
+        dict_size = r->m_dict_size;
         TINFL_CR_BEGIN
 
         bit_buf = num_bits = dist = counter = num_extra = r->m_zhdr0 = r->m_zhdr1 = 0;
         r->m_z_adler32 = r->m_check_adler32 = 1;
+        dict_size = 0;
         if (decomp_flags & TINFL_FLAG_PARSE_ZLIB_HEADER)
         {
             TINFL_GET_BYTE(1, r->m_zhdr0);
@@ -2749,6 +2751,11 @@ extern "C"
                     if ((counter &= 511) == 256)
                         break;
 
+                    if (counter > 285)
+                    {
+                        TINFL_CR_RETURN_FOREVER(12, TINFL_STATUS_FAILED);
+                    }
+
                     num_extra = s_length_extra[counter - 257];
                     counter = s_length_base[counter - 257];
                     if (num_extra)
@@ -2769,7 +2776,8 @@ extern "C"
                     }
 
                     dist_from_out_buf_start = pOut_buf_cur - pOut_buf_start;
-                    if ((dist == 0 || dist > dist_from_out_buf_start || dist_from_out_buf_start == 0) && (decomp_flags & TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF))
+                    /* In a wrapping buffer, dist can also reach the part behind pOut_buf_cur, which may never have been written. */
+                    if (dist == 0 || dist > ((decomp_flags & TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF) ? dist_from_out_buf_start : dict_size + (size_t)(pOut_buf_cur - pOut_buf_next)))
                     {
                         TINFL_CR_RETURN_FOREVER(37, TINFL_STATUS_FAILED);
                     }
@@ -2880,6 +2888,7 @@ extern "C"
         r->m_counter = counter;
         r->m_num_extra = num_extra;
         r->m_dist_from_out_buf_start = dist_from_out_buf_start;
+        r->m_dict_size = MZ_MIN(dict_size + (size_t)(pOut_buf_cur - pOut_buf_next), (size_t)TINFL_LZ_DICT_SIZE);
         *pIn_buf_size = pIn_buf_cur - pIn_buf_next;
         *pOut_buf_size = pOut_buf_cur - pOut_buf_next;
         if ((decomp_flags & (TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_COMPUTE_ADLER32)) && (status >= 0))
