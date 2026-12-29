@@ -28,7 +28,8 @@ import core from 'tjs:internal/core';
 
 const FunctionPrototypeBind = (func, thisArg, ...args) => func.bind(thisArg, ...args);
 const StringPrototypeCharCodeAt = (str, i) => str.charCodeAt(i);
-const StringPrototypeIndexOf = (str, c) => str.indexOf(c);
+const StringPrototypeIncludes = (str, c) => str.includes(c);
+const StringPrototypeIndexOf = (str, c, i) => str.indexOf(c, i);
 const StringPrototypeLastIndexOf = (str, c) => str.lastIndexOf(c);
 const StringPrototypeReplace = (str, regexp, val) => str.replace(regexp, val);
 const StringPrototypeSlice = (str, i, j) => str.slice(i, j);
@@ -37,7 +38,7 @@ const StringPrototypeToLowerCase = str => str.toLowerCase();
 // Constants
 
 const CHAR_UPPERCASE_A = 65;
-const CHAR_LOWERCASE_A = 95;
+const CHAR_LOWERCASE_A = 97;
 const CHAR_UPPERCASE_Z = 90;
 const CHAR_LOWERCASE_Z = 122;
 const CHAR_DOT = 46;
@@ -406,6 +407,23 @@ const win32 = {
     if (tail.length > 0 &&
         isPathSeparator(StringPrototypeCharCodeAt(path, len - 1)))
       tail += '\\';
+    if (!isAbsolute && device === undefined && StringPrototypeIncludes(path, ':')) {
+      // If the original path was not absolute and if we have not been able to
+      // resolve it relative to a particular device, we need to ensure that the
+      // `tail` has not become something that Windows might interpret as an
+      // absolute path. See CVE-2024-36139.
+      if (tail.length >= 2 &&
+          isWindowsDeviceRoot(StringPrototypeCharCodeAt(tail, 0)) &&
+          StringPrototypeCharCodeAt(tail, 1) === CHAR_COLON) {
+        return `.\\${tail}`;
+      }
+      let index = StringPrototypeIndexOf(path, ':');
+      do {
+        if (index === len - 1 || isPathSeparator(StringPrototypeCharCodeAt(path, index + 1))) {
+          return `.\\${tail}`;
+        }
+      } while ((index = StringPrototypeIndexOf(path, ':', index + 1)) !== -1);
+    }
     if (device === undefined) {
       return isAbsolute ? `\\${tail}` : tail;
     }

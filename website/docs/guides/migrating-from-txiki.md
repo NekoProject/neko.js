@@ -29,6 +29,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [Workers](#workers)
 - [SQLite](#sqlite)
 - [Files](#files)
+- [`neko:path`](#paths)
 - [Child processes](#child-processes)
 - [`neko:readline`](#readline)
 - [FFI](#ffi)
@@ -266,6 +267,12 @@ A `bigint` parameter that doesn't fit in 64 bits throws a `TypeError`; txiki.js 
 As in Node.js, `neko.open()` rejects with a `TypeError` for the flag `x` without `w` or `a`. txiki.js opens the file if it exists. To create a new file, use `wx`; to open one that exists, leave out the `x`.
 
 A path with a null byte (`\0`) is refused with a `TypeError`, by the file functions as in Node.js, and also by `neko.watch()`, `neko.chdir()`, `new Database()` and the `preopens` of a `WASI` object. txiki.js ignores the null byte and what follows it, so writing to `uploads/x.html\0.png` creates `uploads/x.html`.
+
+## Paths
+
+On Windows, `join()` and `normalize()` of [`neko:path`](/docs/api/neko-path) keep a relative path relative, as in Node.js: `normalize('./C:/Users')` returns `.\C:\Users`. txiki.js returns the absolute path `C:\Users`, so a file name from a request can lead out of the directory you serve. Don't remove the `.\` at the start of the result.
+
+Only letters name a drive. In txiki.js, `isAbsolute('_:/x')` is `true` too.
 
 ## Child processes
 
