@@ -115,7 +115,7 @@ typedef struct TJSHttpRequest {
     struct list_head pending_writes;
 } TJSHttpRequest;
 
-/* Once close() was called, the client has this long to take the next frame, or it is
+/* Once either side closes, the client has this long to take the next frame, or it is
  * cut off: one that stopped reading could keep the connection forever. */
 #define TJS_WS_CLOSE_STALL_SECS 15
 
@@ -972,12 +972,27 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             return 0;
         }
 
-        case LWS_CALLBACK_WS_PEER_INITIATED_CLOSE:
+        case LWS_CALLBACK_WS_PEER_INITIATED_CLOSE: {
+            TJSWsConnection *ws = (TJSWsConnection *) lws_wsi_user(wsi);
+            if (!ws) {
+                return 0;
+            }
+
+            tjs__ws_close_receive(&ws->closing, in, len);
+            /* A closed server handles no writeable callbacks, which the answer would wait for. */
+            if (!s->closed) {
+                ws->closing.started = true;
+                lws_ws_hold_close_answer(wsi, 1);
+                lws_set_timeout(wsi, PENDING_TIMEOUT_USER_OK, TJS_WS_CLOSE_STALL_SECS);
+            }
+            return 0;
+        }
+
         case LWS_CALLBACK_WS_PEER_CLOSE_ACK: {
             TJSWsConnection *ws = (TJSWsConnection *) lws_wsi_user(wsi);
             /* An answer to a close that lws started, for the client broke the
              * protocol, does not make it a clean one. */
-            if (ws && (reason == LWS_CALLBACK_WS_PEER_INITIATED_CLOSE || ws->closing.sent)) {
+            if (ws && ws->closing.sent) {
                 tjs__ws_close_receive(&ws->closing, in, len);
             }
             return 0;

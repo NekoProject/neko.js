@@ -42,6 +42,10 @@ class WebSocketError extends DOMException {
     }
 }
 
+function closedError() {
+    return new DOMException('WebSocket closed', 'InvalidStateError');
+}
+
 function extractCloseInfo(reason) {
     if (reason instanceof WebSocketError) {
         return {
@@ -134,7 +138,7 @@ class WebSocketStream {
             },
             write(chunk) {
                 if (ws.readyState !== WebSocket.OPEN) {
-                    throw new TypeError('WebSocket is not open');
+                    throw closedError();
                 }
 
                 ws.send(chunk);
@@ -257,7 +261,7 @@ class WebSocketStream {
                 }
 
                 try {
-                    writableController.error(new DOMException('WebSocket closed', 'InvalidStateError'));
+                    writableController.error(closedError());
                 } catch (_) {
                     // Already closed or errored.
                 }

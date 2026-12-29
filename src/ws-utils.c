@@ -105,7 +105,7 @@ uint64_t tjs__ws_queue_bytes(struct list_head *queue) {
 void tjs__ws_close_start(TJSWsClose *close, int code, const char *reason, size_t len) {
     close->started = true;
     if (close->received) {
-        /* Too late: lws is answering the peer, and what that said is to be reported. */
+        /* Too late: lws answers with what the peer said, and that is to be reported. */
         return;
     }
 
@@ -127,6 +127,11 @@ int tjs__ws_close_send(TJSWsClose *close, struct lws *wsi) {
     /* lws may say that it is writable again while it waits for the answer. To ask
      * for the close once more would end the wait. */
     if (close->sent) {
+        return 0;
+    }
+
+    if (close->received) {
+        lws_ws_hold_close_answer(wsi, 0);
         return 0;
     }
 

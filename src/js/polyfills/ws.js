@@ -191,6 +191,13 @@ class WebSocket extends EventTarget {
             this.dispatchEvent(new ErrorEvent('error', { message: reason || '' }));
         };
 
+        // The peer's Close frame came. It is answered once the messages are sent.
+        ws.onclosing = () => {
+            if (this.#readyState === WebSocket.OPEN) {
+                this.#startClosing(kNoCode, '');
+            }
+        };
+
         ws.onclose = (code, reason, wasClean) => {
             this.#readyState = WebSocket.CLOSED;
             this.dispatchEvent(new CloseEvent('close', { code, reason, wasClean }));
@@ -306,9 +313,11 @@ class WebSocket extends EventTarget {
             throw new SyntaxError('Invalid reason value');
         }
 
-        this.#readyState = WebSocket.CLOSING;
+        this.#startClosing(code ?? (reason === '' ? kNoCode : 1000), reason);
+    }
 
-        const closeArgs = [ code ?? (reason === '' ? kNoCode : 1000), reason ];
+    #startClosing(...closeArgs) {
+        this.#readyState = WebSocket.CLOSING;
 
         if (this.#waiting.length > 0) {
             this.#closeArgs = closeArgs;

@@ -3,11 +3,15 @@
 //
 // peer has
 //   next()               the next frame { opcode, payload } it gets, or null once the connection ended
+//   rest()               all messages until the connection ends: strings, Uint8Arrays, and { code, reason }
+//                        for a Close frame
 //   send(opcode, bytes)  sends a frame
 //   close()              closes the connection without a Close frame
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+
+const CONTINUATION = 0;
 
 export const TEXT = 1;
 export const BINARY = 2;
@@ -109,6 +113,24 @@ class Peer {
         const payload = await this.#take(length);
 
         return payload && { opcode: start[0] & 0x0f, payload: payload.map((byte, i) => byte ^ mask[i & 3]) };
+    }
+
+    async rest() {
+        const messages = [];
+
+        for (let frame; (frame = await this.next());) {
+            if (frame.opcode === CONTINUATION) {
+                messages.at(-1).parts.push(frame.payload);
+            } else {
+                messages.push({ frame, parts: [ frame.payload ] });
+            }
+        }
+
+        return Promise.all(messages.map(async ({ frame, parts }) => {
+            const blob = new Blob(parts);
+
+            return frame.opcode === TEXT ? blob.text() : frame.opcode === BINARY ? blob.bytes() : parseClose(frame);
+        }));
     }
 
     send(opcode, bytes = []) {

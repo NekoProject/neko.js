@@ -48,9 +48,11 @@ void tjs__ws_queue_free(JSRuntime *rt, struct list_head *queue);
 
 #define TJS_WS_CLOSE_REASON_MAX 123
 
-/* The closing handshake. Our Close frame goes after all messages in the queue. */
+/* The closing handshake. Our Close frame goes after all messages in the queue, also
+ * when it is the answer to the peer's: for that, hold the answer with
+ * lws_ws_hold_close_answer() when the peer's frame comes. */
 typedef struct {
-    bool started;  /* close() was called */
+    bool started;  /* the queue gets no more messages */
     bool sent;     /* lws has our Close frame */
     bool received; /* the peer's Close frame came, whoever was first */
     /* Of the peer's frame once that came, of ours until then. */
@@ -61,8 +63,9 @@ typedef struct {
 
 /* Keeps what the Close frame is to say. A reason that is too long is cut. */
 void tjs__ws_close_start(TJSWsClose *close, int code, const char *reason, size_t len);
-/* Has lws send the frame and wait for the peer's answer. To be called when the
- * connection is writable, the callback then has to return the result to lws. */
+/* Has lws send the frame and wait for the peer's answer, or answer the peer's frame if
+ * that came first. To be called when the connection is writable and the queue is empty,
+ * the callback then has to return the result to lws. */
 int tjs__ws_close_send(TJSWsClose *close, struct lws *wsi);
 /* Keeps what the peer's Close frame says. */
 void tjs__ws_close_receive(TJSWsClose *close, const uint8_t *payload, size_t len);

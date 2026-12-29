@@ -140,6 +140,8 @@ The `message` handler gets a string for a text message and an `ArrayBuffer` for 
 
 The `close` handler gets the code and the reason that the client's Close frame has, also when it is the answer to `ws.close()`. The code is `1005` if the frame has none, and `1006` if the connection ended without a Close frame.
 
+If the client closes first, it still gets the messages that you sent before its Close frame came, and the `close` handler runs after that. What you send later is dropped. A client that takes none of them for 15 seconds is cut off.
+
 WebSockets use HTTP/1.1. A server with `tls` offers it next to HTTP/2, and a client opens a connection of its own for a WebSocket, so there is nothing to configure, unless you set [`tls.alpn`](#http2) to a list without `http/1.1`: clients can't open a WebSocket then.
 
 ## HTTPS

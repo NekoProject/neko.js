@@ -29,7 +29,14 @@
 
 #include <string.h>
 
-enum { WS_CALLBACK_CLOSE = 0, WS_CALLBACK_ERROR, WS_CALLBACK_MESSAGE, WS_CALLBACK_OPEN, WS_CALLBACK_MAX };
+enum {
+    WS_CALLBACK_CLOSE = 0,
+    WS_CALLBACK_CLOSING,
+    WS_CALLBACK_ERROR,
+    WS_CALLBACK_MESSAGE,
+    WS_CALLBACK_OPEN,
+    WS_CALLBACK_MAX
+};
 
 #define TJS_LWS_PROTOCOL_NAME "tjs-ws"
 
@@ -263,6 +270,10 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
 
         case LWS_CALLBACK_WS_PEER_INITIATED_CLOSE: {
             tjs__ws_close_receive(&w->closing, in, len);
+            /* JS calls close() once we have all of its messages, which may take a while
+             * for a Blob. */
+            lws_ws_hold_close_answer(wsi, 1);
+            maybe_call_callback(w, WS_CALLBACK_CLOSING, 0, NULL);
             /* Return 0 to let lws answer it and then close the connection. */
             return 0;
         }
@@ -598,6 +609,7 @@ static const JSCFunctionListEntry tjs_ws_proto_funcs[] = {
     JS_CGETSET_DEF("bufferedAmount", tjs_ws_bufferedamount_get, NULL),
     JS_CGETSET_DEF("extensions", tjs_ws_extensions_get, NULL),
     JS_CGETSET_MAGIC_DEF("onclose", tjs_ws_callback_get, tjs_ws_callback_set, WS_CALLBACK_CLOSE),
+    JS_CGETSET_MAGIC_DEF("onclosing", tjs_ws_callback_get, tjs_ws_callback_set, WS_CALLBACK_CLOSING),
     JS_CGETSET_MAGIC_DEF("onerror", tjs_ws_callback_get, tjs_ws_callback_set, WS_CALLBACK_ERROR),
     JS_CGETSET_MAGIC_DEF("onmessage", tjs_ws_callback_get, tjs_ws_callback_set, WS_CALLBACK_MESSAGE),
     JS_CGETSET_MAGIC_DEF("onopen", tjs_ws_callback_get, tjs_ws_callback_set, WS_CALLBACK_OPEN),
