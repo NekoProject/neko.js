@@ -5,12 +5,53 @@ let entries = [];
 let marksIndex = Object.create(null);
 
 
-function mark(name) {
+function checkTimestamp(value) {
+    if (value < 0) {
+        throw new TypeError(`A timestamp cannot be negative: ${value}`);
+    }
+
+    return value;
+}
+
+function getMarkTime(name) {
+    name = `${name}`;
+
+    if (marksIndex[name] === undefined) {
+        throw new SyntaxError(`Failed to execute 'measure' on 'Performance': The mark '${name}' does not exist.`);
+    }
+
+    return marksIndex[name].startTime;
+}
+
+// Only for options: passed directly, a number is the name of a mark, as the standard has it.
+function getOptionTime(value) {
+    return typeof value === 'number' ? checkTimestamp(value) : getMarkTime(value);
+}
+
+function cloneDetail(detail) {
+    return detail === undefined || detail === null ? null : structuredClone(detail);
+}
+
+function mark(name, options) {
+    name = `${name}`;
+    options ??= {};
+
+    if (typeof options !== 'object') {
+        throw new TypeError('The options of a mark must be an object');
+    }
+
+    const startTime = options.startTime ?? globalThis.performance.now();
+
+    if (typeof startTime !== 'number') {
+        throw new TypeError('The startTime of a mark must be a number');
+    }
+
     const mark = {
         name,
         entryType: 'mark',
-        startTime: globalThis.performance.now(),
-        duration: 0
+        startTime: checkTimestamp(startTime),
+        duration: 0,
+        detail: cloneDetail(options.detail)
     };
 
     entries.push(mark);
@@ -19,42 +60,55 @@ function mark(name) {
     return mark;
 }
 
-function measure(name, startMark, endMark) {
-    let startTime;
+function measure(name, startOrOptions, endMark) {
+    name = `${name}`;
+    startOrOptions ??= {};
+
+    const hasOptions = typeof startOrOptions === 'object';
+    const { start, end, duration, detail } = hasOptions ? startOrOptions : {};
+
+    if (start !== undefined || end !== undefined) {
+        if (endMark !== undefined) {
+            throw new TypeError('An end mark cannot be combined with options.start or options.end');
+        }
+
+        if (start !== undefined && end !== undefined && duration !== undefined) {
+            throw new TypeError('options.start, options.end and options.duration cannot be combined');
+        }
+    }
+
+    let startTime = 0;
     let endTime;
 
-    if (endMark !== undefined && marksIndex[endMark] === undefined) {
-        throw new SyntaxError('Failed to execute \'measure\' on \'Performance\': The mark \''
-            + endMark + '\' does not exist.');
-    }
-
-    if (startMark !== undefined && marksIndex[startMark] === undefined) {
-        throw new SyntaxError('Failed to execute \'measure\' on \'Performance\': The mark \''
-            + startMark + '\' does not exist.');
-    }
-
-    if (marksIndex[startMark]) {
-        startTime = marksIndex[startMark].startTime;
-    } else {
-        startTime = 0;
-    }
-
-    if (marksIndex[endMark]) {
-        endTime = marksIndex[endMark].startTime;
+    if (endMark !== undefined) {
+        endTime = getMarkTime(endMark);
+    } else if (end !== undefined) {
+        endTime = getOptionTime(end);
+    } else if (start !== undefined && duration !== undefined) {
+        endTime = getOptionTime(start) + getOptionTime(duration);
     } else {
         endTime = globalThis.performance.now();
     }
 
-    const mark = {
+    if (!hasOptions) {
+        startTime = getMarkTime(startOrOptions);
+    } else if (start !== undefined) {
+        startTime = getOptionTime(start);
+    } else if (end !== undefined && duration !== undefined) {
+        startTime = endTime - getOptionTime(duration);
+    }
+
+    const measure = {
         name,
         entryType: 'measure',
         startTime,
-        duration: endTime - startTime
+        duration: endTime - startTime,
+        detail: cloneDetail(detail)
     };
 
-    entries.push(mark);
+    entries.push(measure);
 
-    return mark;
+    return measure;
 }
 
 function getEntriesByType(type) {
@@ -62,6 +116,8 @@ function getEntriesByType(type) {
 }
 
 function getEntriesByName(name) {
+    name = `${name}`;
+
     return entries.filter(entry => entry.name === name);
 }
 
@@ -70,6 +126,7 @@ function clearMarks(name) {
         entries = entries.filter(entry => entry.entryType !== 'mark');
         marksIndex = Object.create(null);
     } else {
+        name = `${name}`;
         entries = entries.filter(entry => entry.entryType !== 'mark' || entry.name !== name);
         delete marksIndex[name];
     }
@@ -79,6 +136,7 @@ function clearMeasures(name) {
     if (typeof name === 'undefined') {
         entries = entries.filter(entry => entry.entryType !== 'measure');
     } else {
+        name = `${name}`;
         entries = entries.filter(entry => entry.entryType !== 'measure' || entry.name !== name);
     }
 }

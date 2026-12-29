@@ -25,6 +25,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [Unhandled rejections](#unhandled-rejections)
 - [Events](#events)
 - [Timers](#timers)
+- [`performance`](#performance)
 - [Top-level `await`](#top-level-await)
 - [Names declared twice](#names-declared-twice)
 - [`import.meta.url`](#importmetaurl)
@@ -283,6 +284,16 @@ As in Node.js, `setTimeout()` and `setInterval()` wait for 1 ms if the delay is 
 `AbortSignal.timeout()` does not keep the program running. A program that waits for nothing else ends before the time is up. Use `setTimeout()` to wait.
 
 It also checks the delay, which has to be an integer from 0 to 4294967295 (about 50 days). Other numbers, such as `-1`, `0.5`, `NaN` and `Infinity`, throw a `RangeError`, and anything that is not a number throws a `TypeError`, also a string like `'5000'`. txiki.js accepts them all. Round a delay that you calculate, and if it can be negative, use `Math.max(0, delay)`. For no timeout at all, leave the signal out.
+
+## performance
+
+`performance.mark()` uses the options in its second argument; txiki.js ignores them:
+
+- Anything but an object throws a `TypeError`. This includes the index that `forEach()` passes, so write `names.forEach(name => performance.mark(name))` instead of `names.forEach(performance.mark)`.
+- With `startTime`, the mark has that time instead of the current one. It has to be a number that is not negative.
+- `detail` is copied like a value for `structuredClone()`, so a `detail` with a function throws a `DataCloneError`.
+
+As in the standard, the name of a mark or measure is always a string: `performance.mark(1).name` is `'1'`. In txiki.js it is the number `1`. Compare it with a string. A symbol can't be a name.
 
 ## Top-level await
 
