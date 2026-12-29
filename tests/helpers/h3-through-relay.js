@@ -4,7 +4,8 @@
 // relay.toServer counts the packets of the client; relay.holdToClient = true
 // drops what the server sends, relay.holdToServer = true what the client does.
 // relay.ports has the UDP port of the client for each connection it made.
-// fetch(path, init) goes over HTTP/3.
+// relay.overTcp counts the requests that did not come over HTTP/3, but over HTTP/1.1.
+// fetch(path, init) goes over HTTP/3, as any request to base does.
 // closedByClient(signal) resolves once the client has closed its connections, 5 s
 // after the last request. It silences the server, which would close them
 // otherwise; the client gives up on a silent server only after 15 s or more.
@@ -36,7 +37,7 @@ async function inUse(port) {
 }
 
 export async function serveH3ThroughRelay(handler, { closeFirst } = {}) {
-    const relay = { toServer: 0, holdToClient: false, holdToServer: false, ports: [] };
+    const relay = { toServer: 0, holdToClient: false, holdToServer: false, ports: [], overTcp: 0 };
     const front = await neko.listen('udp', '127.0.0.1', 0);
     const { readable, writable, localPort } = await front.opened;
     const server = neko.serve({ port: 0, listenIp: '127.0.0.1', tls: { cert, key }, http3: true, fetch: handler });
@@ -47,7 +48,11 @@ export async function serveH3ThroughRelay(handler, { closeFirst } = {}) {
         port: 0,
         listenIp: '127.0.0.1',
         tls: { cert, key, alpn: [ 'http/1.1' ] },
-        fetch: () => new Response('ok', { headers: { 'alt-svc': `h3=":${localPort}"; ma=86400` } }),
+        fetch() {
+            relay.overTcp++;
+
+            return new Response('ok', { headers: { 'alt-svc': `h3=":${localPort}"; ma=86400` } });
+        },
     });
     const toClient = writable.getWriter();
     const backs = new Map(); // a socket to the server for each address of the client
@@ -99,9 +104,11 @@ export async function serveH3ThroughRelay(handler, { closeFirst } = {}) {
     const base = `https://127.0.0.1:${origin.port}`;
 
     await (await fetch(base, { allowInsecure: true, headers: { Connection: 'close' } })).text();
+    relay.overTcp = 0;
 
     return {
         relay,
+        base,
         fetch: (path, init) => fetch(base + path, { ...init, allowInsecure: true }),
         async closedByClient(signal) {
             // the client is not to miss what acknowledges its last packets

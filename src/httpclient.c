@@ -430,13 +430,16 @@ static bool httpclient_method_expects_body(const char *method) {
  * it failed on (a request on its own new connection is never retried).
  *
  * 1. A request issued while another one to the same origin is setting up its
- *    TLS connection is queued on that request's wsi, since they can share it if
- *    it turns out to be h2. When that request's connection closes for any
+ *    TLS or QUIC connection is queued on that request's wsi, since they can share
+ *    it if it turns out to be h2 or h3. When that request's connection closes for any
  *    reason (abort, timeout, peer reset), lws closes everything queued on it,
  *    although none of it was sent, and tells each one CLOSED_CLIENT_HTTP. lws
  *    never asked for its headers: nothing went out on the wire. A request that
  *    failed before lws asked for its headers on a connection of its own (DNS)
- *    is told CLIENT_CONNECTION_ERROR instead, and is not retried.
+ *    is told CLIENT_CONNECTION_ERROR instead, and is not retried. When an
+ *    h3 connection ends, or QUIC does not come up, lws has those queued on it
+ *    look for another to share, and they are not told. Only if the certificate
+ *    of the server is refused does it close them.
  *
  * 2. An h1 keep-alive server may close an idle connection right after a
  *    response (its idle timeout), racing the next request lws puts on it: the
