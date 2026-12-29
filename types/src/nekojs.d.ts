@@ -1191,7 +1191,7 @@ declare global {
         * @category Networking
         */
         interface WebSocketOptions {
-            /** Subprotocols to offer to the server. */
+            /** Subprotocols to offer to the server. The connection fails if it chooses none of them. */
             protocols?: string | string[];
             /**
              * Headers to add to the handshake request. A header that belongs to the handshake
@@ -1951,7 +1951,7 @@ declare global {
         writable: WritableStream<string | ArrayBuffer | ArrayBufferView | Blob>;
         /** The extensions the server selected, or an empty string. */
         extensions: string;
-        /** The subprotocol the server selected, or an empty string. */
+        /** The subprotocol the server selected, or an empty string if none was offered. */
         protocol: string;
     }
 

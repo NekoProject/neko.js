@@ -50,7 +50,10 @@ typedef struct {
     TBuf recv_buf;
     bool recv_is_binary;
     struct list_head pending_writes;
-    char protocol[256];
+    bool offers_protocols;
+    char *protocol;
+    /* Why we refused the server's answer, if we did. */
+    const char *refusal;
     char extensions[256];
     /* Custom request headers (parallel arrays). */
     JSValue header_names;
@@ -68,6 +71,7 @@ static void tjs_ws_finalizer(JSRuntime *rt, JSValue val) {
         }
         tjs__ws_queue_free(rt, &w->pending_writes);
         tbuf_free(&w->recv_buf);
+        tjs__free(w->protocol);
         JS_FreeValueRT(rt, w->header_names);
         JS_FreeValueRT(rt, w->header_values);
         js_free_rt(rt, w);
@@ -123,18 +127,29 @@ static void maybe_call_callback(TJSWs *w, int event, int argc, JSValue *argv) {
     }
 }
 
+/* The value of a header, or NULL if there is none or it is empty. If it came more
+ * than once, the values are joined with commas. */
+static char *copy_header(struct lws *wsi, enum lws_token_indexes header) {
+    int len = lws_hdr_total_length(wsi, header);
+    if (len == 0) {
+        return NULL;
+    }
+
+    char *value = tjs__malloc(len + 1);
+    CHECK_NOT_NULL(value);
+    CHECK_EQ(lws_hdr_copy(wsi, value, len + 1, header), len);
+
+    return value;
+}
+
 /* What a server that refused the handshake with a 401 asks for, or undefined. */
 static JSValue get_challenge(JSContext *ctx, struct lws *wsi) {
     if (lws_http_client_http_response(wsi) != 401) {
         return JS_UNDEFINED;
     }
 
-    int size = lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_WWW_AUTHENTICATE) + 1;
-    char *value = tjs__malloc(size);
-    CHECK_NOT_NULL(value);
-
-    int len = lws_hdr_copy(wsi, value, size, WSI_TOKEN_HTTP_WWW_AUTHENTICATE);
-    JSValue challenge = len > 0 ? JS_NewStringLen(ctx, value, len) : JS_UNDEFINED;
+    char *value = copy_header(wsi, WSI_TOKEN_HTTP_WWW_AUTHENTICATE);
+    JSValue challenge = value ? JS_NewString(ctx, value) : JS_UNDEFINED;
     tjs__free(value);
 
     return challenge;
@@ -208,11 +223,19 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
             }
             /* Capture negotiated protocol and extensions while headers are still available.
              * lws releases the header table before CLIENT_ESTABLISHED fires. */
-            if (lws_hdr_copy(wsi, w->protocol, sizeof(w->protocol), WSI_TOKEN_PROTOCOL) <= 0) {
-                w->protocol[0] = '\0';
-            }
+            w->protocol = copy_header(wsi, WSI_TOKEN_PROTOCOL);
             if (lws_hdr_copy(wsi, w->extensions, sizeof(w->extensions), WSI_TOKEN_EXTENSIONS) <= 0) {
                 w->extensions[0] = '\0';
+            }
+            /* lws refuses a subprotocol that we did not offer, but takes an answer without
+             * one, and one that names several. No name has a comma in it. */
+            if (w->offers_protocols && !w->protocol) {
+                w->refusal = "HS: PROTOCOL missing";
+                return -1;
+            }
+            if (w->protocol && strchr(w->protocol, ',')) {
+                w->refusal = "HS: PROTOCOL malformed";
+                return -1;
             }
             break;
         }
@@ -222,7 +245,7 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
                 return -1;
             }
             w->established = true;
-            JSValue v = JS_NewString(w->ctx, w->protocol);
+            JSValue v = JS_NewString(w->ctx, w->protocol ? w->protocol : "");
             maybe_call_callback(w, WS_CALLBACK_OPEN, 1, &v);
             break;
         }
@@ -312,7 +335,8 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
 
             JSContext *ctx = w->ctx;
 
-            report_close(w, in ? (const char *) in : "", get_challenge(ctx, wsi));
+            const char *error = w->refusal ? w->refusal : in ? (const char *) in : "";
+            report_close(w, error, get_challenge(ctx, wsi));
 
             tjs__lws_conn_unref(ctx);
 
@@ -380,6 +404,7 @@ static JSValue tjs_ws_constructor(JSContext *ctx, JSValue new_target, int argc, 
     const char *protocols = NULL;
     if (!JS_IsNull(argv[1])) {
         protocols = JS_ToCString(ctx, argv[1]);
+        w->offers_protocols = true;
     }
 
     /* Optional third and fourth arguments: header names and values arrays. */

@@ -210,6 +210,7 @@ As in Node.js, the stored items are properties: `in` and `Object.keys()` find th
 
 - A handshake that is answered with a redirect fails. Connect to the final URL.
 - Subprotocols have to be tokens, such as `chat.v1`, and different from each other. Otherwise the constructor throws a `SyntaxError`.
+- If you ask for subprotocols and the server doesn't choose one of them, the connection fails with an `error` event. In txiki.js it opens, and `protocol` is empty.
 - `WebSocket` sends no `Origin` header, and neither does `fetch()`. If the server asks for one, set it: `new WebSocket(url, { headers: { Origin: 'https://example.com' } })`.
 - When the connection is lost, there is an `error` event and the close code is `1006`; in txiki.js it is `1005`, without an `error` event. The `closed` promise of a `WebSocketStream` rejects then.
 - No messages arrive after you call `close()`. Wait for the last answer before you call it.

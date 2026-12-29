@@ -125,7 +125,7 @@ if (offered.split(',').some(name => name.trim() === 'chat.v2')) {
 }
 ```
 
-If you don't choose one, the server still accepts the connection, and the client decides whether to use it without a subprotocol. Node.js, for example, closes it with an error. A client also closes the connection if you send a name that it did not offer. If it offered none, the header is left out.
+If you don't choose one, the server still accepts the connection, and the client decides whether to use it without a subprotocol. The `WebSocket` of neko.js and of Node.js closes it with an error. A client also closes the connection if you send a name that it did not offer. If it offered none, the header is left out.
 
 The connection object passed to the handlers exposes:
 
