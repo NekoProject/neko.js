@@ -44,7 +44,6 @@ export class WASI {
     #started = false;
     #options;
     #version;
-    #returnOnExit;
     // The native instance of every WebAssembly.Instance that was created with our imports.
     #nativeInstances = new WeakMap();
     #wasiImport;
@@ -77,8 +76,6 @@ export class WASI {
             throw new TypeError('options.returnOnExit must be a boolean');
         }
 
-        this.#returnOnExit = returnOnExit;
-
         this.#options = {
             ...JSON.parse(JSON.stringify({
                 args: options.args ?? [],
@@ -87,7 +84,8 @@ export class WASI {
             })),
             stdin: validateFd(options.stdin, 'stdin'),
             stdout: validateFd(options.stdout, 'stdout'),
-            stderr: validateFd(options.stderr, 'stderr')
+            stderr: validateFd(options.stderr, 'stderr'),
+            returnOnExit
         };
 
         // What the polyfill uses to read our #private options and to drive postInstantiate.
@@ -154,7 +152,7 @@ export class WASI {
 
         const code = wasm.runWasiStart(nativeInstance);
 
-        if (this.#returnOnExit) {
+        if (this.#options.returnOnExit) {
             return code;
         }
 

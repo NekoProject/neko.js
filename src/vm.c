@@ -1530,6 +1530,18 @@ void tjs__runtime_terminate(TJSRuntime *qrt) {
     TJS_Stop(qrt);
 }
 
+void tjs__runtime_exit(TJSRuntime *qrt, int status) {
+    CHECK_NOT_NULL(qrt);
+    if (qrt->is_worker) {
+        tjs__runtime_terminate(qrt);
+        return;
+    }
+
+    /* Reset TTY state (if it had changed) before exiting. */
+    uv_tty_reset_mode();
+    exit(status);
+}
+
 uv_loop_t *TJS_GetLoop(TJSRuntime *qrt) {
     return &qrt->loop;
 }

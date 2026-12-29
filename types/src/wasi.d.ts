@@ -43,8 +43,12 @@ declare module 'neko:wasi' {
         /**
          * By default, when the WASI application calls `proc_exit()`,
          * {@link WASI.start} returns the exit code rather than terminating the
-         * process. Set to `false` to make the process exit with that code
-         * instead, as {@link neko.exit} does. In a Worker, only the Worker ends.
+         * process. If you called another function of the module, that throws a
+         * `WebAssembly.RuntimeError`.
+         *
+         * Set to `false` to make the process exit with that code instead, as
+         * {@link neko.exit} does, whichever function you called. In a Worker,
+         * only the Worker ends.
          * @default true
          */
         returnOnExit?: boolean;

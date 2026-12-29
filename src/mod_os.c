@@ -34,19 +34,9 @@ static JSValue tjs_exit(JSContext *ctx, JSValue this_val, int argc, JSValue *arg
         status = -1;
     }
 
-    /* In a worker only the worker ends. As in Node.js, not even a `finally` block
-     * that is waiting runs any more. */
-    TJSRuntime *qrt = TJS_GetRuntime(ctx);
-    if (qrt->is_worker) {
-        tjs__runtime_terminate(qrt);
-        CHECK_EQ(JS_PollInterrupts(ctx), -1);
-        return JS_EXCEPTION;
-    }
-
-    /* Reset TTY state (if it had changed) before exiting. */
-    uv_tty_reset_mode();
-    exit(status);
-    return JS_UNDEFINED;
+    tjs__runtime_exit(TJS_GetRuntime(ctx), status);
+    CHECK_EQ(JS_PollInterrupts(ctx), -1);
+    return JS_EXCEPTION;
 }
 
 static JSValue tjs_uname(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {

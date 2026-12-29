@@ -457,6 +457,10 @@ uv_loop_t *TJS_GetLoop(TJSRuntime *qrt);
 /* Stop a worker runtime, from any thread, aborting the JS it is running (unlike
  * TJS_Stop, which waits for the running JS to return to the loop). */
 void tjs__runtime_terminate(TJSRuntime *qrt);
+/* What tjs.exit() does. In a worker only the worker ends, and this returns: as in Node.js, not
+ * even a `finally` block that is waiting may run any more, so the caller has to throw what
+ * JS_PollInterrupts() does. */
+void tjs__runtime_exit(TJSRuntime *qrt, int status);
 TJSRuntime *TJS_NewRuntimeWorker(void);
 TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options);
 JSValue TJS_EvalScript(JSContext *ctx, const char *filename);

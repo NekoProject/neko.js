@@ -45,6 +45,7 @@ uint32 get_libc_wasi_export_apis(NativeSymbol **p_libc_wasi_apis);
 
 #define TJS__WASM_STACK_ARGS     32
 #define TJS__WASM_ERROR_BUF_SIZE 256
+#define TJS__WASI_EXIT           "wasi proc exit"
 
 typedef struct TJSWasmModule TJSWasmModule;
 typedef struct TJSWasmInstance TJSWasmInstance;
@@ -84,6 +85,8 @@ typedef struct TJSWasmState {
     uint32_t externref_capacity;
     uint32_t free_externref;
     uint32_t dropped_externref;
+    /* What proc_exit() was called with, while TJS__WASI_EXIT is on its way back to JS */
+    uint32_t wasi_exit_code;
 } TJSWasmState;
 
 static TJSWasmState *tjs__wasm_state(JSContext *ctx) {
@@ -565,6 +568,8 @@ struct TJSWasmInstance {
      * grows the memory. */
     JSValue memory_obj;
     TJSWasmMemory *memory;
+    /* Whether proc_exit() only ends the call, and not the process or worker */
+    bool returns_on_exit;
 };
 
 /* How many instances have a range that starts at `ref` or before it. */
@@ -1375,10 +1380,14 @@ static bool tjs__wasm_results_from_js(JSContext *ctx, JSValue iterable, wasm_fun
     return ok;
 }
 
-static TJSRuntime *tjs__wasm_exec_env_runtime(wasm_exec_env_t exec_env) {
+static TJSWasmInstance *tjs__wasm_exec_env_instance(wasm_exec_env_t exec_env) {
     TJSWasmInstance *i = wasm_runtime_get_custom_data(wasm_runtime_get_module_inst(exec_env));
     CHECK_NOT_NULL(i);
-    return TJS_GetRuntime(i->ctx);
+    return i;
+}
+
+static TJSRuntime *tjs__wasm_exec_env_runtime(wasm_exec_env_t exec_env) {
+    return TJS_GetRuntime(tjs__wasm_exec_env_instance(exec_env)->ctx);
 }
 
 /* WAMR calls this and the next one around every WASI call that can wait in the system. Its own
@@ -1404,6 +1413,23 @@ void wasm_runtime_end_blocking_op(wasm_exec_env_t exec_env) {
         /* Otherwise the module goes on until its next branch, and can call JS. */
         wasm_runtime_set_exception(wasm_runtime_get_module_inst(exec_env), "interrupted");
     }
+}
+
+/* Replaces WAMR's proc_exit(). That one leaves the rest to whoever called into WASM, who can't
+ * know what to do: the call can have gone on to this instance from another one, which has the
+ * options of another WASI object, or none. */
+static void tjs__wasi_proc_exit(wasm_exec_env_t exec_env, uint32_t code) {
+    TJSWasmInstance *inst = tjs__wasm_exec_env_instance(exec_env);
+
+    if (inst->returns_on_exit) {
+        tjs__wasm_state(inst->ctx)->wasi_exit_code = code;
+        wasm_runtime_set_exception(inst->module_inst, TJS__WASI_EXIT);
+        return;
+    }
+
+    tjs__runtime_exit(TJS_GetRuntime(inst->ctx), (int) code);
+    /* A worker gets here. tjs__wasm_throw does the rest, as after terminate(). */
+    wasm_runtime_set_exception(inst->module_inst, "interrupted");
 }
 
 /* Raw native trampoline: called by WAMR, forwards to a JS function.
@@ -1521,6 +1547,7 @@ exception:
 /* What a WASI object gives to one instance, in the form that WAMR takes. */
 typedef struct {
     bool is_given;
+    bool returns_on_exit;
     char **argv;
     uint32_t argc;
     char **env;
@@ -1716,8 +1743,8 @@ static bool tjs__wasi_parse_lists(JSContext *ctx,
     return true;
 }
 
-/* `js_options` has args, env, preopens, stdin, stdout and stderr, or is undefined for an
- * instance without WASI. */
+/* `js_options` has args, env, preopens, stdin, stdout, stderr and returnOnExit, or is undefined
+ * for an instance without WASI. */
 static bool tjs__wasi_options_init(JSContext *ctx, JSValue js_options, TJSWasiOptions *options) {
     *options = tjs__no_wasi_options;
 
@@ -1732,6 +1759,8 @@ static bool tjs__wasi_options_init(JSContext *ctx, JSValue js_options, TJSWasiOp
     JSValue js_stdin = JS_GetPropertyStr(ctx, js_options, "stdin");
     JSValue js_stdout = JS_GetPropertyStr(ctx, js_options, "stdout");
     JSValue js_stderr = JS_GetPropertyStr(ctx, js_options, "stderr");
+    JSValue js_return_on_exit = JS_GetPropertyStr(ctx, js_options, "returnOnExit");
+    options->returns_on_exit = JS_ToBool(ctx, js_return_on_exit);
 
     bool ok = !JS_HasException(ctx) && tjs__wasi_fd_to_handle(ctx, js_stdin, &options->stdin_handle) &&
               tjs__wasi_fd_to_handle(ctx, js_stdout, &options->stdout_handle) &&
@@ -1744,6 +1773,7 @@ static bool tjs__wasi_options_init(JSContext *ctx, JSValue js_options, TJSWasiOp
     JS_FreeValue(ctx, js_stdin);
     JS_FreeValue(ctx, js_stdout);
     JS_FreeValue(ctx, js_stderr);
+    JS_FreeValue(ctx, js_return_on_exit);
 
     if (!ok) {
         tjs__wasi_options_free(ctx, options);
@@ -2096,6 +2126,9 @@ static bool tjs__wasm_link_functions(JSContext *ctx,
                                                                      &import->signature,
                                                                      &import->attachment,
                                                                      &import->call_conv_raw);
+                if (import->func_ptr_linked && strcmp(name, "proc_exit") == 0) {
+                    import->func_ptr_linked = tjs__wasi_proc_exit;
+                }
             }
             JS_FreeCString(ctx, name);
         } else {
@@ -2545,6 +2578,7 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
     }
 
     TJSWasmInstance *i = tjs_wasm_instance_get(ctx, obj);
+    i->returns_on_exit = wasi->returns_on_exit;
 
     char error_buf[TJS__WASM_ERROR_BUF_SIZE];
 
@@ -3461,10 +3495,10 @@ static JSValue tjs_wasm_runwasistart(JSContext *ctx, JSValue this_val, int argc,
     }
 
     const char *exception = wasm_runtime_get_exception(i->module_inst);
-    if (exception && strstr(exception, "wasi proc exit")) {
-        uint32_t code = wasm_runtime_get_wasi_exit_code(i->module_inst);
+    /* All of it: the name of an import can be in the message of another exception. */
+    if (exception && strcmp(exception, "Exception: " TJS__WASI_EXIT) == 0) {
         wasm_runtime_clear_exception(i->module_inst);
-        return JS_NewUint32(ctx, code);
+        return JS_NewUint32(ctx, tjs__wasm_state(ctx)->wasi_exit_code);
     }
 
     return tjs__wasm_throw(ctx, i, "_start failed");
