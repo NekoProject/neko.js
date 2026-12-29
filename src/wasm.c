@@ -356,16 +356,16 @@ static uint8_t *tjs__wasm_reserve_growable(size_t size) {
     return data;
 }
 
-static bool tjs__wasm_memory_init(WASMMemoryInstance *inst, uint32_t initial, uint32_t maximum) {
+static bool tjs__wasm_memory_try_init(WASMMemoryInstance *inst, uint32_t initial, uint32_t maximum) {
     const size_t page = DEFAULT_NUM_BYTES_PER_PAGE;
+    const size_t size = maximum * page;
     uint8_t *data = NULL;
 
-    /* With a limit on the address space (ulimit -v) there may be room for fewer pages. */
-    while (maximum > initial && !(data = tjs__wasm_reserve_growable(maximum * page))) {
-        maximum = initial + (maximum - initial) / 2;
-    }
-    if (!data && maximum > 0 && !(data = tjs__wasm_reserve(maximum * page))) {
-        return false;
+    if (maximum > 0) {
+        data = maximum > initial ? tjs__wasm_reserve_growable(size) : tjs__wasm_reserve(size);
+        if (!data) {
+            return false;
+        }
     }
 
     inst->module_type = Wasm_Module_Bytecode;
@@ -379,12 +379,31 @@ static bool tjs__wasm_memory_init(WASMMemoryInstance *inst, uint32_t initial, ui
 #ifdef MADV_HUGEPAGE
     /* Random reads of a big memory are a quarter faster with huge pages. */
     if (initial * page >= 2 * 1024 * 1024) {
-        madvise(data, maximum * page, MADV_HUGEPAGE);
+        madvise(data, size, MADV_HUGEPAGE);
     }
 #endif
     if (!wasm_memory_enlarge(inst, initial)) {
-        tjs__wasm_unreserve(data, maximum * page);
+        tjs__wasm_unreserve(data, size);
         return false;
+    }
+    return true;
+}
+
+static bool tjs__wasm_memory_init(JSContext *ctx, WASMMemoryInstance *inst, uint32_t initial, uint32_t maximum) {
+    bool collected = false;
+
+    while (!tjs__wasm_memory_try_init(inst, initial, maximum)) {
+        if (!collected) {
+            /* Instances that nobody uses any more keep their memories until the GC runs, which
+             * doesn't know how many addresses that would free. */
+            JS_RunGC(JS_GetRuntime(ctx));
+            collected = true;
+        } else if (maximum > initial) {
+            /* There is only room for fewer pages, for example because of `ulimit -v`. */
+            maximum = initial + (maximum - initial) / 2;
+        } else {
+            return false;
+        }
     }
     return true;
 }
@@ -857,7 +876,7 @@ static JSValue tjs_new_wasm_memory(JSContext *ctx, uint32_t initial, uint32_t ma
         return JS_EXCEPTION;
     }
 
-    if (!tjs__wasm_memory_init(&mem->inst, initial, maximum)) {
+    if (!tjs__wasm_memory_init(ctx, &mem->inst, initial, maximum)) {
         js_free(ctx, mem);
         JS_FreeValue(ctx, obj);
         return JS_ThrowRangeError(ctx, "could not allocate the WebAssembly memory");
