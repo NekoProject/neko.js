@@ -213,6 +213,9 @@ target_include_directories(tjs PUBLIC src)
 add_executable(tjs-cli
     src/cli.c
 )
+if(NOT MSVC AND NOT BUILD_WITH_ASAN AND NOT BUILD_WITH_UBSAN)
+    target_sources(tjs-cli PRIVATE src/demangle.c)
+endif()
 target_link_libraries(tjs-cli tjs)
 set_target_properties(tjs-cli
     PROPERTIES OUTPUT_NAME neko
