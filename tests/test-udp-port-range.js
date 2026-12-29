@@ -26,8 +26,10 @@ await assertOutOfRange(socket.closed, 'closed of a UDPSocket');
 const unconnected = await neko.listen('udp', '127.0.0.1', 0);
 const unconnectedWriter = (await unconnected.opened).writable.getWriter();
 
-unconnectedWriter.write({ data: Uint8Array.of(1), remoteAddress: '127.0.0.1', remotePort: wrapping }).catch(() => {});
-await assertOutOfRange(unconnectedWriter.closed, 'a datagram with its own target');
+await assertOutOfRange(
+    unconnectedWriter.write({ data: Uint8Array.of(1), remoteAddress: '127.0.0.1', remotePort: wrapping }),
+    'a datagram with its own target'
+);
 unconnected.close();
 
 // A string with a number in it is fine, as in Node.js.

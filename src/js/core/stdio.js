@@ -158,12 +158,8 @@ class StdioWritableStream extends WritableStream {
 
         if (type === 'file') {
             super({
-                async write(chunk, controller) {
-                    try {
-                        await writeAll(handle, chunk);
-                    } catch (e) {
-                        controller.error(e);
-                    }
+                async write(chunk) {
+                    await writeAll(handle, chunk);
                 },
                 close() {
                     state.closed = true;
@@ -173,19 +169,26 @@ class StdioWritableStream extends WritableStream {
                 }
             });
         } else {
+            // createHandle() makes the writes to these blocking, so they have finished or failed when
+            // handle.write() returns. Waiting for onwrite could take forever: libuv never calls it
+            // when the pipe was opened for overlapped I/O.
+            const isBlockingPipe = type === 'pipe' && core.platform === 'windows';
+            let pendingWrite;
+
+            handle.onwrite = error => {
+                if (error) {
+                    pendingWrite?.reject(error);
+                } else {
+                    pendingWrite?.resolve();
+                }
+            };
+
             super({
-                start(controller) {
-                    handle.onwrite = error => {
-                        if (error) {
-                            controller.error(error);
-                        }
-                    };
-                },
-                write(chunk, controller) {
-                    try {
-                        handle.write(chunk);
-                    } catch (e) {
-                        controller.error(e);
+                async write(chunk) {
+                    // Returns true if everything was written at once.
+                    if (!handle.write(chunk) && !isBlockingPipe) {
+                        pendingWrite = Promise.withResolvers();
+                        await pendingWrite.promise;
                     }
                 },
                 close() {

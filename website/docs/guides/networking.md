@@ -238,6 +238,8 @@ while (true) {
 
 If you set `remoteAddress` / `remotePort` when constructing the socket, the socket is "connected" and you can write `{ data }` without per-message addressing.
 
+`write()` rejects if the message can't be sent, for example with the `code` `"EMSGSIZE"` if it is too large for a datagram. The `writable` can't be used after that: every later `write()` rejects too. Handle the error even if you don't wait for the write. Otherwise it is an unhandled rejection, which ends your program. A write that succeeds doesn't mean that the message has arrived.
+
 ### Multicast
 
 The UDP open info includes a `multicastController` for joining and leaving groups. Combine it with the multicast send options to build a publisher/subscriber:

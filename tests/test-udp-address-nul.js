@@ -17,11 +17,8 @@ await assertRefused('neko.connect()', neko.connect('udp', address, 9));
 const socket = new UDPSocket({ localAddress: '127.0.0.1' });
 const { writable, multicastController } = await socket.opened;
 const writer = writable.getWriter();
-const { closed } = writer;
 
-// The write itself succeeds, the error is that of the stream.
-writer.write({ data, remoteAddress: address, remotePort: 9 }).catch(() => {});
-await assertRefused('remoteAddress of a message', closed);
+await assertRefused('remoteAddress of a message', writer.write({ data, remoteAddress: address, remotePort: 9 }));
 
 const joined = await multicastController.joinGroup('224.0.0.251\0.trusted.example').then(() => null, e => e);
 

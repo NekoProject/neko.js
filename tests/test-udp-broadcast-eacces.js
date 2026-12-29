@@ -13,10 +13,8 @@ if (navigator.userAgentData.platform === 'Windows') {
     const { writable } = await sock.opened;
     const writer = writable.getWriter();
 
-    await writer.write({ data: new Uint8Array([ 1 ]), remoteAddress: addr, remotePort: 9 });
-
-    // A failed send errors the stream rather than rejecting its own write.
-    const err = await writer.closed.then(() => null, e => e);
+    const err = await writer.write({ data: new Uint8Array([ 1 ]), remoteAddress: addr, remotePort: 9 })
+        .then(() => null, e => e);
 
     assert.ok(err, 'send without broadcast fails');
     assert.eq(err.code, 'EACCES', 'fails with EACCES');

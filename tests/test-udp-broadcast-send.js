@@ -11,12 +11,8 @@ if (!addr) {
     const { writable } = await sock.opened;
     const writer = writable.getWriter();
 
+    // Rejects if the message can't be sent.
     await writer.write({ data: new Uint8Array([ 1 ]), remoteAddress: addr, remotePort: 9 });
-
-    // A failed send errors the stream rather than rejecting its own write,
-    // so the follow-up write is what proves the broadcast send went through.
-    await writer.write({ data: new Uint8Array([ 1 ]), remoteAddress: '127.0.0.1', remotePort: 9 });
-    assert.ok(writer.desiredSize !== null, 'stream is not errored');
 
     sock.close();
 }

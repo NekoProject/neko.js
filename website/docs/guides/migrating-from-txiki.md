@@ -20,6 +20,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [`neko.serve()`](#http-server)
 - [Host names](#host-names)
 - [TLS sockets](#tls-sockets)
+- [`UDPSocket`](#udp-sockets)
 - [Unhandled rejections](#unhandled-rejections)
 - [Events](#events)
 - [Timers](#timers)
@@ -32,6 +33,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [Files](#files)
 - [`neko:path`](#paths)
 - [Child processes](#child-processes)
+- [`neko.stdout` and `neko.stderr`](#stdout-and-stderr)
 - [`neko:readline`](#readline)
 - [FFI](#ffi)
 - [WebAssembly](#webassembly)
@@ -198,6 +200,10 @@ As in Node.js, a host name or address with a null byte (`\0`) is refused with a 
 - `neko.listen('tls', …)` and `TLSServerSocket` check the certificates of clients if `verifyPeer` is `true`. txiki.js lets everyone in. A client without a valid certificate can't connect any more.
 - `ca` can be a string, bytes or an array of these. txiki.js ignores everything but a string and trusts its default CAs, so a connection that worked by accident can fail now. Any other type is a `TypeError`, and so are a `cert` or `key` that are not strings.
 
+## UDP sockets
+
+`write()` on the `writable` of a `UDPSocket` rejects if the message can't be sent, for example with `EMSGSIZE` if it is too large. In txiki.js, the first write that fails resolves, and only the later ones reject. If you don't wait for the write, the error is an unhandled rejection and ends the program with exit code 1. To ignore it, write `writer.write(message).catch(() => {})`.
+
 ## Unhandled rejections
 
 neko.js looks for unhandled rejections after every callback, not once per turn of the event loop. A `catch()` that is added in a later callback, even in a timer that is due at the same time, comes too late: the program ends with exit code 1. Add it where you create the promise.
@@ -300,6 +306,12 @@ Only letters name a drive. In txiki.js, `isAbsolute('_:/x')` is `true` too.
 On Windows, `neko.spawn()` throws an `EINVAL` error for `.bat` and `.cmd` files such as `npm.cmd`, as Node.js does. txiki.js runs them, together with any command contained in the arguments. See [how to run a batch file](child-processes.md#running-a-batch-file-on-windows).
 
 As in Node.js, `neko.spawn()` throws a `TypeError` if the program, an argument or `cwd` contains a null byte (`\0`). So does `neko.exec()`. In txiki.js, the child process gets only what is before it.
+
+## Stdout and stderr
+
+`write()` on `neko.stdout` and `neko.stderr` rejects if the data can't be written, for example with `EPIPE` if the program that reads the pipe has exited, or with `ENOSPC` if the disk is full. In txiki.js, the first write that fails resolves, and only the later ones reject. If you don't wait for the write, the error is an unhandled rejection and ends the program with exit code 1, much as in Node.js. This also applies to what a [`neko:readline`](/docs/api/neko-readline) interface writes. `console.log()` still ignores such errors.
+
+If the output is a pipe, `write()` resolves once the pipe has taken all of the data, so it can wait for the program that reads it. In txiki.js it resolves at once, and what is still queued is lost if you then call `tjs.exit()`.
 
 ## Readline
 

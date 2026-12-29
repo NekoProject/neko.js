@@ -12,13 +12,13 @@ if (navigator.userAgentData.platform !== 'Windows') {
         const file = path.join(dir, 'out.dat');
         const { status, stderr } = await runWithFileSizeLimit(`
             const writer = neko.stdout.getWriter();
-            const closed = writer.closed.then(() => 'written', e => e.code);
-            await writer.write(new Uint8Array(4096)).then(() => writer.close()).catch(() => {});
-            console.error(await closed);
+            const written = await writer.write(new Uint8Array(4096)).then(() => 'written', e => e.code);
+            const closed = await writer.closed.catch(e => e.code);
+            console.error(written, closed);
         `, file, 'exec "$0" "$@" > "$OUT"');
 
         assert.eq(status.exit_status, 0, stderr);
-        assert.eq(stderr.trim(), 'EFBIG', 'the chunk does not fit');
+        assert.eq(stderr.trim(), 'EFBIG EFBIG', 'write() and closed reject');
 
         const { size } = await neko.stat(file);
 

@@ -144,35 +144,29 @@ export class UDPSocket {
         const handle = this.#handle;
 
         return new WritableStream({
-            write: async (chunk, controller) => {
-                // Outside of the try block, which reports an error only through
-                // the stream and lets this write succeed.
+            write: async chunk => {
                 if (!this.#active) {
                     throw new Error('socket is closed');
                 }
 
-                try {
-                    let addr;
+                let addr;
 
-                    if (!isConnected) {
-                        if (!chunk.remoteAddress || chunk.remotePort === undefined) {
-                            throw new TypeError(
-                                'Unconnected UDPSocket requires remoteAddress and remotePort in each message');
-                        }
-
-                        addr = { ip: chunk.remoteAddress, port: chunk.remotePort };
+                if (!isConnected) {
+                    if (!chunk.remoteAddress || chunk.remotePort === undefined) {
+                        throw new TypeError(
+                            'Unconnected UDPSocket requires remoteAddress and remotePort in each message');
                     }
 
-                    const result = handle.send(chunk.data, addr);
+                    addr = { ip: chunk.remoteAddress, port: chunk.remotePort };
+                }
 
-                    if (typeof result !== 'number') {
-                        const { promise, resolve, reject } = Promise.withResolvers();
+                const result = handle.send(chunk.data, addr);
 
-                        this.#pendingSend = { resolve, reject };
-                        await promise;
-                    }
-                } catch (e) {
-                    controller.error(e);
+                if (typeof result !== 'number') {
+                    const { promise, resolve, reject } = Promise.withResolvers();
+
+                    this.#pendingSend = { resolve, reject };
+                    await promise;
                 }
             }
         });
