@@ -197,6 +197,8 @@ The following are **not** currently supported:
 
 A `Table` of `funcref` keeps every instance that has imported or exported it in memory, for as long as the table itself is in use. That includes instances whose functions are no longer in the table. If your program keeps creating instances, give them a new table from time to time.
 
+An instance also keeps every instance whose functions you pass to it as a `funcref` argument, for as long as it is in use itself.
+
 To run WASI modules, see [`neko:wasi`](../api/neko-wasi.md).
 
 ## WinterTC compliance

@@ -98,7 +98,7 @@ function setFuncWrapper(instance, index, fn) {
 }
 
 // Convert a funcref that native code returned. It is an [instance, index] for a function
-// that JS hasn't seen yet, which isn't an export.
+// that JS hadn't seen yet, which isn't an export.
 function funcrefToJS(ref) {
     if (ref === null || typeof ref === 'function') {
         return ref;
@@ -106,29 +106,71 @@ function funcrefToJS(ref) {
 
     const instance = ref[0];
     const index = ref[1];
-    const fn = (...args) => callWasmFuncByIndex(instance, index, ...args);
+    // A call can return the same function twice.
+    let fn = wasm.getFuncWrapper(instance, index);
 
-    setFuncWrapper(instance, index, fn);
+    if (!fn) {
+        fn = wrapFuncrefFunction(instance, index) ??
+            ((...args) => callWasmFuncByIndex(instance, index, ...args));
+        setFuncWrapper(instance, index, fn);
+    }
 
     return fn;
 }
 
 const NULL_FUNCREF = { __proto__: null, instance: null, index: 0 };
 
-// The other way round: what native code takes for null or a WebAssembly function. Throws if
-// the value is neither.
-function funcrefFromJS(value, where) {
+// The other way round: what native code takes for null or a WebAssembly function, or
+// undefined if the value is neither.
+function toNativeFuncref(value) {
     if (value === null) {
         return NULL_FUNCREF;
     }
 
-    const ref = typeof value === 'function' ? funcRefs.get(value) : undefined;
+    return typeof value === 'function' ? funcRefs.get(value) : undefined;
+}
+
+// The same, but throws if the value is neither.
+function funcrefFromJS(value, where) {
+    const ref = toNativeFuncref(value);
 
     if (!ref) {
         throw new TypeError(`${where}: value must be null or a WebAssembly function`);
     }
 
     return ref;
+}
+
+// A wrapper for a function that takes or returns funcrefs, or undefined for any other one:
+// those don't pay for the conversion.
+function wrapFuncrefFunction(instance, index) {
+    const positions = wasm.getFuncrefPositions(instance, index);
+
+    if (!positions) {
+        return undefined;
+    }
+
+    const { params, results, resultCount } = positions;
+
+    return (...args) => {
+        // Native code throws for the undefined ones, once it has converted the arguments
+        // before them.
+        for (const i of params) {
+            args[i] = toNativeFuncref(args[i]);
+        }
+
+        const ret = callWasmFuncByIndex(instance, index, ...args);
+
+        if (resultCount === 1) {
+            return results.length === 1 ? funcrefToJS(ret) : ret;
+        }
+
+        for (const i of results) {
+            ret[i] = funcrefToJS(ret[i]);
+        }
+
+        return ret;
+    };
 }
 
 // Validate a funcref value for a Global or Table that no instance uses yet, which keeps the
@@ -343,7 +385,7 @@ class Instance {
                 let fn = wasm.getFuncWrapper(instance, index);
 
                 if (!fn) {
-                    fn = callWasmFunction.bind(instance, item.name);
+                    fn = wrapFuncrefFunction(instance, index) ?? callWasmFunction.bind(instance, item.name);
                     setFuncWrapper(instance, index, fn);
                 }
 

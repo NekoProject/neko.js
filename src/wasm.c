@@ -988,6 +988,16 @@ static WASMFuncType *tjs__wasm_func_type(const WASMFunctionInstance *func) {
     return func->is_import_func ? func->u.func_import->func_type : func->u.func->func_type;
 }
 
+/* Whether the function takes or returns a value of this type. */
+static bool tjs__wasm_has_type(const WASMFuncType *type, uint8_t value_type) {
+    for (uint32_t j = 0; j < (uint32_t) type->param_count + type->result_count; j++) {
+        if (type->types[j] == value_type) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* call_indirect has found a function of another instance. A failure traps. */
 static WASMFunctionInstance *tjs__wasm_resolve_func(WASMModuleInstance *module_inst, uint32 ref) {
     TJSWasmInstance *caller = wasm_runtime_get_custom_data((wasm_module_inst_t) module_inst);
@@ -1533,6 +1543,51 @@ static void tjs__wasi_options_set(TJSWasmModule *m, const TJSWasiOptions *option
                                   options->stderr_handle);
 }
 
+static JSValue tjs__wasm_funcref_to_js(JSContext *ctx, uint32_t ref);
+static bool tjs__wasm_funcref_from_js(JSContext *ctx,
+                                      JSValue owner,
+                                      TJSWasmRefs *refs,
+                                      JSValue js_instance,
+                                      JSValue js_idx,
+                                      uint32_t *p_ref);
+
+/* Convert argument `idx` of a call of the instance, for a parameter of type funcref. The JS
+ * layer passes the { instance, index } of null or a WebAssembly function, and undefined for
+ * anything else. */
+static bool tjs__wasm_funcref_arg(JSContext *ctx, TJSWasmInstance *inst, uint32_t idx, JSValue arg, wasm_val_t *val) {
+    if (!JS_IsObject(arg)) {
+        JS_ThrowTypeError(ctx, "argument %u must be null or a WebAssembly function", (unsigned) idx);
+        return false;
+    }
+
+    JSValue js_instance = JS_GetPropertyStr(ctx, arg, "instance");
+    JSValue js_idx = JS_GetPropertyStr(ctx, arg, "index");
+    uint32_t ref;
+    /* The instance can store it anywhere, so it keeps the function for as long as it lives. */
+    bool ok = tjs__wasm_funcref_from_js(ctx, inst->obj, &inst->refs, js_instance, js_idx, &ref);
+    JS_FreeValue(ctx, js_instance);
+    JS_FreeValue(ctx, js_idx);
+    if (ok) {
+        val->kind = WASM_FUNCREF;
+        val->of.i32 = (int32_t) ref;
+    }
+    return ok;
+}
+
+static JSValue tjs__wasm_result_to_js(JSContext *ctx, wasm_valkind_t type, const wasm_val_t *val) {
+    switch (type) {
+        case WASM_EXTERNREF:
+            return tjs__externref_value(ctx, (uint32_t) val->of.foreign);
+        case WASM_FUNCREF:
+            /* WAMR returns it as an i32. */
+            return tjs__wasm_funcref_to_js(ctx, (uint32_t) val->of.i32);
+        default:
+            return tjs__wasm_val_to_js(ctx, val);
+    }
+}
+
+/* Funcrefs are what the JS layer has instead of a function: see tjs__wasm_funcref_arg for the
+ * arguments, and tjs__wasm_funcref_to_js for the results. */
 static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
                                         TJSWasmInstance *inst,
                                         wasm_function_inst_t func,
@@ -1549,6 +1604,10 @@ static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
     if (param_count > 0) {
         wasm_func_get_param_types(func, inst->module_inst, param_types);
     }
+    wasm_valkind_t result_types[TJS__WASM_MAX_ARGS];
+    if (result_count > 0) {
+        wasm_func_get_result_types(func, inst->module_inst, result_types);
+    }
 
     wasm_val_t params[TJS__WASM_MAX_ARGS];
     wasm_val_t results[TJS__WASM_MAX_ARGS];
@@ -1558,14 +1617,15 @@ static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
 
     for (; converted < param_count; converted++) {
         uint32_t j = converted;
-        if ((int) j < argc || param_types[j] == WASM_EXTERNREF) {
-            if (!tjs__js_to_wasm_val(ctx, (int) j < argc ? argv[j] : JS_UNDEFINED, param_types[j], &params[j])) {
+        JSValue arg = (int) j < argc ? argv[j] : JS_UNDEFINED;
+        if (param_types[j] == WASM_FUNCREF) {
+            if (!tjs__wasm_funcref_arg(ctx, inst, j, arg, &params[j])) {
                 goto done;
             }
-        } else if (param_types[j] == WASM_FUNCREF) {
-            /* The missing argument is undefined, which isn't a reference. */
-            JS_ThrowTypeError(ctx, "argument %u must be null or a WebAssembly function", (unsigned) j);
-            goto done;
+        } else if ((int) j < argc || param_types[j] == WASM_EXTERNREF) {
+            if (!tjs__js_to_wasm_val(ctx, arg, param_types[j], &params[j])) {
+                goto done;
+            }
         } else {
             params[j].kind = param_types[j];
             params[j].of.i64 = 0;
@@ -1576,8 +1636,7 @@ static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
     bool ok = wasm_runtime_call_wasm_a(inst->exec_env, func, result_count, results, param_count, params);
     /* Now, because an externref in the results is only valid until something drops it. */
     for (uint32_t j = 0; ok && j < result_count; j++) {
-        rets[j] = results[j].kind == WASM_EXTERNREF ? tjs__externref_value(ctx, (uint32_t) results[j].of.foreign)
-                                                    : tjs__wasm_val_to_js(ctx, &results[j]);
+        rets[j] = tjs__wasm_result_to_js(ctx, result_types[j], &results[j]);
     }
     tjs__wasm_leave(ctx, inst, previous);
 
@@ -2606,6 +2665,51 @@ static JSValue tjs_wasm_setfuncwrapper(JSContext *ctx, JSValue this_val, int arg
     return JS_UNDEFINED;
 }
 
+/* The positions of the funcrefs in a list of types. */
+static JSValue tjs__wasm_funcref_positions(JSContext *ctx, const uint8_t *types, uint32_t count) {
+    JSValue positions = JS_NewArray(ctx);
+    if (JS_IsException(positions)) {
+        return positions;
+    }
+    uint32_t n = 0;
+    for (uint32_t j = 0; j < count; j++) {
+        if (types[j] == VALUE_TYPE_FUNCREF) {
+            JS_DefinePropertyValueUint32(ctx, positions, n++, JS_NewUint32(ctx, j), JS_PROP_C_W_E);
+        }
+    }
+    return positions;
+}
+
+/* getFuncrefPositions(instance, index): which of the { params, results } of a function are
+ * funcrefs, and its resultCount: one result isn't in an array. Undefined if none is. */
+static JSValue tjs_wasm_getfuncrefpositions(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSWasmInstance *i = tjs_wasm_instance_get(ctx, argv[0]);
+    if (!i) {
+        return JS_EXCEPTION;
+    }
+
+    uint32_t idx;
+    if (!tjs__wasm_to_func_index(ctx, i, argv[1], &idx)) {
+        return JS_EXCEPTION;
+    }
+
+    const WASMFuncType *type = tjs__wasm_func_type(&((WASMModuleInstance *) i->module_inst)->e->functions[idx]);
+    if (!tjs__wasm_has_type(type, VALUE_TYPE_FUNCREF)) {
+        return JS_UNDEFINED;
+    }
+
+    JSValue obj = JS_NewObject(ctx);
+    if (JS_IsException(obj)) {
+        return obj;
+    }
+    JSValue params = tjs__wasm_funcref_positions(ctx, type->types, type->param_count);
+    JSValue results = tjs__wasm_funcref_positions(ctx, type->types + type->param_count, type->result_count);
+    JS_DefinePropertyValueStr(ctx, obj, "params", params, JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx, obj, "results", results, JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx, obj, "resultCount", JS_NewUint32(ctx, type->result_count), JS_PROP_C_W_E);
+    return obj;
+}
+
 /* What a funcref is for the JS layer: null, the function that it sees, or, if it hasn't
  * seen it yet, [instance, index]: it then makes one and calls setFuncWrapper. */
 static JSValue tjs__wasm_funcref_to_js(JSContext *ctx, uint32_t ref) {
@@ -2630,15 +2734,6 @@ static JSValue tjs__wasm_funcref_to_js(JSContext *ctx, uint32_t ref) {
     JS_DefinePropertyValueUint32(ctx, arr, 0, JS_DupValue(ctx, i->obj), JS_PROP_C_W_E);
     JS_DefinePropertyValueUint32(ctx, arr, 1, JS_NewUint32(ctx, idx), JS_PROP_C_W_E);
     return arr;
-}
-
-static bool tjs__wasm_has_funcref(const WASMFuncType *type) {
-    for (uint32_t j = 0; j < (uint32_t) type->param_count + type->result_count; j++) {
-        if (type->types[j] == VALUE_TYPE_FUNCREF) {
-            return true;
-        }
-    }
-    return false;
 }
 
 /* The other way round, for a funcref that JS gives to `owner`, a native Instance or Table
@@ -2671,7 +2766,8 @@ static bool tjs__wasm_funcref_from_js(JSContext *ctx,
         /* A call of such a function can bring back functions of the owner. For any
          * other function this would only keep the owner alive for no reason. */
         const WASMFunctionInstance *func = &((WASMModuleInstance *) i->module_inst)->e->functions[idx];
-        if (tjs__wasm_has_funcref(tjs__wasm_func_type(func)) && !tjs__wasm_refs_add_object(ctx, &i->refs, owner)) {
+        if (tjs__wasm_has_type(tjs__wasm_func_type(func), VALUE_TYPE_FUNCREF) &&
+            !tjs__wasm_refs_add_object(ctx, &i->refs, owner)) {
             return false;
         }
     }
@@ -3073,6 +3169,7 @@ static const JSCFunctionListEntry tjs_wasm_funcs[] = {
     TJS_CFUNC_DEF("callFuncByIndex", 3, tjs_wasm_callfuncbyindex),
     TJS_CFUNC_DEF("getFuncIndex", 2, tjs_wasm_getfuncindex),
     TJS_CFUNC_DEF("getFuncWrapper", 2, tjs_wasm_getfuncwrapper),
+    TJS_CFUNC_DEF("getFuncrefPositions", 2, tjs_wasm_getfuncrefpositions),
     TJS_CFUNC_DEF("getGlobal", 1, tjs_wasm_getglobal),
     TJS_CFUNC_DEF("getGlobalImportTypes", 1, tjs_wasm_getglobalimporttypes),
     TJS_CFUNC_DEF("getGlobalInfo", 2, tjs_wasm_getglobalinfo),
