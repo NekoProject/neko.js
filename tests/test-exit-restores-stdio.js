@@ -1,20 +1,21 @@
-// neko makes the pipes that it uses as stdin and stdout non-blocking, and undoes that when it exits,
-// like Node does. The next program that uses the same pipe would fail with EAGAIN otherwise.
+// neko makes the pipes that it uses as stdin and stdout non-blocking, and undoes that when it exits
+// or SIGTERM ends it, like Node does. The next program that uses the same pipe would fail with EAGAIN
+// otherwise.
 import assert from 'neko:assert';
 
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// Runs code in neko, then a shell command with the same stdin and stdout.
-function spawnBefore(command, code) {
-    return neko.spawn([ 'sh', '-c', `"$0" eval "$1" && ${command}`, neko.exePath, code ], {
+// Runs code in neko, then a shell command with the same stdin and stdout if neko ended as expected.
+function spawnBefore(command, code, status = 0) {
+    return neko.spawn([ 'sh', '-c', `"$0" eval "$1"; [ $? = ${status} ] && ${command}`, neko.exePath, code ], {
         stdin: 'pipe',
         stdout: 'pipe',
     });
 }
 
-async function checkStdin() {
-    const proc = spawnBefore('echo ended && cat', 'neko.stdin.isTerminal');
+async function checkStdin(end, status) {
+    const proc = spawnBefore('echo ended && cat', `neko.stdin.isTerminal; ${end}`, status);
     const writer = proc.stdin.getWriter();
     let output = '';
 
@@ -43,5 +44,9 @@ async function checkStdout() {
 }
 
 if (navigator.userAgentData.platform !== 'Windows') {
-    await Promise.all([ checkStdin(), checkStdout() ]);
+    await Promise.all([
+        checkStdin('', 0),
+        checkStdin('neko.kill(neko.pid, "SIGTERM"); setTimeout(() => {}, 5000);', 128 + 15),
+        checkStdout(),
+    ]);
 }

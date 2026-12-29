@@ -1139,6 +1139,32 @@ static void tjs__restore_stdio_flags(void) {
         }
     }
 }
+
+/* The functions registered with atexit() don't run when a signal ends the process, and the terminal
+ * would stay in raw mode. */
+static void tjs__restore_stdio_and_die(int signum) {
+    uv_tty_reset_mode();
+    tjs__restore_stdio_flags();
+
+    /* Takes effect when this handler returns, because signals are blocked until then. SA_RESETHAND
+     * has brought the default action back. */
+    raise(signum);
+}
+
+static void tjs__restore_stdio_on_signal(int signum) {
+    struct sigaction sa;
+    CHECK_EQ(sigaction(signum, NULL, &sa), 0);
+
+    /* Shells do this with SIGINT for a program that a script runs in the background. */
+    if (sa.sa_handler == SIG_IGN) {
+        return;
+    }
+
+    sa = (struct sigaction){ .sa_handler = tjs__restore_stdio_and_die, .sa_flags = SA_RESETHAND };
+    /* With SIGTTOU blocked, a background process can restore the terminal too. */
+    sigfillset(&sa.sa_mask);
+    CHECK_EQ(sigaction(signum, &sa, NULL), 0);
+}
 #endif
 
 void TJS_Initialize(int argc, char **argv) {
@@ -1146,6 +1172,10 @@ void TJS_Initialize(int argc, char **argv) {
 #ifndef _WIN32
     tjs__save_stdio_flags();
     atexit(tjs__restore_stdio_flags);
+
+    /* The same signals as in Node.js. */
+    tjs__restore_stdio_on_signal(SIGINT);
+    tjs__restore_stdio_on_signal(SIGTERM);
 #endif
 
     CHECK_EQ(0, uv_replace_allocator(tjs__malloc, tjs__realloc, tjs__calloc, tjs__free));
