@@ -3,8 +3,11 @@ import { getKeyAlgorithm } from './crypto-key.js';
 import { digest } from './digest.js';
 import { ecGenerateKey, ecdsaSign, ecdsaVerify, ecdhDeriveBits, ecImportKey, ecExportKey } from './ec.js';
 import { ed25519GenerateKey, ed25519Sign, ed25519Verify, ed25519ImportKey, ed25519ExportKey } from './ed.js';
-import { copyBufferSource, hashBlockSizes, isBufferSource, normalizeHashAlgorithm } from './helpers.js';
-import { hmacSign, hmacVerify, hmacGenerateKey, hmacImportKey, hmacExportKey } from './hmac.js';
+import { copyBufferSource, isBufferSource, toUnsignedLong } from './helpers.js';
+import {
+    hmacSign, hmacVerify, hmacGenerateKey, hmacImportKey, hmacExportKey,
+    normalizeHmacKeyAlgorithm, defaultHmacKeyLength,
+} from './hmac.js';
 import { kdfImportKey, pbkdf2DeriveBits, hkdfDeriveBits } from './kdf.js';
 import {
     rsaGenerateKey, rsaOaepEncrypt, rsaOaepDecrypt,
@@ -69,17 +72,7 @@ function normalizeAlgorithm(algorithm) {
 
 // `unsigned long?`, where a number out of range is an error, as in Node.
 function normalizeLength(length) {
-    if (length === undefined || length === null) {
-        return null;
-    }
-
-    const number = Math.trunc(length);
-
-    if (!(number >= 0 && number <= 0xffffffff)) {
-        throw new TypeError(`Invalid length: ${length}`);
-    }
-
-    return number;
+    return length === undefined || length === null ? null : toUnsignedLong(length);
 }
 
 // In the order in which `key.usages` lists them.
@@ -228,13 +221,11 @@ export class SubtleCrypto {
 
                 break;
 
-            case 'HMAC': {
-                const hashName = normalizeHashAlgorithm(derivedKeyType.hash);
-
-                length = normalizeLength(derivedKeyType.length) || (hashBlockSizes[hashName] * 8);
-                derivedKeyType.length = length;
+            case 'HMAC':
+                derivedKeyType = normalizeHmacKeyAlgorithm(derivedKeyType);
+                derivedKeyType.length ??= defaultHmacKeyLength(derivedKeyType.hash);
+                length = derivedKeyType.length;
                 break;
-            }
 
             // Any secret is a key for these, so they take all of it.
             case 'HKDF':
@@ -391,6 +382,11 @@ export class SubtleCrypto {
         unwrapAlgorithm = normalizeAlgorithm(unwrapAlgorithm);
         unwrappedKeyAlgorithm = normalizeAlgorithm(unwrappedKeyAlgorithm);
         keyUsages = normalizeUsages(keyUsages);
+
+        // importKey() only looks at the length after decrypting. If it is an object, its value may differ by then.
+        if (unwrappedKeyAlgorithm.name === 'HMAC') {
+            unwrappedKeyAlgorithm = normalizeHmacKeyAlgorithm(unwrappedKeyAlgorithm);
+        }
 
         if (!unwrappingKey?.usages?.includes('unwrapKey')) {
             throw new DOMException('Key does not support the "unwrapKey" operation', 'InvalidAccessError');

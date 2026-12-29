@@ -76,6 +76,24 @@ export function copyBufferSource(data) {
     return toUint8Array(data).slice();
 }
 
+// `[EnforceRange] unsigned long`
+export function toUnsignedLong(value) {
+    const number = Math.trunc(value);
+
+    if (!(number >= 0 && number <= 0xffffffff)) {
+        throw new TypeError(`Invalid length: ${value}`);
+    }
+
+    return number;
+}
+
+// For a length in bits that ends within the last byte: sets the rest of that byte to 0.
+export function clearSpareBits(bytes, length) {
+    bytes[bytes.length - 1] &= 0xff << (bytes.length * 8 - length);
+
+    return bytes;
+}
+
 // The first bits of a shared secret, or all of them for a length of null. The
 // result is made of whole bytes, and the bits it has too many are 0.
 export function leadingBits(secret, length) {
@@ -83,11 +101,7 @@ export function leadingBits(secret, length) {
         return secret.buffer;
     }
 
-    const bytes = secret.slice(0, Math.ceil(length / 8));
-
-    bytes[bytes.length - 1] &= 0xff << (bytes.length * 8 - length);
-
-    return bytes.buffer;
+    return clearSpareBits(secret.slice(0, Math.ceil(length / 8)), length).buffer;
 }
 
 export const curveAlgorithms = {

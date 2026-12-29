@@ -1,6 +1,6 @@
 import { createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData } from './crypto-key.js';
 import {
-    digestAlgorithms, nativeHmacSign, normalizeHashAlgorithm,
+    digestAlgorithms, nativeHmacSign, normalizeHashAlgorithm, toUnsignedLong, clearSpareBits,
     hashBlockSizes, randomBytes, toUint8Array, base64urlEncode, base64urlDecode,
 } from './helpers.js';
 
@@ -85,8 +85,27 @@ export function hmacVerify(algorithm, key, signature, data) {
     });
 }
 
+export function defaultHmacKeyLength(hashName) {
+    return hashBlockSizes[hashName] * 8;
+}
+
+// The algorithm for a new key. Its length is in bits, and undefined if the caller gave none.
+export function normalizeHmacKeyAlgorithm(algorithm, zeroLengthError = 'DataError') {
+    const hash = normalizeHashAlgorithm(algorithm.hash);
+    const length = algorithm.length === undefined ? undefined : toUnsignedLong(algorithm.length);
+
+    if (length === 0) {
+        throw new DOMException('The length of an HMAC key must not be 0', zeroLengthError);
+    }
+
+    return { name: 'HMAC', hash, length };
+}
+
 export function hmacGenerateKey(algorithm, extractable, keyUsages) {
-    const hashName = normalizeHashAlgorithm(algorithm.hash);
+    const {
+        hash: hashName,
+        length = defaultHmacKeyLength(hashName),
+    } = normalizeHmacKeyAlgorithm(algorithm, 'OperationError');
     const validUsages = [ 'sign', 'verify' ];
 
     for (const usage of keyUsages) {
@@ -95,20 +114,21 @@ export function hmacGenerateKey(algorithm, extractable, keyUsages) {
         }
     }
 
-    const length = Number(algorithm.length) || (hashBlockSizes[hashName] * 8);
     const algo = { name: 'HMAC', hash: { name: hashName }, length };
+    const keyData = clearSpareBits(randomBytes(Math.ceil(length / 8)), length);
 
-    return createCryptoKey('secret', extractable, algo, keyUsages, randomBytes(length / 8));
+    return createCryptoKey('secret', extractable, algo, keyUsages, keyData);
 }
 
 const hmacJwkAlg = { 'SHA-1': 'HS1', 'SHA-256': 'HS256', 'SHA-384': 'HS384', 'SHA-512': 'HS512' };
 
 export function hmacImportKey(format, keyData, algorithm, extractable, keyUsages) {
+    const { hash: hashName, length: requestedLength } = normalizeHmacKeyAlgorithm(algorithm);
+
     if (format !== 'raw' && format !== 'jwk') {
         throw new DOMException(`Unsupported key format: ${format}`, 'NotSupportedError');
     }
 
-    const hashName = normalizeHashAlgorithm(algorithm.hash);
     const validUsages = [ 'sign', 'verify' ];
 
     for (const usage of keyUsages) {
@@ -143,11 +163,16 @@ export function hmacImportKey(format, keyData, algorithm, extractable, keyUsages
         throw new DOMException('Key data must not be empty', 'DataError');
     }
 
-    const length = Number(algorithm.length) || (rawBytes.byteLength * 8);
+    const length = requestedLength ?? rawBytes.byteLength * 8;
+
+    if (Math.ceil(length / 8) !== rawBytes.byteLength) {
+        throw new DOMException(
+            `Key data of ${rawBytes.byteLength} bytes does not match a length of ${length} bits`, 'DataError');
+    }
 
     const algo = { name: 'HMAC', hash: { name: hashName }, length };
 
-    return createCryptoKey('secret', extractable, algo, keyUsages, rawBytes);
+    return createCryptoKey('secret', extractable, algo, keyUsages, clearSpareBits(rawBytes, length));
 }
 
 export function hmacExportKey(format, key) {

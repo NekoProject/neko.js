@@ -28,4 +28,10 @@ for (const algorithm of [ { name: 'ECDH', namedCurve: 'P-256' }, { name: 'X25519
 
         assert.ok(error instanceof TypeError, `${name}: ${length} is out of range (${error})`);
     }
+
+    for (const length of [ 0, null, '' ]) {
+        const error = await derive(length).then(() => null, e => e);
+
+        assert.eq(error?.name, 'DataError', `${name}: ${length} is a length of 0`);
+    }
 }

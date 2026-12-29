@@ -172,6 +172,12 @@ As in Node.js, a secret or private key needs at least one usage. Without one, `i
 
 When `generateKey()` makes a pair, one of the usages must be for the private key: `['verify']` alone fails, `['sign']` works. The usages of a public key can be empty.
 
+As in Node.js, the `length` of an HMAC key is a number of bits, and it is checked:
+
+- A `length` that is `0`, negative, too large or not a number is an error. In txiki.js, `generateKey()` returns an empty key for `'abc'`, and a key of the default length for `0`. To get the default length, leave `length` out.
+- `importKey()` throws a `DataError` if the key has more or fewer bytes than `length` needs. txiki.js ignores `length`. To use all bytes, leave it out.
+- If `length` is not a multiple of 8, the key has another byte for the remaining bits, and the rest of that byte is `0`. For `250`, `generateKey()` returns 32 bytes; in txiki.js it returns 31. `importKey()` sets the rest of the last byte to `0` too, so the key makes other signatures than in txiki.js. To get the old ones, leave `length` out.
+
 ## structuredClone and postMessage
 
 As in Node.js:
