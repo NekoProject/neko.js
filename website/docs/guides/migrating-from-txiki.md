@@ -455,6 +455,8 @@ As in Node.js, `neko.spawn()` throws a `TypeError` if the program, an argument, 
 
 If the output is a pipe, `write()` resolves once the pipe has taken all of the data, so it can wait for the program that reads it. In txiki.js it resolves at once, and what is still queued is lost if you then call `tjs.exit()`.
 
+`console.log()` and `console.error()` write all of their text to a pipe, even after the program has used `neko.stdout` or `neko.stderr`. In txiki.js, what doesn't fit into the pipe is then lost. They wait for the program that reads the pipe, as they also do if `neko.stdout` was never used. While a `write()` to the same pipe is in progress, they return at once, and their text follows the data of that `write()`.
+
 ## Readline
 
 As in Node.js, `Ctrl-C` closes a [`neko:readline`](/docs/api/neko-readline) interface on a terminal, and a waiting `question()` rejects with an `AbortError`. In txiki.js it only clears the line, so it can't be used to leave the program. Pass `onInterrupt` to decide yourself what it does.

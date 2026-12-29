@@ -29,6 +29,7 @@
 #include <quickjs.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <uv.h>
@@ -149,6 +150,8 @@ const char *tjs_to_cstring_without_nul(JSContext *ctx, JSValue val, const char *
 int tjs_obj2addr(JSContext *ctx, JSValue obj, struct sockaddr_storage *ss);
 void tjs_addr2obj(JSContext *ctx, JSValue obj, const struct sockaddr *sa, bool skip_port);
 void tjs_call_handler(JSContext *ctx, JSValue func, int argc, JSValue *argv);
+void tjs__print(FILE *f, const char *data, size_t len);
+void tjs__eprintf(TJS_PRINTF_FORMAT const char *fmt, ...) TJS_PRINTF_FORMAT_ATTR(1, 2);
 void tjs_dump_error(JSContext *ctx);
 void tjs_dump_error1(JSContext *ctx, JSValue exception_val);
 

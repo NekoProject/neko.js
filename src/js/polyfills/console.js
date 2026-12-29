@@ -326,7 +326,7 @@ Object.defineProperty(globalThis, 'console', {
     value: createConsole({
         clearConsole() {
             if (tjs.stdout.isTerminal && tjs.env.TERM !== 'dumb') {
-                core.stdoutPrint(kConsoleClear);
+                core.print(core.STDOUT_FILENO, kConsoleClear);
             }
         },
         printer(logLevel, args, { indent, isWarn }) {
@@ -341,9 +341,9 @@ Object.defineProperty(globalThis, 'console', {
             const str = (' ').repeat(indent*2) + msg + '\n';
 
             if ([ 'error', 'trace', 'warn' ].includes(logLevel) || isWarn) {
-                core.stderrPrint(str);
+                core.print(core.STDERR_FILENO, str);
             } else {
-                core.stdoutPrint(str);
+                core.print(core.STDOUT_FILENO, str);
             }
         },
     })

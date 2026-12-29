@@ -4,6 +4,26 @@ import { writeAll } from './fs.js';
 
 const CHUNK_SIZE = 16640;
 
+// What console.log() prints while a pipe is still taking a chunk of neko.stdout. It is printed after
+// that chunk, not in the middle of it. The keys are the descriptors with such a chunk.
+const waitingText = new Map();
+
+function printNow(fd, text) {
+    if (fd === core.STDOUT_FILENO) {
+        core.stdoutPrint(text);
+    } else {
+        core.stderrPrint(text);
+    }
+}
+
+core.print = (fd, text) => {
+    if (waitingText.has(fd)) {
+        waitingText.set(fd, waitingText.get(fd) + text);
+    } else {
+        printNow(fd, text);
+    }
+};
+
 // A stream does not tell its source when a reader is released, and the read that this reader
 // was waiting for would keep the handle reading, and the event loop alive.
 class StdioReader extends ReadableStreamDefaultReader {
@@ -152,7 +172,7 @@ class StdioWritableStream extends WritableStream {
     #type;
     #closedState;
 
-    constructor(handle, type) {
+    constructor(handle, type, fd) {
         // Shared state object so sink callbacks can mark the stream as closed.
         const state = { closed: false };
 
@@ -176,6 +196,13 @@ class StdioWritableStream extends WritableStream {
             let pendingWrite;
 
             handle.onwrite = error => {
+                if (waitingText.has(fd)) {
+                    const text = waitingText.get(fd);
+
+                    waitingText.delete(fd);
+                    printNow(fd, text);
+                }
+
                 if (error) {
                     pendingWrite?.reject(error);
                 } else {
@@ -188,6 +215,12 @@ class StdioWritableStream extends WritableStream {
                     // Returns true if everything was written at once.
                     if (!handle.write(chunk) && !isBlockingPipe) {
                         pendingWrite = Promise.withResolvers();
+
+                        // A terminal has taken the whole chunk by now.
+                        if (type === 'pipe') {
+                            waitingText.set(fd, '');
+                        }
+
                         await pendingWrite.promise;
                     }
                 },
@@ -256,7 +289,7 @@ function createHandle(fd) {
                 rawHandle.setBlocking(true);
             }
 
-            return { handle: rawHandle, type, isStdin };
+            return { handle: rawHandle, type, fd, isStdin };
         }
 
         case 'pipe': {
@@ -269,13 +302,13 @@ function createHandle(fd) {
                 rawHandle.setBlocking(true);
             }
 
-            return { handle: rawHandle, type, isStdin };
+            return { handle: rawHandle, type, fd, isStdin };
         }
 
         case 'file': {
             const rawHandle = new core.File(fd, pathByFd(fd));
 
-            return { handle: rawHandle, type, isStdin };
+            return { handle: rawHandle, type, fd, isStdin };
         }
 
         default:
@@ -292,7 +325,7 @@ function createStreamFromHandle(info) {
         return new StdioReadableStream(info.handle, info.type);
     }
 
-    return new StdioWritableStream(info.handle, info.type);
+    return new StdioWritableStream(info.handle, info.type, info.fd);
 }
 
 function pathByFd(fd) {

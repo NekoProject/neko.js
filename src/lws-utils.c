@@ -382,7 +382,7 @@ static bool tjs__put_ca_bundle(TJSRuntime *qrt, TBuf *pem) {
     if (ok) {
         tjs__put_certs(pem, &chain);
     } else {
-        fprintf(stderr, "warning: ignoring CA bundle (%s): %s\n", path, reason);
+        tjs__eprintf("warning: ignoring CA bundle (%s): %s\n", path, reason);
     }
 
     mbedtls_x509_crt_free(&chain);
@@ -397,12 +397,12 @@ static void tjs__put_extra_ca_certs(TJSRuntime *qrt, TBuf *pem, const char *name
 
     int r = tjs__load_certs(qrt->ctx, path, &chain, &ret, &parsed, &skipped);
     if (r != 0) {
-        fprintf(stderr, "warning: ignoring %s (%s): %s\n", name, path, uv_strerror(r));
+        tjs__eprintf("warning: ignoring %s (%s): %s\n", name, path, uv_strerror(r));
     } else if (parsed == 0) {
-        fprintf(stderr, "warning: ignoring %s (%s): no certificate in it could be parsed\n", name, path);
+        tjs__eprintf("warning: ignoring %s (%s): no certificate in it could be parsed\n", name, path);
     } else {
         if (skipped > 0) {
-            fprintf(stderr, "warning: %s (%s): skipped %d certificate(s) that failed to parse\n", name, path, skipped);
+            tjs__eprintf("warning: %s (%s): skipped %d certificate(s) that failed to parse\n", name, path, skipped);
         }
         tjs__put_certs(pem, &chain);
     }

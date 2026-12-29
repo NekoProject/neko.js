@@ -1406,11 +1406,10 @@ static void tjs__warn_unsettled_top_level_await(TJSRuntime *qrt) {
     const char *name = JS_IsString(entry) ? JS_ToCString(ctx, entry) : NULL;
 
     if (name) {
-        fprintf(stderr, "Warning: Detected unsettled top-level await in %s\n", name);
+        tjs__eprintf("Warning: Detected unsettled top-level await in %s\n", name);
     } else {
-        fprintf(stderr, "Warning: Detected unsettled top-level await\n");
+        tjs__eprintf("Warning: Detected unsettled top-level await\n");
     }
-    fflush(stderr);
 
     JS_FreeCString(ctx, name);
     JS_FreeValue(ctx, entry);

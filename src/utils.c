@@ -25,12 +25,20 @@
 #include "utils.h"
 
 #include "hash.h"
+#include "mem.h"
 #include "private.h"
 #include "tjs.h"
 
+#include <errno.h>
 #include <mbedtls/entropy.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <poll.h>
+#include <unistd.h>
+#endif
 
 
 int tjs__entropy_uv(void *ctx, unsigned char *output, size_t len) {
@@ -171,13 +179,57 @@ void tjs_addr2obj(JSContext *ctx, JSValue obj, const struct sockaddr *sa, bool s
     }
 }
 
-static void tjs_dump_obj(JSContext *ctx, FILE *f, JSValue val) {
+/* Writes all of the data to stdout or stderr. fwrite() gives up when a non-blocking pipe is full, and
+ * the pipe is non-blocking once neko.stdout has been used, or if we were started with such a pipe. */
+void tjs__print(FILE *f, const char *data, size_t len) {
+#ifdef _WIN32
+    fwrite(data, 1, len, f);
+    fflush(f);
+#else
+    int fd = fileno(f);
+    while (len > 0) {
+        ssize_t r = write(fd, data, len);
+        if (r >= 0) {
+            data += r;
+            len -= r;
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+            poll(&pfd, 1, -1);
+        } else if (errno != EINTR) {
+            break;
+        }
+    }
+#endif
+}
+
+void tjs__eprintf(const char *fmt, ...) {
+    va_list ap;
+
+    va_start(ap, fmt);
+    int len = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (len < 0) {
+        return; /* longer than INT_MAX */
+    }
+
+    char *buf = tjs__malloc(len + 1);
+    CHECK_NOT_NULL(buf);
+
+    va_start(ap, fmt);
+    vsnprintf(buf, len + 1, fmt, ap);
+    va_end(ap);
+
+    tjs__print(stderr, buf, len);
+    tjs__free(buf);
+}
+
+static void tjs_dump_obj(JSContext *ctx, JSValue val) {
     const char *str = JS_ToCString(ctx, val);
     if (str) {
-        fprintf(f, "%s\n", str);
+        tjs__eprintf("%s\n", str);
         JS_FreeCString(ctx, str);
     } else {
-        fprintf(f, "[exception]\n");
+        tjs__eprintf("[exception]\n");
     }
 }
 
@@ -254,18 +306,18 @@ void tjs_dump_error(JSContext *ctx) {
 
 static void tjs_dump_error_chain(JSContext *ctx, JSValue exception_val, int depth) {
     if (depth > 10) {
-        fprintf(stderr, "Caused by: <error chain too deep>\n");
+        tjs__eprintf("Caused by: <error chain too deep>\n");
         return;
     }
     if (depth > 0) {
-        fprintf(stderr, "Caused by: ");
+        tjs__eprintf("Caused by: ");
     }
     int is_error = JS_IsError(exception_val);
-    tjs_dump_obj(ctx, stderr, exception_val);
+    tjs_dump_obj(ctx, exception_val);
     if (is_error) {
         JSValue stack = JS_GetPropertyStr(ctx, exception_val, "stack");
         if (!JS_IsUndefined(stack)) {
-            tjs_dump_obj(ctx, stderr, stack);
+            tjs_dump_obj(ctx, stack);
         }
         JS_FreeValue(ctx, stack);
 
@@ -279,7 +331,6 @@ static void tjs_dump_error_chain(JSContext *ctx, JSValue exception_val, int dept
 
 void tjs_dump_error1(JSContext *ctx, JSValue exception_val) {
     tjs_dump_error_chain(ctx, exception_val, 0);
-    fflush(stderr);
 }
 
 void tjs_call_handler(JSContext *ctx, JSValue func, int argc, JSValue *argv) {

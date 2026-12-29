@@ -97,9 +97,7 @@ static JSValue tjs_print(JSContext *ctx, JSValue this_val, int argc, JSValue *ar
     if (!str) {
         return JS_EXCEPTION;
     }
-    FILE *f = magic == 0 ? stdout : stderr;
-    fwrite(str, 1, len, f);
-    fflush(f);
+    tjs__print(magic == 0 ? stdout : stderr, str, len);
     JS_FreeCString(ctx, str);
     return JS_UNDEFINED;
 }
