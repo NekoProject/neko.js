@@ -745,12 +745,9 @@ static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, 
         goto fail;
     }
 
-    /* A native write may have started, which pins its buffer by marking it immutable.
-     * JS_DetachArrayBuffer ignores that flag and would free memory the write still
-     * reads. */
+    /* A native write may have started, which pins its buffer. */
     for (int64_t i = 0; i < nbufs; i++) {
-        if (JS_IsImmutableArrayBuffer(bufs[i]) == 1) {
-            JS_ThrowTypeError(ctx, "Cannot transfer an immutable ArrayBuffer");
+        if (!tjs__check_buf_transfer(ctx, bufs[i])) {
             goto fail;
         }
     }

@@ -357,6 +357,21 @@ int tjs_buf_ref_get(JSContext *ctx, JSValueConst obj, TJSBufferRef *ref) {
     return 0;
 }
 
+/* Has to be called before JS_DetachArrayBuffer for a buffer that JS transfers. That ignores
+ * both flags and gives the data up, which a native request can still use. The buffer of a
+ * WebAssembly.Memory isn't immutable then, but JS must never detach it. */
+bool tjs__check_buf_transfer(JSContext *ctx, JSValueConst abuf) {
+    if (JS_IsImmutableArrayBuffer(abuf) == 1) {
+        JS_ThrowTypeError(ctx, "Cannot transfer an immutable ArrayBuffer");
+        return false;
+    }
+    if (JS_IsUndetachableArrayBuffer(abuf) == 1) {
+        JS_ThrowTypeError(ctx, "Cannot transfer the buffer of a WebAssembly.Memory");
+        return false;
+    }
+    return true;
+}
+
 /* For a buffer that is about to be detached although requests still use its data, which the
  * caller keeps alive until `func` is called. Returns false if none does. */
 bool tjs__buf_on_unpin(JSContext *ctx, JSValueConst abuf, void (*func)(JSRuntime *rt, void *opaque), void *opaque) {
