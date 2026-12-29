@@ -144,6 +144,12 @@ class MessagePort extends EventTarget {
         }
     }
 
+    // `instanceof` alone also accepts a Proxy of a port and an object that inherits from one.
+    // It can run code of a Proxy, so the field, which these don't have, is checked first.
+    static #isPort(t) {
+        return typeof t === 'object' && t !== null && #handle in t && t instanceof MessagePort;
+    }
+
     // Check a transfer list and sort it into what the native side takes. `sourcePort` (if
     // any) cannot appear in its own transfer list.
     static #sortTransfer(transfer, sourcePort) {
@@ -159,7 +165,7 @@ class MessagePort extends EventTarget {
 
             seen.add(t);
 
-            if (t instanceof MessagePort) {
+            if (MessagePort.#isPort(t)) {
                 if (t === sourcePort) {
                     throw new DOMException('The source port cannot be transferred', 'DataCloneError');
                 }

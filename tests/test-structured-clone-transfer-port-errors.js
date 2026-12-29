@@ -22,6 +22,15 @@ const cases = {
     'a closed port': () => [ null, closed ],
     'a transferred port': () => [ null, detached ],
     'an object that is not transferable': () => [ null, {} ],
+    'a Proxy of a port': () => [ null, new Proxy(new MessageChannel().port1, {}) ],
+    'a revoked Proxy of a port': () => {
+        const { proxy, revoke } = Proxy.revocable(new MessageChannel().port1, {});
+
+        revoke();
+
+        return [ null, proxy ];
+    },
+    'an object that inherits from a port': () => [ null, Object.create(new MessageChannel().port1) ],
     'a function in the value': port => [ { port, fn() {} } ],
     'a getter that closes a port': () => {
         const { port1 } = new MessageChannel();

@@ -334,7 +334,7 @@ struct TJSPort {
     TJSMailbox *tx; /* I send here (holds one ref) */
     uv_async_t async;
     TJSPortState state;
-    bool listed;        /* only while postMessage() looks for duplicates in its list */
+    bool listed;        /* only while channel_msg_build_transfer() looks for duplicates */
     JSValue deliver_fn; /* JS (data, ports, kind) -> dispatch */
     JSValue ended_fn;   /* JS () -> the port has ended; undefined on a worker channel */
 };
