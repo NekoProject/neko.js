@@ -169,11 +169,14 @@ static void tjs_httpclient_detach(TJSHandlePin *pin) {
     h->completed = true;
 }
 
+/* A request that has ended only reports that. After an abort or a timeout, lws goes
+ * on reading until it closes the wsi: the response may be a redirect, or a 401 that
+ * asks for the user name of the URL, and either would send the request again. */
 static void maybe_invoke_callback(TJSHttpClient *h, int callback, int argc, JSValue *argv) {
     JSContext *ctx = h->ctx;
 
     JSValue func = h->callbacks[callback];
-    if (!JS_IsFunction(ctx, func)) {
+    if ((h->completed && callback != HC_CALLBACK_COMPLETE) || !JS_IsFunction(ctx, func)) {
         for (int i = 0; i < argc; i++) {
             JS_FreeValue(ctx, argv[i]);
         }
