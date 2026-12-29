@@ -30,6 +30,24 @@ function basicAuthorization({ username, password }) {
     return `Basic ${btoa(decoded)}`;
 }
 
+// What to send as Authorization if the server asks for it, or null. Headers of the
+// caller's own, as [ name, value ], win over the user name and password of the URL.
+function urlAuthorization(url, headers) {
+    if (headers.some(([ name ]) => name.toLowerCase() === 'authorization')) {
+        return null;
+    }
+
+    const parsed = new URL(url);
+
+    return parsed.username || parsed.password ? basicAuthorization(parsed) : null;
+}
+
+// Whether a WWW-Authenticate header has Basic among its schemes. Basic shows the
+// password to the server, so it is not for one that only asks for others.
+function asksForBasic(challenge) {
+    return /(^|,)\s*basic(\s|,|$)/i.test(challenge);
+}
+
 class HttpClient {
     #redirectMode = 'follow';
     #redirectCount = 0;
@@ -328,17 +346,6 @@ class HttpClient {
         });
     }
 
-    // What to send as Authorization if the server asks for it, or null.
-    #urlAuthorization() {
-        if (!this.#useUrlCredentials || this.#headers.some(([ name ]) => name.toLowerCase() === 'authorization')) {
-            return null;
-        }
-
-        const url = new URL(this.#url);
-
-        return url.username || url.password ? basicAuthorization(url) : null;
-    }
-
     #authenticate(client, authorization) {
         this.#leaveResponse(client, () => {
             this.#headers.push([ 'Authorization', authorization ]);
@@ -389,7 +396,9 @@ class HttpClient {
 
         client.onstatus = status => {
             const redirect = this.#redirectMode !== 'manual' && kRedirectStatuses.has(status);
-            const authorization = status === 401 ? this.#urlAuthorization() : null;
+            const authorization = status === 401 && this.#useUrlCredentials
+                ? urlAuthorization(this.#url, this.#headers)
+                : null;
 
             if (!redirect && authorization === null) {
                 this._onstatus?.(status);
@@ -421,7 +430,7 @@ class HttpClient {
 
                 if (name === 'location') {
                     location = location === null ? value : `${location}, ${value}`;
-                } else if (name === 'www-authenticate' && /(^|,)\s*basic(\s|,|$)/i.test(value)) {
+                } else if (name === 'www-authenticate' && asksForBasic(value)) {
                     challenged = true;
                 }
             };
@@ -479,4 +488,4 @@ class HttpClient {
     }
 }
 
-export { HttpClient, isHttpUrl };
+export { asksForBasic, HttpClient, isHttpUrl, urlAuthorization };

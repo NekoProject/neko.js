@@ -2,6 +2,7 @@ import core from 'tjs:internal/core';
 
 import { defineEventAttribute } from './event-target.js';
 import { isIterableObject, isValidHeaderName } from './fetch/headers.js';
+import { asksForBasic, urlAuthorization } from './http-client.js';
 
 const WS = core.WebSocket;
 
@@ -126,7 +127,7 @@ class WebSocket extends EventTarget {
             throw new DOMException(`'${url}' is not a valid WebSocket URL.`, 'SyntaxError');
         }
 
-        const urlStr = this.#url = parsedUrl.href;
+        this.#url = parsedUrl.href;
 
         const isOptions = protocolsOrOptions !== null && typeof protocolsOrOptions === 'object' &&
             !(Symbol.iterator in protocolsOrOptions);
@@ -137,24 +138,21 @@ class WebSocket extends EventTarget {
 
         const protocolStr = protocols.join(',') || null;
 
-        let headerNames = null;
-        let headerValues = null;
+        const headerList = headers !== undefined && headers !== null ? parseHeaders(headers) : [];
 
-        if (headers !== undefined && headers !== null) {
-            const entries = parseHeaders(headers);
-
-            headerNames = [];
-            headerValues = [];
-
-            for (const [ name, value ] of entries) {
-                validateHeaderName(name);
-                validateHeaderValue(value);
-                headerNames.push(name + ':');
-                headerValues.push(value);
-            }
+        for (const [ name, value ] of headerList) {
+            validateHeaderName(name);
+            validateHeaderValue(value);
         }
 
-        const ws = new WS(urlStr, protocolStr, headerNames, headerValues);
+        this.#connect(protocolStr, headerList);
+        this.#readyState = WebSocket.CONNECTING;
+    }
+
+    #connect(protocols, headers) {
+        const names = headers.map(([ name ]) => `${name}:`);
+        const values = headers.map(([ , value ]) => value);
+        const ws = new WS(this.#url, protocols, names, values);
 
         ws.onopen = protocol => {
             this.#protocol = protocol || '';
@@ -176,7 +174,20 @@ class WebSocket extends EventTarget {
             this.dispatchEvent(new MessageEvent('message', { data: msg }));
         };
 
-        ws.onerror = reason => {
+        // The challenge is what a server that answered with a 401 asks for.
+        ws.onerror = (reason, challenge) => {
+            if (challenge !== undefined && asksForBasic(challenge) && this.#readyState === WebSocket.CONNECTING) {
+                // Null the second time, when the headers have it.
+                const authorization = urlAuthorization(this.#url, headers);
+
+                if (authorization !== null) {
+                    ws.onclose = null;
+                    this.#connect(protocols, [ ...headers, [ 'Authorization', authorization ] ]);
+
+                    return;
+                }
+            }
+
             this.dispatchEvent(new ErrorEvent('error', { message: reason || '' }));
         };
 
@@ -186,7 +197,6 @@ class WebSocket extends EventTarget {
         };
 
         this.#ws = ws;
-        this.#readyState = WebSocket.CONNECTING;
     }
 
     get binaryType() {

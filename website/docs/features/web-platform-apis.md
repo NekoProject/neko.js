@@ -90,9 +90,12 @@ The value has the same format as the `integrity` attribute in HTML, and is check
 For a URL like `https://user:password@example.com/`, as in Node.js:
 
 - `fetch` and `new Request()` throw a `TypeError`. A redirect to such a URL fails too.
-- `WebSocket` and `EventSource` connect to `example.com` without sending the user name and password.
+- `EventSource` connects to `example.com` without sending the user name and password.
+- `WebSocket` and `WebSocketStream` also connect without them. If the server answers with a 401 that asks for Basic authentication, they connect once more and send them as `Authorization: Basic`. Unlike Node.js, they do not do this for a 401 that asks for something else, and percent-encoded characters are decoded first.
 
-`XMLHttpRequest` sends them as `Authorization: Basic` if the server answers with a 401 that asks for it. This also works for a user name and password given to `open()`.
+`XMLHttpRequest` answers a 401 in the same way. This also works for a user name and password given to `open()`.
+
+An `Authorization` header that you set yourself is sent from the start, and the user name and password are not used.
 
 ## Web Crypto (SubtleCrypto)
 

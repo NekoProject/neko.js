@@ -116,11 +116,28 @@ static void maybe_call_callback(TJSWs *w, int event, int argc, JSValue *argv) {
     }
 }
 
+/* What a server that refused the handshake with a 401 asks for, or undefined. */
+static JSValue get_challenge(JSContext *ctx, struct lws *wsi) {
+    if (lws_http_client_http_response(wsi) != 401) {
+        return JS_UNDEFINED;
+    }
+
+    int size = lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_WWW_AUTHENTICATE) + 1;
+    char *value = tjs__malloc(size);
+    CHECK_NOT_NULL(value);
+
+    int len = lws_hdr_copy(wsi, value, size, WSI_TOKEN_HTTP_WWW_AUTHENTICATE);
+    JSValue challenge = len > 0 ? JS_NewStringLen(ctx, value, len) : JS_UNDEFINED;
+    tjs__free(value);
+
+    return challenge;
+}
+
 /* The connection is gone. Without the peer's Close frame that is an error. */
-static void report_close(TJSWs *w, const char *error) {
+static void report_close(TJSWs *w, const char *error, JSValue challenge) {
     if (!w->closing.received) {
-        JSValue message = JS_NewString(w->ctx, error);
-        maybe_call_callback(w, WS_CALLBACK_ERROR, 1, &message);
+        JSValue args[2] = { JS_NewString(w->ctx, error), challenge };
+        maybe_call_callback(w, WS_CALLBACK_ERROR, 2, args);
     }
 
     JSValue args[3];
@@ -268,7 +285,7 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
 
             char cause[128];
             lws_wsi_close_cause(wsi, cause, sizeof(cause));
-            report_close(w, cause);
+            report_close(w, cause, JS_UNDEFINED);
 
             tjs__lws_conn_unref(ctx);
 
@@ -284,7 +301,7 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
 
             JSContext *ctx = w->ctx;
 
-            report_close(w, in ? (const char *) in : "");
+            report_close(w, in ? (const char *) in : "", get_challenge(ctx, wsi));
 
             tjs__lws_conn_unref(ctx);
 
@@ -314,7 +331,7 @@ static JSValue emit_abnormal_close(JSContext *ctx, int argc, JSValue *argv) {
 
     TJSWs *w = JS_GetOpaque(argv[0], tjs__class_id(ctx, TJS_CLASS_WS));
     if (w) {
-        report_close(w, "");
+        report_close(w, "", JS_UNDEFINED);
     }
     return JS_UNDEFINED;
 }
