@@ -314,7 +314,6 @@ enum {
     GZIP_STATE_DATA,
     GZIP_STATE_TRAILER,
     GZIP_STATE_NEXT_MEMBER,
-    GZIP_STATE_DONE,
 };
 
 #define GZIP_TRAILER_SIZE 8
@@ -325,7 +324,8 @@ struct TJSDecompressor {
     int format;
     bool members; /* gzip: go on with the members after the first */
     bool initialized;
-    bool ended; /* not for gzip, whose end is GZIP_STATE_DONE */
+    bool ended;
+    bool extra_input; /* something followed the end */
     int gzip_state;
     TBuf header_buf;
     TBuf trailer_buf;
@@ -448,11 +448,12 @@ static int tjs_decompressor_gzip_header(TJSDecompressor *d, const uint8_t **in, 
     return 1;
 }
 
-static int tjs_decompressor_gzip(TJSDecompressor *d, const uint8_t *in, size_t in_size, TBuf *out) {
-    while (in_size > 0) {
+/* Returns the same as tjs_decompressor_inflate, for the end of the gzip data. */
+static int tjs_decompressor_gzip(TJSDecompressor *d, const uint8_t **in, size_t *in_size, TBuf *out) {
+    while (*in_size > 0) {
         switch (d->gzip_state) {
             case GZIP_STATE_HEADER: {
-                int ret = tjs_decompressor_gzip_header(d, &in, &in_size);
+                int ret = tjs_decompressor_gzip_header(d, in, in_size);
                 if (ret <= 0) {
                     return ret;
                 }
@@ -470,7 +471,7 @@ static int tjs_decompressor_gzip(TJSDecompressor *d, const uint8_t *in, size_t i
             }
 
             case GZIP_STATE_DATA: {
-                int ret = tjs_decompressor_inflate(d, &in, &in_size, out);
+                int ret = tjs_decompressor_inflate(d, in, in_size, out);
                 if (ret <= 0) {
                     return ret;
                 }
@@ -482,12 +483,12 @@ static int tjs_decompressor_gzip(TJSDecompressor *d, const uint8_t *in, size_t i
             case GZIP_STATE_TRAILER: {
                 TBuf *trailer = &d->trailer_buf;
                 size_t n = GZIP_TRAILER_SIZE - trailer->size;
-                if (n > in_size) {
-                    n = in_size;
+                if (n > *in_size) {
+                    n = *in_size;
                 }
-                tbuf_put(trailer, in, n);
-                in += n;
-                in_size -= n;
+                tbuf_put(trailer, *in, n);
+                *in += n;
+                *in_size -= n;
 
                 if (trailer->size < GZIP_TRAILER_SIZE) {
                     return 0;
@@ -497,17 +498,20 @@ static int tjs_decompressor_gzip(TJSDecompressor *d, const uint8_t *in, size_t i
                     return -1;
                 }
                 trailer->size = 0;
-                d->gzip_state = d->members ? GZIP_STATE_NEXT_MEMBER : GZIP_STATE_DONE;
+                if (!d->members) {
+                    return 1;
+                }
+                d->gzip_state = GZIP_STATE_NEXT_MEMBER;
                 break;
             }
 
             case GZIP_STATE_NEXT_MEMBER:
                 /* A zero byte is padding, and the end. */
-                d->gzip_state = *in == 0 ? GZIP_STATE_DONE : GZIP_STATE_HEADER;
+                if (**in == 0) {
+                    return 1;
+                }
+                d->gzip_state = GZIP_STATE_HEADER;
                 break;
-
-            case GZIP_STATE_DONE:
-                return 0;
         }
     }
 
@@ -566,21 +570,22 @@ TJSDecompressor *tjs__decompressor_create(JSContext *ctx, const char *format, bo
     return d;
 }
 
+/* Input after the end is no error here: the body of an HTTP response may have some. */
 int tjs__decompressor_decompress(TJSDecompressor *d, const uint8_t *in, size_t in_len, TBuf *out) {
-    if (d->format == FORMAT_GZIP) {
-        return tjs_decompressor_gzip(d, in, in_len, out);
+    if (!d->ended) {
+        int ret = d->format == FORMAT_GZIP ? tjs_decompressor_gzip(d, &in, &in_len, out)
+                                           : tjs_decompressor_inflate(d, &in, &in_len, out);
+        if (ret < 0) {
+            return -1;
+        }
+        d->ended = ret > 0;
     }
 
-    if (!d->initialized) {
-        return -1;
+    if (d->ended && in_len > 0) {
+        d->extra_input = true;
     }
 
-    int ret = tjs_decompressor_inflate(d, &in, &in_len, out);
-    if (ret > 0) {
-        d->ended = true;
-    }
-
-    return ret < 0 ? -1 : 0;
+    return 0;
 }
 
 void tjs__decompressor_destroy(TJSDecompressor *d, JSRuntime *rt) {
@@ -634,17 +639,27 @@ static JSValue tjs_decompressor_finish(JSContext *ctx, JSValue this_val, int arg
         return JS_EXCEPTION;
     }
 
-    if (d->format == FORMAT_GZIP ? d->gzip_state != GZIP_STATE_DONE : !d->ended) {
+    if (!d->ended) {
         return JS_ThrowTypeError(ctx, "the compressed data is incomplete");
     }
 
     return JS_UNDEFINED;
 }
 
+static JSValue tjs_decompressor_has_extra_input(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSDecompressor *d = JS_GetOpaque2(ctx, this_val, tjs__class_id(ctx, TJS_CLASS_DECOMPRESSOR));
+    if (!d) {
+        return JS_EXCEPTION;
+    }
+
+    return JS_NewBool(ctx, d->extra_input);
+}
+
 /* clang-format off */
 static const JSCFunctionListEntry tjs_decompressor_proto_funcs[] = {
     TJS_CFUNC_DEF("process", 1, tjs_decompressor_process),
     TJS_CFUNC_DEF("finish", 0, tjs_decompressor_finish),
+    TJS_CFUNC_DEF("hasExtraInput", 0, tjs_decompressor_has_extra_input),
 };
 /* clang-format on */
 

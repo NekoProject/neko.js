@@ -70,6 +70,11 @@ class DecompressionStream {
                 if (result.length > 0) {
                     controller.enqueue(result);
                 }
+
+                // Checked last: a reader that is waiting still gets the output before the error.
+                if (decompressor.hasExtraInput()) {
+                    throw new TypeError('there is more data after the end of the compressed data');
+                }
             },
             flush() {
                 decompressor.finish();

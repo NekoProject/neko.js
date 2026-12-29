@@ -137,6 +137,15 @@ As in Node.js, reading the decompressed data fails with a `TypeError` if the com
 
 To use what is left of a damaged file, read it chunk by chunk and keep those that arrive before the error.
 
+Reading also fails, after all of the decompressed data, if anything follows the end of the compressed data, even a single byte. txiki.js drops it without an error. To ignore it, read chunk by chunk in the same way.
+
+A file made with `cat a.gz b.gz` has two parts, so reading it fails after the first one. To decompress all of it, run `gzip`:
+
+```js
+const { stdout } = neko.spawn(['gzip', '-dc', 'both.gz'], { stdout: 'pipe' });
+const text = await new Response(stdout).text();
+```
+
 ## structuredClone and postMessage
 
 As in Node.js:
