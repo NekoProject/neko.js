@@ -194,6 +194,9 @@ const retryErrors = new Set([
 ]);
 const isWindows = core.platform === 'windows';
 
+// The errors that remove() got from an entry inside a directory, not from the directory itself.
+const childErrors = new WeakSet();
+
 export async function remove(path, options = {}) {
     options = { maxRetries: 0, retryDelay: 100, ...options };
     let stats;
@@ -222,7 +225,9 @@ export async function remove(path, options = {}) {
             return;
         }
 
-        if (isWindows && err.code === 'EPERM') {
+        // An entry inside a directory has had its second try already when its error gets here. Going
+        // through the directory again would double the work at every level above that entry.
+        if (isWindows && err.code === 'EPERM' && !childErrors.has(err)) {
             return _fixWinEPERM(path, options, err);
         }
 
@@ -283,7 +288,13 @@ async function _rmdir(path, options, originalErr) {
             for await (const item of dirIter) {
                 const childPath = pathModule.join(path, item.name);
 
-                await remove(childPath, options);
+                try {
+                    await remove(childPath, options);
+                } catch (err) {
+                    childErrors.add(err);
+
+                    throw err;
+                }
             }
 
             const tries = options.maxRetries + 1;
