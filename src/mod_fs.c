@@ -33,6 +33,9 @@ typedef struct TJSFsReq TJSFsReq;
 typedef struct {
     JSContext *ctx;
     uv_file fd;
+    /* False for stdin, stdout and stderr, which all runtimes of the process share:
+     * a Worker that ends must leave them open. */
+    bool owns_fd;
     JSValue path;
     /* close() waits for the operations in flight: one that ran after it could hit
      * another file, opened since, that got the same descriptor. */
@@ -43,7 +46,7 @@ typedef struct {
 static void tjs_file_finalizer(JSRuntime *rt, JSValue val) {
     TJSFile *f = JS_GetOpaque(val, tjs__class_id_rt(rt, TJS_CLASS_FILE));
     if (f) {
-        if (f->fd != -1) {
+        if (f->owns_fd && f->fd != -1) {
             uv_fs_t req;
             uv_fs_close(NULL, &req, f->fd, NULL);
             uv_fs_req_cleanup(&req);
@@ -132,7 +135,7 @@ typedef struct {
     TJSPromise result;
 } TJSReadFileReq;
 
-static JSValue tjs_new_file(JSContext *ctx, uv_file fd, const char *path) {
+static JSValue tjs_new_file(JSContext *ctx, uv_file fd, const char *path, bool owns_fd) {
     TJSFile *f;
     JSValue obj;
 
@@ -150,6 +153,7 @@ static JSValue tjs_new_file(JSContext *ctx, uv_file fd, const char *path) {
     f->path = JS_NewString(ctx, path);
     f->ctx = ctx;
     f->fd = fd;
+    f->owns_fd = owns_fd;
     f->pending = 0;
     f->close_req = NULL;
 
@@ -350,7 +354,7 @@ static void uv__fs_req_cb(uv_fs_t *req) {
 
     switch (req->fs_type) {
         case UV_FS_OPEN:
-            arg = tjs_new_file(ctx, fr->req.result, fr->req.path);
+            arg = tjs_new_file(ctx, fr->req.result, fr->req.path, true);
             break;
         case UV_FS_CLOSE:
             arg = JS_UNDEFINED;
@@ -407,7 +411,7 @@ static void uv__fs_req_cb(uv_fs_t *req) {
             break;
 
         case UV_FS_MKSTEMP:
-            arg = tjs_new_file(ctx, fr->req.result, fr->req.path);
+            arg = tjs_new_file(ctx, fr->req.result, fr->req.path, true);
             break;
 
         case UV_FS_OPENDIR:
@@ -1059,7 +1063,7 @@ static JSValue tjs_file_constructor(JSContext *ctx, JSValue new_target, int argc
         }
     }
 
-    JSValue obj = tjs_new_file(ctx, fd, path);
+    JSValue obj = tjs_new_file(ctx, fd, path, false);
 
     if (argc > 1 && JS_IsString(argv[1])) {
         JS_FreeCString(ctx, path);
