@@ -7,6 +7,7 @@ import { HttpClient } from '../http-client.js';
 import { initBody } from './body.js';
 import { Headers, entriesToSend } from './headers.js';
 import { checkIntegrity } from './integrity.js';
+import { parseMimeType, serializeMimeType } from './mime-type.js';
 import { Request } from './request.js';
 import { Response, createResponse, nullBodyStatuses } from './response.js';
 
@@ -117,7 +118,8 @@ async function fetchDataURI({ method, url }) {
 
     const meta = afterScheme.slice(0, commaIdx).trim();
     const base64Marker = /; *base64$/i;
-    const mimeType = meta.replace(base64Marker, '') || 'text/plain;charset=US-ASCII';
+    const type = meta.replace(base64Marker, '');
+    const mimeType = parseMimeType(type.startsWith(';') ? `text/plain${type}` : type);
 
     let bytes = percentDecode(afterScheme.slice(commaIdx + 1));
 
@@ -135,7 +137,7 @@ async function fetchDataURI({ method, url }) {
     return new Response(method === 'HEAD' ? null : bytes, {
         status: 200,
         statusText: 'OK',
-        headers: { 'content-type': mimeType },
+        headers: { 'content-type': mimeType ? serializeMimeType(mimeType) : 'text/plain;charset=US-ASCII' },
     });
 }
 
