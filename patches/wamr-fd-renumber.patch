@@ -1,0 +1,32 @@
+Backport of a fix from upstream, which can go when we move to a version that has
+it: https://github.com/bytecodealliance/wasm-micro-runtime/commit/b844d65405
+
+fd_renumber() with the same descriptor twice emptied its entry in the table and
+then read the object from it, which crashed the process.
+
+Each other call counted one descriptor too many as closed. After a few calls the
+count was below zero, and the next path_open() looked for a larger table forever.
+
+diff --git a/core/iwasm/libraries/libc-wasi/sandboxed-system-primitives/src/posix.c b/core/iwasm/libraries/libc-wasi/sandboxed-system-primitives/src/posix.c
+--- a/core/iwasm/libraries/libc-wasi/sandboxed-system-primitives/src/posix.c
++++ b/core/iwasm/libraries/libc-wasi/sandboxed-system-primitives/src/posix.c
+@@ -925,6 +925,11 @@ wasmtime_ssp_fd_renumber(wasm_exec_env_t exec_env, struct fd_table *curfds,
+         rwlock_unlock(&ft->lock);
+         return error;
+     }
++    if (from == to) {
++        rwlock_unlock(&prestats->lock);
++        rwlock_unlock(&ft->lock);
++        return __WASI_ESUCCESS;
++    }
+     struct fd_entry *fe_to;
+     error = fd_table_get_entry(ft, to, 0, 0, &fe_to);
+     if (error != 0) {
+@@ -943,7 +948,6 @@ wasmtime_ssp_fd_renumber(wasm_exec_env_t exec_env, struct fd_table *curfds,
+     // Remove the old fd from the file descriptor table.
+     fd_table_detach(ft, from, &fo);
+     fd_object_release(exec_env, fo);
+-    --ft->used;
+ 
+     // Handle renumbering of any preopened resources
+     struct fd_prestat *prestat_from;
