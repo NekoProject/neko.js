@@ -126,6 +126,16 @@ As in Node.js, a `Blob` made from other ones contains their real bytes, also if 
 
 As in Node.js, a loop over the form gets a copy of each pair, so `pair[1] = 'new'` doesn't change the form. In txiki.js it does. Call `form.set(name, 'new')`.
 
+`form.set()` replaces all fields with that name by a single one. If a name can occur more than once, don't call it in the loop, because the other values are lost. Make a new form instead. For example, to trim the values of a form that has only text fields:
+
+```js
+const next = new FormData();
+
+for (const [name, value] of form) {
+    next.append(name, value.trim());
+}
+```
+
 ## URLSearchParams
 
 - `new URLSearchParams(null)` has a parameter with the name `null`. In txiki.js it is empty. Leave the argument out, or pass `undefined`.
