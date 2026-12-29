@@ -34,6 +34,7 @@ const { opcode, payload } = await peer.next();
 
 assert.eq(opcode, CLOSE);
 await peer.send(CLOSE, payload);
+await peer.end();
 await closed;
 peer.close();
 done();

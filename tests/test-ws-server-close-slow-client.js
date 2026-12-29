@@ -63,7 +63,9 @@ try {
     ]);
 
     assert.eq(sizes, [ SIZE, SIZE ]);
-    assert.eq(closed.sort(), [ 4001, 4002 ]);
 } finally {
     await server.close();
 }
+
+// Only now, as the close handler waits for the client to end the connection too.
+assert.eq(closed.sort(), [ 4001, 4002 ]);

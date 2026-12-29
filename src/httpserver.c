@@ -834,6 +834,7 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
     /* If the server is closed, still allow cleanup callbacks through. */
     if (s->closed) {
         switch (reason) {
+            case LWS_CALLBACK_CLOSING_HTTP:
             case LWS_CALLBACK_CLOSED_HTTP:
             case LWS_CALLBACK_WSI_DESTROY:
             case LWS_CALLBACK_PROTOCOL_DESTROY:
@@ -1248,6 +1249,9 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             tjs_http_drop_pending_upgrade(s, wsi);
             return 0;
 
+        /* The second one may only come once the client has ended the connection too. The
+         * handler must not wait for that to hear that its request is cut off. */
+        case LWS_CALLBACK_CLOSING_HTTP:
         case LWS_CALLBACK_CLOSED_HTTP: {
             TJSHttpRequest *req = (TJSHttpRequest *) lws_wsi_user(wsi);
             if (!req) {

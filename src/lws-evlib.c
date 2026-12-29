@@ -726,6 +726,10 @@ void tjs__lws_vhost_destroy_except(struct lws_context *cx,
 
 static const struct lws_event_loop_ops tjs_event_loop_ops = {
     .name = "txiki-uv",
+    /* The watchers report the peer's FIN like poll() does, so lws can wait for it before it
+     * closes a socket. Closing one with unread data in it resets the connection, and the peer
+     * loses what was still on its way to it. */
+    .flags = LELOF_ISPOLL,
     .init_pt = tjs__evlib_init_pt,
     .init_vhost_listen_wsi = tjs__evlib_init_vhost_listen_wsi,
     .sock_accept = tjs__evlib_sock_accept,

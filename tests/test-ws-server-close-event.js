@@ -22,6 +22,12 @@ const server = neko.serve({
     },
 });
 
+// The close handler runs once the client has ended its side as well.
+async function sendLast(peer, payload) {
+    await peer.send(CLOSE, payload);
+    await peer.end();
+}
+
 async function run(client, open = () => {}) {
     const { promise, resolve } = Promise.withResolvers();
 
@@ -40,18 +46,18 @@ async function run(client, open = () => {}) {
 }
 
 try {
-    assert.eq(await run(peer => peer.send(CLOSE, closePayload(4001, 'bye é'))), [ 4001, 'bye é' ], 'a code');
-    assert.eq(await run(peer => peer.send(CLOSE)), [ 1005, '' ], 'no code');
+    assert.eq(await run(peer => sendLast(peer, closePayload(4001, 'bye é'))), [ 4001, 'bye é' ], 'a code');
+    assert.eq(await run(peer => sendLast(peer)), [ 1005, '' ], 'no code');
     assert.eq(await run(peer => peer.close()), [ 1006, '' ], 'no Close frame');
     assert.eq(await run(peer => peer.send(15)), [ 1006, '' ], 'a frame that does not exist');
 
     const close = ws => ws.close(4001, 'server');
 
-    assert.eq(await run(async peer => peer.send(CLOSE, (await peer.next()).payload), close), [ 4001, 'server' ],
+    assert.eq(await run(async peer => sendLast(peer, (await peer.next()).payload), close), [ 4001, 'server' ],
         'answered with the same');
     assert.eq(await run(async peer => {
         await peer.next();
-        await peer.send(CLOSE, closePayload(1001, 'client'));
+        await sendLast(peer, closePayload(1001, 'client'));
     }, close), [ 1001, 'client' ], 'answered with another code');
     assert.eq(await run(async peer => {
         await peer.next();

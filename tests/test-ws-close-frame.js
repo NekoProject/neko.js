@@ -23,6 +23,7 @@ const server = await createWsPeerServer(async peer => {
         new TextDecoder().decode(frame.payload) :
         parseClose(frame)), early ]);
     await peer.send(CLOSE, frame.payload);
+    await peer.end();
 });
 
 async function run(act) {

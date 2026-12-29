@@ -1345,7 +1345,9 @@ declare global {
              * client's Close frame says, whoever closed the connection. The code is `1005` if the
              * frame has none, and `1006` if the connection ended without one.
              *
-             * If the client closes first, this comes after the messages sent until then.
+             * If the client closes first, this comes after the messages sent until then. It runs once
+             * the client has ended the connection as well, or 15 seconds after the closing handshake
+             * if the client leaves it open.
              */
             close?(ws: ServerWebSocket, code: number, reason: string): void;
             /** Called when an error occurs on the WebSocket connection. */

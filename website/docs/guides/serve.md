@@ -138,11 +138,11 @@ The connection object passed to the handlers exposes:
 
 The `message` handler gets a string for a text message and an `ArrayBuffer` for a binary one, which `ws.sendBinary()` can send back as it is. Check `typeof data === 'string'` before using it as text, because the client decides which kind it sends.
 
-The `close` handler gets the code and the reason that the client's Close frame has, also when it is the answer to `ws.close()`. The code is `1005` if the frame has none, and `1006` if the connection ended without a Close frame.
+The `close` handler gets the code and the reason that the client's Close frame has, also when it is the answer to `ws.close()`. The code is `1005` if the frame has none, and `1006` if the connection ended without a Close frame. It runs once the client has ended the connection as well. If the client leaves the connection open after the closing handshake, that is 15 seconds later.
 
 If the client closes first, it still gets the messages that you sent before its Close frame came, and the `close` handler runs after that. What you send later is dropped. A slow client gets the time that it needs, but one that takes nothing for 15 seconds is cut off. This can also happen to a client that reads less than about 40 KB per second, because the system only reports in large steps what the client took.
 
-`server.close()` closes the WebSockets as well. Each client gets the messages sent so far, then a Close frame with the code `1001`, and the `close` handler is called as usual. A client that takes longer than 5 seconds for this is cut off, and the handler gets `1006`. `await server.close()` waits for all of them.
+`server.close()` closes the WebSockets as well. Each client gets the messages sent so far, then a Close frame with the code `1001`, and the `close` handler is called as usual. A client that takes longer than 5 seconds for this is cut off, and the handler gets `1006` if the client has not answered by then. `await server.close()` waits for all of them.
 
 WebSockets use HTTP/1.1. A server with `tls` offers it next to HTTP/2, and a client opens a connection of its own for a WebSocket, so there is nothing to configure, unless you set [`tls.alpn`](#http2) to a list without `http/1.1`: clients can't open a WebSocket then.
 

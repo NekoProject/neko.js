@@ -42,6 +42,7 @@ async function run(act, answer) {
     await new Promise(resolve => setTimeout(resolve, 100));
     events.push('answer');
     await peer.send(CLOSE, answer ?? frame.payload);
+    await peer.end();
     await closed;
     assert.eq(await peer.next(), null, 'the connection ended');
     peer.close();

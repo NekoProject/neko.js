@@ -8,6 +8,7 @@
 //   readWhile(condition), readSlowly(seconds, bytesPerSecond)
 //                        read ahead, for next() and rest() to start with
 //   send(opcode, bytes)  sends a frame
+//   end()                ends its own side of the connection, and still reads
 //   close()              closes the connection without a Close frame
 
 const enc = new TextEncoder();
@@ -59,6 +60,9 @@ class Peer {
         const { value, done } = await this.#reader.read().catch(() => ({ done: true }));
 
         if (done) {
+            // Like any real peer. neko.js waits for this before it closes the connection.
+            this.end().catch(() => {});
+
             return 0;
         }
 
@@ -174,14 +178,18 @@ class Peer {
         return this.write(new Uint8Array([ 0x80 | opcode, bytes.length | (this.#masks ? 0x80 : 0), ...mask, ...bytes ]));
     }
 
+    end() {
+        return this.#writer.close();
+    }
+
     close() {
         this.#socket.close();
     }
 }
 
-// Accepts every connection as a WebSocket and gives it to script(peer).
-export async function createWsPeerServer(script) {
-    const server = await neko.listen('tcp', '127.0.0.1', 0);
+// Accepts every connection as a WebSocket and gives it to script(peer). tls: { cert, key } makes it a wss server.
+export async function createWsPeerServer(script, tls) {
+    const server = await neko.listen(tls ? 'tls' : 'tcp', '127.0.0.1', 0, tls);
     const { readable, localPort } = await server.opened;
     const sockets = [];
 
@@ -202,14 +210,14 @@ export async function createWsPeerServer(script) {
     })().catch(() => {});
 
     return {
-        url: `ws://127.0.0.1:${localPort}/`,
+        url: `${tls ? 'wss' : 'ws'}://127.0.0.1:${localPort}/`,
         close: () => [ server, ...sockets ].forEach(socket => socket.close()),
     };
 }
 
 // Connects to a WebSocket server on 127.0.0.1.
-export async function connectWsPeer(port) {
-    const socket = await neko.connect('tcp', '127.0.0.1', port);
+export async function connectWsPeer(port, { tls = false } = {}) {
+    const socket = await neko.connect(tls ? 'tls' : 'tcp', '127.0.0.1', port, tls ? { verifyPeer: false } : undefined);
     const peer = new Peer(socket, await socket.opened, true);
 
     await peer.write('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n' +

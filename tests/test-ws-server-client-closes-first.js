@@ -46,7 +46,9 @@ async function ask(what) {
 try {
     assert.eq(await ask('small'), [ 'a', 'b' ]);
     await checkMessages(await ask('large'));
-    assert.eq(closed, [ [ 4001, 'small', 0 ], [ 4001, 'large', 0 ] ]);
 } finally {
     await server.close();
 }
+
+// Only now, as the close handler waits for the client to end the connection too.
+assert.eq(closed, [ [ 4001, 'small', 0 ], [ 4001, 'large', 0 ] ]);
