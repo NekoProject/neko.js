@@ -231,6 +231,8 @@ Override mappings for specific directories:
 
 Files inside `./legacy/` resolve `pkg` to v1, while everything else gets v2. The most specific scope (longest prefix match) wins.
 
+What counts is where a file really is: a symbolic link in `./legacy/` to a file outside of it is not in the scope.
+
 ### Notes
 
 - Only one import map can be active at a time.

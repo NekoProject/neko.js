@@ -644,19 +644,20 @@ static void tjs__set_module_name(JSContext *ctx, const char *path, const char *n
 /* Compiled code keeps the name that compile() was given, because its bytecode can run on another
  * machine. A file that it imports knows it by the real path of its directory, though. */
 static void tjs__add_compiled_name(JSContext *ctx, const char *name) {
-    TJSRuntime *qrt = TJS_GetRuntime(ctx);
-    JSValue value = JS_GetPropertyStr(ctx, qrt->module_names, name);
-    bool is_known = !JS_IsUndefined(value);
+    if (tjs__has_scheme(name)) {
+        return;
+    }
 
-    JS_FreeValue(ctx, value);
-    if (is_known || tjs__has_scheme(name)) {
+    char *known = tjs__known_module_name(ctx, name);
+    if (known) {
+        js_free(ctx, known);
         return;
     }
     tjs__set_module_name(ctx, name, name);
 
     char *real = tjs__real_path_to_name(tjs__realpath_dirs(name), name);
     if (real) {
-        char *known = tjs__known_module_name(ctx, real);
+        known = tjs__known_module_name(ctx, real);
         if (!known) {
             tjs__set_module_name(ctx, real, name);
         }
@@ -704,26 +705,35 @@ char *tjs__resolve_module_links(JSContext *ctx, const char *base_name, char *nam
         return name;
     }
 
-    /* The file may import the importer, which tjs__add_compiled_module() only gets to know once
-     * its imports are loaded. */
-    if (base_name) {
-        tjs__add_compiled_name(ctx, base_name);
-    }
-
     /* The same import has to give the same module again, even if the link has changed. */
     char *ret = tjs__known_module_name(ctx, name);
+    if (!ret && base_name) {
+        /* The file may be or import the importer, which tjs__add_compiled_module() only gets to
+         * know once its imports are loaded. */
+        tjs__add_compiled_name(ctx, base_name);
+        ret = tjs__known_module_name(ctx, name);
+    }
     if (ret) {
         js_free(ctx, name);
         return ret;
     }
 
     char *real = tjs__real_path_to_name(tjs__realpath(name), name);
+    bool is_file = real != NULL;
+    if (!is_file) {
+        real = tjs__real_path_to_name(tjs__realpath_dirs(name), name);
+    }
     if (!real || !tjs__can_be_module_name(ctx, real)) {
         tjs__free(real);
         return name;
     }
 
+    /* Compiled code needs no file. */
     ret = tjs__known_module_name(ctx, real);
+    if (!ret && !is_file) {
+        tjs__free(real);
+        return name;
+    }
     if (!ret) {
         ret = js_strdup(ctx, real);
         tjs__set_module_name(ctx, real, real);

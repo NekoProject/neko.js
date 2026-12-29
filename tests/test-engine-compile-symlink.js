@@ -12,7 +12,10 @@ await withTree({
     'app/dep.js': 'import * as main from "./main.js"; export const getMain = () => main;',
     'app/main.js': 'globalThis.fromFile = true;',
     'app/plugin.js': 'export { name } from "./virtual.js";',
+    'app/broken.js': 'const name: string = "typescript";',
+    'app/user.js': 'export { name } from "./broken.js";',
     'link': { link: 'app' },
+    'other': { link: 'app' },
 }, async dir => {
     const code = `import { getMain } from './dep.js';
         globalThis.main = getMain();
@@ -24,4 +27,13 @@ await withTree({
 
     compile(encoder.encode('export const name = "virtual";'), `${dir}/link/virtual.js`);
     assert.eq((await import(`${dir}/link/plugin.js`)).name, 'virtual', 'a file imports code that has no file');
+
+    assert.eq((await import(`${dir}/other/virtual.js`)).name, 'virtual', 'also through another link');
+
+    const broken = `${dir}/link/broken.js`;
+
+    assert.eq(await import(broken).catch(e => e.name), 'SyntaxError', 'the file is not JavaScript');
+    compile(encoder.encode('export const name = "transpiled";'), broken);
+    assert.eq((await import(broken)).name, 'transpiled', 'the name stands for the compiled code now');
+    assert.eq((await import(`${dir}/link/user.js`)).name, 'transpiled', 'also for a file that imports it');
 });

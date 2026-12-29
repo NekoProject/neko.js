@@ -240,8 +240,9 @@ struct TJSRuntime {
     /* The import map the program was started with (--import-map or app.json): its JSON text and
      * the absolute directory of its relative paths, NULL-terminated. Inherited by Workers. */
     char **import_map;
-    /* An object that maps a path to the name of the module it stands for, where the two differ:
-     * a symbolic link to its file, and the real path of compiled code to its own name. */
+    /* An object that maps a path to the name of the module it stands for: a symbolic link to the
+     * real path, the real path of compiled code to its own name, and each name to itself. An
+     * entry can outlive its module, or be for one that failed to load. */
     JSValue module_names;
     struct list_head pending_rejections;
     /* Self-pins of all active native handles (TJSHandlePin), so teardown can
