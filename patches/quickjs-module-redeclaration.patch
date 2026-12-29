@@ -1,0 +1,101 @@
+Reject what declares a name again that an import or a function declaration of the
+module has. Both are lexical declarations there, but an import is only a closure
+variable and the JSGlobalVar of a function is not marked as lexical, so the checks
+missed them:
+
+- `import x from "m"; let x;`, also with `var` in any block, and in the other order
+- `function x() {} { var x; }`, also in the other order
+
+In a script, a function declaration after a lexical declaration was missed too:
+`let x; function x() {}`.
+
+Upstream has the same bugs (f7a7f074).
+
+diff --git a/quickjs.c b/quickjs.c
+index 9bb332d..7e5ea8d 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -24605,6 +24605,15 @@ static JSGlobalVar *add_global_var(JSContext *ctx, JSFunctionDef *s,
+     return hf;
+ }
+ 
++static int find_closure_var(JSContext *ctx, JSFunctionDef *s,
++                            JSAtom var_name);
++
++/* While a module is parsed, its only closure variables are the imports. */
++static bool is_module_import(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
++{
++    return fd->module && find_closure_var(ctx, fd, name) >= 0;
++}
++
+ typedef enum {
+     JS_VAR_DEF_WITH,
+     JS_VAR_DEF_LET,
+@@ -24672,6 +24681,11 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+             return js_parse_error(s, "invalid redefinition of parameter name");
+         }
+ 
++        if (fd->scope_level == fd->body_scope &&
++            is_module_import(ctx, fd, name)) {
++            return js_parse_error(s, "invalid redefinition of an import");
++        }
++
+         if (find_var_in_child_scope(ctx, fd, name, fd->scope_level) >= 0) {
+             return js_parse_error(s, "invalid redefinition of a variable");
+         }
+@@ -24723,6 +24737,8 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+         break;
+ 
+     case JS_VAR_DEF_VAR:
++        if (is_module_import(ctx, fd, name))
++            return js_parse_error(s, "invalid redefinition of an import");
+         if (find_lexical_decl(ctx, fd, name, fd->scope_first,
+                               false) >= 0) {
+        invalid_lexical_redefinition:
+@@ -24737,6 +24753,10 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+                 fd->eval_type == JS_EVAL_TYPE_MODULE) {
+                 goto invalid_lexical_redefinition;
+             }
++            /* a function declaration is lexical in a module, but not in a
++               script */
++            if (hf && hf->cpool_idx >= 0 && fd->module)
++                goto invalid_lexical_redefinition;
+             hf = add_global_var(s->ctx, fd, name);
+             if (!hf)
+                 return -1;
+@@ -32899,6 +32919,9 @@ static int add_import(JSParseState *s, JSModuleDef *m,
+             if (s->cur_func->closure_var[i].var_name == local_name)
+                 return js_parse_error(s, "duplicate import binding");
+         }
++        /* a `var` in a nested block conflicts too */
++        if (find_global_var(s->cur_func, local_name))
++            return js_parse_error(s, "import binding is already declared");
+     }
+ 
+     if (import_name == JS_ATOM__star_)
+@@ -37576,13 +37599,18 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+         func_name = JS_DupAtom(ctx, func_name);
+     }
+ 
+-    if (fd->is_eval && fd->eval_type == JS_EVAL_TYPE_MODULE &&
+-        (func_type == JS_PARSE_FUNC_STATEMENT || func_type == JS_PARSE_FUNC_VAR)) {
+-        JSGlobalVar *hf;
+-        hf = find_global_var(fd, func_name);
+-        /* XXX: should check scope chain */
+-        if (hf && hf->scope_level == fd->scope_level) {
+-            js_parse_error(s, "invalid redefinition of global identifier in module code");
++    if (func_type == JS_PARSE_FUNC_STATEMENT && fd->is_global_var) {
++        bool is_redefinition;
++        if (fd->module) {
++            /* also of a `var` in a nested block */
++            is_redefinition = is_module_import(ctx, fd, func_name) ||
++                find_global_var(fd, func_name);
++        } else {
++            is_redefinition = find_lexical_decl(ctx, fd, func_name,
++                                                fd->scope_first, false) >= 0;
++        }
++        if (is_redefinition) {
++            js_parse_error(s, "invalid redefinition of global identifier");
+             JS_FreeAtom(ctx, func_name);
+             return -1;
+         }

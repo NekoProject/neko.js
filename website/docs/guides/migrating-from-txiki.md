@@ -24,6 +24,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [Events](#events)
 - [Timers](#timers)
 - [Top-level `await`](#top-level-await)
+- [Names declared twice](#names-declared-twice)
 - [`import.meta.url`](#importmetaurl)
 - [HTTP imports](#http-imports)
 - [Workers](#workers)
@@ -232,6 +233,17 @@ It also checks the delay, which has to be an integer from 0 to 4294967295 (about
 As in Node.js, a program exits with 13 and a warning if it ends while a top-level `await` is still waiting, because the rest of it never ran. txiki.js exits with 0. If such an `await` is there on purpose, call `neko.exit()` instead.
 
 The `load` event fires once the program has run to its end; txiki.js already fires it at the first top-level `await`, and also when the program fails.
+
+## Names declared twice
+
+As in Node.js, a module fails to load with a `SyntaxError` if it declares the same name twice in one of these ways. txiki.js runs it.
+
+- The name is imported, and declared again at the top level or with `var` in a block: `import x from './x.js'; let x;`
+- The name is declared at the top level with `let`, `const`, `class` or `function`, and again with `var` in a block: `function x() {} { var x; }`
+
+In code that you pass to `eval()`, a function can't have the name of an earlier `let`, `const` or `class`: `let x; function x() {}`
+
+Rename one of the two. In a block, you can also write `let` instead of `var` if only the block uses the variable.
 
 ## import.meta.url
 
