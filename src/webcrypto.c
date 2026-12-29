@@ -3353,6 +3353,12 @@ typedef struct {
 
 static void tjs__ed25519_verify_work_cb(uv_work_t *req) {
     TJSEd25519VerifyReq *vr = req->data;
+
+    if (vr->sig_ref.size != 64) {
+        vr->r = -1;
+        return;
+    }
+
     unsigned long long tmplen;
     size_t combined_len = 64 + vr->message_ref.size;
 
@@ -3432,11 +3438,6 @@ static JSValue tjs_webcrypto_ed25519_verify(JSContext *ctx, JSValue this_val, in
     }
 
     if (tjs_buf_ref_get(ctx, argv[1], &vr->sig_ref)) {
-        goto fail;
-    }
-
-    if (vr->sig_ref.size != 64) {
-        JS_ThrowTypeError(ctx, "signature must be 64 bytes");
         goto fail;
     }
 
