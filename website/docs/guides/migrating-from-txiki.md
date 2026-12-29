@@ -437,6 +437,7 @@ Some programs that work in txiki.js throw an error, as they do in Node.js:
 - An exported function throws a `TypeError` if you leave out an argument of type `funcref`.
 - An exported function throws a `TypeError` if it takes or returns a `v128`, which has no counterpart in JavaScript. txiki.js runs the function if you leave out such an argument, and returns `undefined` for a result of that type.
 - A call throws the error if the result of an imported function cannot be converted to the declared type, for example a `BigInt` for an `i32`, or `undefined` for an `i64`. txiki.js continues with 0 or `NaN`.
+- A call throws a `TypeError` if an imported function returns a number for an `i64`. Return a `BigInt` instead, for example `5n` or `BigInt(Date.now())`. txiki.js takes the number, but keeps only its lower 32 bits: `2 ** 32 + 3` becomes 3.
 - The instantiation throws a `RuntimeError`, and not a `LinkError`, if the start function of the module fails.
 - `wasi.start()` and `neko run` throw a `TypeError` if a WASI module exports both `_start` and `_initialize`. txiki.js runs both.
 

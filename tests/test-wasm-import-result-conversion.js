@@ -79,6 +79,8 @@ for (const type of Object.keys(types)) {
             'undefined': [ undefined, TypeError ],
             'null': [ null, TypeError ],
             'no number': [ 'abc', SyntaxError ],
+            'a Number': [ 7, TypeError ],
+            'a Number of more than 32 bits': [ 2 ** 40, TypeError ],
         } : {
             'a BigInt': [ 5n, TypeError ],
         },
@@ -90,7 +92,7 @@ for (const type of Object.keys(types)) {
     }
 
     // The instance is still usable.
-    for (const value of type === 'i64' ? [ 7n, 7, '7', { valueOf: () => 7n } ] : [ 7, '7', { valueOf: () => 7 } ]) {
+    for (const value of type === 'i64' ? [ 7n, '7', { valueOf: () => 7n } ] : [ 7, '7', { valueOf: () => 7 } ]) {
         result = value;
         logged = 0;
         assert.eq(Number(run()), 7, `${typeof value} for ${type}`);

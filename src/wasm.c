@@ -1374,13 +1374,7 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
             }
             case WASM_I64: {
                 int64_t i64;
-                /* Not in Node.js, but functions written for txiki.js return one: there, a
-                 * small i64 is a Number. */
-                if (JS_IsNumber(ret)) {
-                    int32_t i32;
-                    JS_ToInt32(ctx, &i32, ret);
-                    i64 = i32;
-                } else if (JS_ToBigInt64(ctx, &i64, ret)) {
+                if (JS_ToBigInt64(ctx, &i64, ret)) {
                     goto exception;
                 }
                 args[0] = (uint64_t) i64;
