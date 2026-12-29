@@ -2020,10 +2020,15 @@ declare global {
     * neko.js adds `Symbol.dispose` to {@link Worker}, so
     * `using w = new Worker(url)` terminates the worker at scope exit.
     *
-    * An uncaught error in the worker (at load, in a message handler, or an
-    * unhandled rejection) is surfaced as an `ErrorEvent` on the worker's
-    * `error` event, unless the worker cancels it via `self.onerror` +
-    * `preventDefault()`.
+    * An uncaught error ends the worker and fires an `ErrorEvent` on this
+    * object. Before that, the worker gets an event of its own, and nothing
+    * reaches this object if a listener there calls `preventDefault()`:
+    *
+    * | Error | Event in the worker | After `preventDefault()` |
+    * |-------|---------------------|--------------------------|
+    * | Thrown by a timer, a microtask, an event listener or another callback | `error` | The worker goes on |
+    * | An unhandled rejection, or thrown at the top level of the module | `unhandledrejection` | The worker goes on |
+    * | The module can't be loaded, for example because of a syntax error | `error`, which only a `--preload` module can listen for | The worker still ends |
     */
     interface Worker extends Disposable {}
 }

@@ -229,7 +229,7 @@ struct TJSRuntime {
         JSValue import_map_resolver;
         JSValue internal_core;
         JSValue internal_message_pipe;
-        JSValue error_event_ctor;
+        JSValue dispatch_error_func;
         JSValue clone_write_func;
         JSValue clone_read_func;
         JSValue create_port_func;
@@ -372,8 +372,10 @@ void tjs__execute_jobs(JSContext *ctx);
 /* Forward an uncaught error from a worker to its parent so the parent's Worker
  * 'error' handler fires. No-op on the main runtime or if the worker has no pipe. */
 void tjs__worker_post_error(JSContext *ctx, JSValueConst error);
-/* Take the pending exception as an uncaught error: report it to the parent if
- * this is a worker, then stop the runtime, which dumps it to stderr. */
+/* Take the pending exception as an uncaught error: fire an 'error' event for it. JS goes
+ * on if a listener cancels that. Otherwise report it to the parent if this is a worker,
+ * then stop the runtime, which dumps it to stderr. Runs JS, so callback_depth must be
+ * above 0. */
 void tjs__handle_uncaught(JSContext *ctx);
 /* Maps the part after `neko:` to the registered `tjs:` module name. Returns NULL
  * if there is no such module or it is internal. */

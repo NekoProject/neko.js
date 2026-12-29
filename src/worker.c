@@ -167,6 +167,11 @@ static JSValue worker_eval(JSContext *ctx, int argc, JSValue *argv) {
 error:
     tjs__handle_uncaught(ctx);
 
+    /* A listener of a preload may have handled it, but there is no program to go on with. */
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    qrt->closing = true;
+    TJS_Stop(qrt);
+
     return JS_UNDEFINED;
 }
 

@@ -34,6 +34,7 @@ const privateData = new WeakMap();
 
 // Captured at load time so user code overwriting Date can't break Event construction.
 const dateNow = Date.now;
+const { Error } = globalThis;
 
 /**
  * Get private data.
@@ -546,8 +547,82 @@ function defineEventAttribute(eventTargetPrototype, eventName) {
     );
 }
 
+class ErrorEvent extends Event {
+    #message;
+    #filename;
+    #lineno;
+    #colno;
+    #error;
+
+    constructor(type, init = {}) {
+        super(type, init);
+
+        this.#message = init.message ?? '';
+        this.#filename = init.filename ?? '';
+        this.#lineno = init.lineno ?? 0;
+        this.#colno = init.colno ?? 0;
+        this.#error = init.error;
+    }
+
+    get message() {
+        return this.#message;
+    }
+
+    get filename() {
+        return this.#filename;
+    }
+
+    get lineno() {
+        return this.#lineno;
+    }
+
+    get colno() {
+        return this.#colno;
+    }
+
+    get error() {
+        return this.#error;
+    }
+}
+
 // Guards against infinite recursion when an 'error' handler itself throws.
 let reportingException = false;
+
+function messageOf(error) {
+    try {
+        return String(error instanceof Error ? error.message : error);
+    } catch {
+        // Such as an object without a prototype.
+        return '';
+    }
+}
+
+/**
+ * Fire a cancelable 'error' event at the global scope for an exception that nothing caught.
+ * The runtime calls it as well, for those of timers, microtasks and other callbacks.
+ * @param {any} error The exception.
+ * @returns {boolean} Whether a listener canceled the event, so the program goes on.
+ */
+function dispatchError(error) {
+    if (reportingException) {
+        return false;
+    }
+
+    reportingException = true;
+
+    try {
+        return !dispatchEvent.call(globalThis, new ErrorEvent('error', {
+            message: messageOf(error),
+            error,
+            cancelable: true,
+        }));
+    } catch {
+        // Such as when the program has broken a global that events need. Reporting must never throw.
+        return false;
+    } finally {
+        reportingException = false;
+    }
+}
 
 /**
  * Report an exception that must not reach the caller of the code that threw it, such
@@ -559,27 +634,9 @@ let reportingException = false;
  * @returns {void}
  */
 function reportException(error) {
-    if (!reportingException) {
-        reportingException = true;
-
-        try {
-            const event = new globalThis.ErrorEvent('error', {
-                message: error instanceof Error ? error.message : String(error),
-                error,
-                cancelable: true,
-            });
-
-            if (!globalThis.dispatchEvent(event)) {
-                return;
-            }
-        } catch (_) {
-            // Reporting must never throw.
-        } finally {
-            reportingException = false;
-        }
+    if (!dispatchError(error)) {
+        core.reportUncaught(error);
     }
-
-    core.reportUncaught(error);
 }
 
 /**
@@ -760,7 +817,12 @@ class EventTarget {
 
             // Microtask checkpoint: drain microtasks after each listener
             // so that promises queued by listener N resolve before listener N+1.
+            const reporting = reportingException;
+
+            // They are not part of the 'error' handler, so what they throw gets an event, too.
+            reportingException = false;
             core.drainMicrotasks();
+            reportingException = reporting;
 
             // Break if `event.stopImmediatePropagation` was called.
             if (data.immediateStopped) {
@@ -779,8 +841,12 @@ class EventTarget {
 }
 
 
+// Captured at load time, because the program can replace it.
+const { dispatchEvent } = EventTarget.prototype;
+
 export {
     defineEventAttribute,
+    dispatchError,
     hasListeners,
     observeListeners,
     removeAbortedListener,
@@ -788,5 +854,6 @@ export {
     setAbortSignals,
     EventTarget,
     Event,
-    CustomEvent
+    CustomEvent,
+    ErrorEvent
 };

@@ -256,6 +256,8 @@ addEventListener('error', event => {
 });
 ```
 
+This listener also gets the errors of timers, microtasks and other callbacks. The program goes on after them, too, as it does with an `uncaughtException` listener in Node.js. In txiki.js, these errors always end the program.
+
 Two smaller differences:
 
 - A listener added while an event is dispatched does not get that same event.
@@ -305,6 +307,10 @@ Importing an `https:` URL fails if the server redirects to an `http:` URL. A mod
 As in Node.js, `neko.exit()` in a Worker ends only that Worker; in txiki.js it ends the whole program. To end the program, post a message to the main script and call `neko.exit()` there.
 
 An uncaught error, also in an event listener, ends the Worker. If the Worker object has no `error` listener, it is an uncaught error of the script that started the Worker, too, and ends the program with exit code 1. In txiki.js the program goes on.
+
+The Worker goes on after an error in a timer, a microtask, an event listener or another callback if its own `error` listener calls `preventDefault()`, as it does with an `uncaughtException` listener in Node.js. In txiki.js, an error in a timer or a microtask ends the Worker anyway.
+
+In the `error` event of the Worker itself, `message` doesn't contain the type of the error: for a `TypeError: boom` in txiki.js, it is `boom`. To check the type, use `event.error`.
 
 Messages for a Worker wait while it has no `message` listener, as they do in Node.js. In txiki.js, those that arrive once the module has run, or is at its first top-level `await`, are lost.
 

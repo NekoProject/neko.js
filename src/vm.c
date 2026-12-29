@@ -471,57 +471,27 @@ static JSValue tjs__dispatch_event(JSContext *ctx, JSValue *event) {
     return ret;
 }
 
-/* Dispatch a cancelable 'error' event at the worker global scope (so self.onerror
- * fires) and, unless the event was canceled, forward it to the parent. No-op on
- * the main runtime. */
-static void tjs__worker_handle_uncaught(JSContext *ctx, JSValueConst exc) {
+/* Fire a cancelable 'error' event at the global scope. Returns whether a listener
+ * canceled it. JS goes on then, as in Node.js after an 'uncaughtException' listener. */
+static bool tjs__dispatch_error(JSContext *ctx, JSValue exc) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
 
-    /* error_event_ctor is cleared at the start of teardown — with it gone there
-     * is no worker scope left to dispatch the 'error' event at. */
-    if (!qrt->is_worker || JS_IsUndefined(qrt->builtins.error_event_ctor)) {
-        return;
+    /* Chiefly the interrupt that aborts the running JS of a terminated worker. */
+    if (!tjs__can_run_js(qrt)) {
+        return false;
     }
 
-    /* Errors raised while being terminated (chiefly the interrupt that aborts
-     * the running JS) are not reported. */
-    if (atomic_load(&qrt->terminating)) {
-        return;
-    }
-
-    /* Dispatch a cancelable 'error' ErrorEvent at the worker global scope so
-     * self.onerror can observe (and, via preventDefault(), suppress propagation
-     * to) the parent. */
-    JSValue init = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, init, "message", JS_ToString(ctx, exc));
-    JS_SetPropertyStr(ctx, init, "error", JS_DupValue(ctx, exc));
-    JS_SetPropertyStr(ctx, init, "cancelable", JS_TRUE);
-
-    JSValue args[2] = { JS_NewString(ctx, "error"), init };
-    JSValue event = JS_CallConstructor(ctx, qrt->builtins.error_event_ctor, 2, args);
-    JS_FreeValue(ctx, args[0]);
-    JS_FreeValue(ctx, init);
-
-    bool canceled = false;
-    if (JS_IsException(event)) {
+    JSValue ret = JS_Call(ctx, qrt->builtins.dispatch_error_func, JS_UNDEFINED, 1, &exc);
+    if (JS_IsException(ret)) {
         JS_FreeValue(ctx, JS_GetException(ctx));
-    } else {
-        JSValue ret = tjs__dispatch_event(ctx, &event);
-        if (JS_IsException(ret)) {
-            /* A handler threw: ignore it and forward the original error. */
-            JS_FreeValue(ctx, JS_GetException(ctx));
-        } else {
-            /* dispatchEvent() returns false when preventDefault() was called. */
-            canceled = !JS_ToBool(ctx, ret);
-        }
-        JS_FreeValue(ctx, ret);
+        return false;
     }
-    JS_FreeValue(ctx, event);
 
-    if (!canceled) {
-        tjs__worker_post_error(ctx, exc);
-    }
+    bool handled = JS_ToBool(ctx, ret);
+    JS_FreeValue(ctx, ret);
+
+    return handled;
 }
 
 /* Takes ownership of `error`. It replaces one that a nested microtask checkpoint
@@ -556,8 +526,14 @@ void tjs__handle_uncaught(JSContext *ctx) {
     CHECK_NOT_NULL(qrt);
 
     JSValue exc = JS_GetException(ctx);
-    /* Runs JS (self.onerror), so it must come before the error is recorded. */
-    tjs__worker_handle_uncaught(ctx, exc);
+
+    /* Runs JS, so it must come before the error is recorded. */
+    if (tjs__dispatch_error(ctx, exc)) {
+        JS_FreeValue(ctx, exc);
+        return;
+    }
+
+    tjs__worker_post_error(ctx, exc);
     tjs__stop_with_error(qrt, exc);
 }
 
@@ -793,8 +769,8 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
     CHECK_EQ(JS_IsUndefined(qrt->builtins.dispatch_event_func), 0);
     qrt->builtins.promise_event_ctor = JS_GetPropertyStr(qrt->ctx, global_obj, "PromiseRejectionEvent");
     CHECK_EQ(JS_IsUndefined(qrt->builtins.promise_event_ctor), 0);
-    qrt->builtins.error_event_ctor = JS_GetPropertyStr(qrt->ctx, global_obj, "ErrorEvent");
-    CHECK_EQ(JS_IsUndefined(qrt->builtins.error_event_ctor), 0);
+    qrt->builtins.dispatch_error_func = JS_GetPropertyStr(ctx, core, "dispatchError");
+    CHECK_EQ(JS_IsUndefined(qrt->builtins.dispatch_error_func), 0);
 
     /* end bootstrap */
     JS_FreeValue(ctx, global_obj);
@@ -944,8 +920,8 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     qrt->builtins.dispatch_event_func = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.promise_event_ctor);
     qrt->builtins.promise_event_ctor = JS_UNDEFINED;
-    JS_FreeValue(qrt->ctx, qrt->builtins.error_event_ctor);
-    qrt->builtins.error_event_ctor = JS_UNDEFINED;
+    JS_FreeValue(qrt->ctx, qrt->builtins.dispatch_error_func);
+    qrt->builtins.dispatch_error_func = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.clone_write_func);
     qrt->builtins.clone_write_func = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.clone_read_func);
@@ -1238,12 +1214,13 @@ void tjs__drain_microtasks(JSContext *ctx) {
     qrt->callback_depth++;
     while (tjs__can_run_js(qrt)) {
         err = JS_ExecutePendingJob(JS_GetRuntime(ctx), &ctx1);
-        if (err <= 0) {
-            if (err < 0) {
-                tjs__handle_uncaught(ctx1);
-            }
-
+        if (err == 0) {
             break;
+        }
+
+        /* The other microtasks still run if a listener handles it. */
+        if (err < 0) {
+            tjs__handle_uncaught(ctx1);
         }
     }
     qrt->callback_depth--;
@@ -1371,7 +1348,6 @@ static bool tjs__fire_beforeunload(TJSRuntime *qrt) {
     JSContext *ctx = qrt->ctx;
     qrt->callback_depth++;
     JSValue ret = JS_Eval(ctx, code, strlen(code), "<beforeunload>", JS_EVAL_TYPE_GLOBAL);
-    qrt->callback_depth--;
     bool prevented = false;
 
     /* dispatchEvent reports listener errors itself, so an exception here means
@@ -1383,6 +1359,7 @@ static bool tjs__fire_beforeunload(TJSRuntime *qrt) {
     }
 
     JS_FreeValue(ctx, ret);
+    qrt->callback_depth--;
     tjs__execute_jobs(ctx);
     return prevented;
 }
