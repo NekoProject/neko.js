@@ -93,7 +93,8 @@ typedef struct {
     bool sent_on_mux;    /* headers went out on an h2/h3 stream */
     bool raw_body;       /* streaming body sent as it is, not chunked */
     bool retried;        /* the one retry of the request was used */
-    int resends;         /* times it was sent again because the server refused it */
+    int resends;         /* times it was sent again because the server refused or reset it */
+    int refusals;        /* those of them where the server said it had not processed it */
     bool retry_pending;  /* retry_sul is scheduled */
     bool kill_stream;    /* aborted before its h2 stream was known: kill it on adoption */
     lws_usec_t start_us; /* request start, or that of the request which led here; 0 until known */
@@ -473,13 +474,24 @@ static bool httpclient_refused(TJSHttpClient *h, struct lws *wsi) {
     return !h->got_response && lws_h2_get_peer_rst_status(wsi) == H2_ERR_REFUSED_STREAM;
 }
 
+/* Node's HTTP/2 server resets requests with ENHANCE_YOUR_CALM although we keep
+ * to its limit of streams: while its unsent answers take too much memory, and
+ * while it still counts streams that have ended. lws has fewer of them open from
+ * then on. The code does not say that the request was not processed (RFC 9113
+ * §7), as others use it too. */
+static bool httpclient_told_to_calm_down(TJSHttpClient *h, struct lws *wsi) {
+    return !h->got_response && lws_h2_get_peer_rst_status(wsi) == H2_ERR_ENHANCE_YOUR_CALM;
+}
+
 /* A refused request can go again whatever its method. A server refuses requests
  * in the normal course of things: it ends a connection with a GOAWAY when it
- * restarts, or after so many requests. A streamed body is not kept, so it can
- * only go again if none of it was asked for yet. */
+ * restarts, or after so many requests. After ENHANCE_YOUR_CALM only one that is
+ * safe to replay can. A streamed body is not kept, so it can only go again if
+ * none of it was asked for yet. */
 static bool httpclient_should_resend(TJSHttpClient *h, struct lws *wsi) {
     return !h->completed && h->resends < TJS_HTTPCLIENT_MAX_RESENDS && !(h->streaming && h->headers_sent) &&
-           httpclient_refused(h, wsi);
+           (httpclient_refused(h, wsi) ||
+            (httpclient_told_to_calm_down(h, wsi) && httpclient_method_is_idempotent(h->method)));
 }
 
 static int tjs_httpclient_connect(TJSHttpClient *h, char *reason, size_t reason_len);
@@ -1206,6 +1218,7 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
         case LWS_CALLBACK_CLIENT_CONNECTION_ERROR: {
             if (httpclient_should_resend(h, wsi)) {
                 h->resends++;
+                h->refusals += httpclient_refused(h, wsi);
                 httpclient_schedule_retry(h, wsi);
                 break;
             }
@@ -1522,11 +1535,12 @@ static int tjs_httpclient_connect(TJSHttpClient *h, char *reason, size_t reason_
      * The one retry of a request (httpclient_should_retry) gets its own
      * connection too, so it can't be queued behind, fail with, or race the
      * idle close of another connection again. So does a request that was
-     * refused twice: the pooled connection may be one that refuses them all. */
+     * refused twice: the pooled connection may be one that refuses them all. One
+     * that was told ENHANCE_YOUR_CALM does not: more connections are not calmer. */
     cci.ssl_connection = (use_ssl ? LCCSCF_USE_SSL : 0) | h->ssl_flags | LCCSCF_HTTP_NO_FOLLOW_REDIRECT |
                          LCCSCF_HTTP_NO_CACHE_CONTROL | LCCSCF_H2_QUIRK_OVERFLOWS_TXCR |
                          LCCSCF_H2_QUIRK_NGHTTP2_END_STREAM |
-                         (h->streaming || h->conn_close || h->retried || h->resends > 1 ? 0 : LCCSCF_PIPELINE);
+                         (h->streaming || h->conn_close || h->retried || h->refusals > 1 ? 0 : LCCSCF_PIPELINE);
     cci.method = h->method;
     cci.local_protocol_name = TJS_LWS_HTTP_PROTOCOL_NAME;
     cci.userdata = h;
