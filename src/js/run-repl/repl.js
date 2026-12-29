@@ -113,6 +113,7 @@ const ps2 = '  ... ';
 
 let evalTime = 0;
 let quitOnInterrupt = false;
+let outputFailed = false;
 
 let rl;
 
@@ -569,25 +570,42 @@ function getPrompt() {
 
 // --- Main loop ---
 
-// Avoid aborting in unhandled promises on the REPL.
-globalThis.addEventListener('unhandledrejection', event => {
-    event.preventDefault();
-});
-
 // The mistake of a line must not end the session, also when it only shows later.
 globalThis.addEventListener('error', event => {
     event.preventDefault();
     printUncaught(event.error);
 });
 
+globalThis.addEventListener('unhandledrejection', event => {
+    // Printing would fail with another rejection, and so on forever. So this one ends the session.
+    if (outputFailed) {
+        return;
+    }
+
+    event.preventDefault();
+    printUncaught(event.reason);
+});
+
 loadConfig();
+
+const { stdout } = tjs;
+const outputWriter = stdout.getWriter();
+
+outputWriter.closed.catch(() => {
+    outputFailed = true;
+});
 
 // Create the readline interface.
 // Must be done before loadHistory (which sets rl.history)
 // and before puts can be used (which uses rl.write).
 rl = createInterface({
     input: tjs.stdin,
-    output: tjs.stdout,
+    output: {
+        getWriter: () => outputWriter,
+        get width() {
+            return stdout.width;
+        },
+    },
     prompt: getPrompt(),
     historySize: HISTORY_SIZE,
     completer: getCompletions,
