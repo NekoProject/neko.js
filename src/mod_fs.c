@@ -297,6 +297,22 @@ static JSValue tjs_new_statfs(JSContext *ctx, uv_statfs_t *st) {
     return obj;
 }
 
+/* For a path that can't be used. As in Node.js, the promise is rejected: the path can come from
+ * a client, and an exception would end a program that only handles rejections. */
+static JSValue tjs_reject_exception(JSContext *ctx) {
+    JSValue error = JS_GetException(ctx);
+    TJSPromise result;
+    JSValue promise = TJS_InitPromise(ctx, &result);
+    if (JS_IsException(promise)) {
+        JS_FreeValue(ctx, error);
+        return promise;
+    }
+
+    TJS_SettlePromise(ctx, &result, true, error);
+
+    return promise;
+}
+
 static JSValue tjs_fsreq_init(JSContext *ctx, TJSFsReq *fr, JSValue obj) {
     fr->ctx = ctx;
     fr->req.data = fr;
@@ -1007,9 +1023,9 @@ static JSValue tjs_fs_open(JSContext *ctx, JSValue this_val, int argc, JSValue *
     int flags;
     int32_t mode;
 
-    path = JS_ToCString(ctx, argv[0]);
+    path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     strflags = JS_ToCStringLen(ctx, &len, argv[1]);
@@ -1057,7 +1073,7 @@ static JSValue tjs_file_constructor(JSContext *ctx, JSValue new_target, int argc
 
     const char *path = "";
     if (argc > 1 && JS_IsString(argv[1])) {
-        path = JS_ToCString(ctx, argv[1]);
+        path = tjs_to_cstring_without_nul(ctx, argv[1], "path");
         if (!path) {
             return JS_EXCEPTION;
         }
@@ -1073,9 +1089,9 @@ static JSValue tjs_file_constructor(JSContext *ctx, JSValue new_target, int argc
 }
 
 static JSValue tjs_fs_stat(JSContext *ctx, JSValue this_val, int argc, JSValue *argv, int magic) {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1100,7 +1116,7 @@ static JSValue tjs_fs_stat(JSContext *ctx, JSValue this_val, int argc, JSValue *
 }
 
 static JSValue tjs_fs_stat_sync(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
         return JS_EXCEPTION;
     }
@@ -1120,9 +1136,9 @@ static JSValue tjs_fs_stat_sync(JSContext *ctx, JSValue this_val, int argc, JSVa
 }
 
 static JSValue tjs_fs_realpath(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1142,9 +1158,9 @@ static JSValue tjs_fs_realpath(JSContext *ctx, JSValue this_val, int argc, JSVal
 }
 
 static JSValue tjs_fs_unlink(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1164,15 +1180,15 @@ static JSValue tjs_fs_unlink(JSContext *ctx, JSValue this_val, int argc, JSValue
 }
 
 static JSValue tjs_fs_rename(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
-    const char *new_path = JS_ToCString(ctx, argv[1]);
+    const char *new_path = tjs_to_cstring_without_nul(ctx, argv[1], "newPath");
     if (!new_path) {
         JS_FreeCString(ctx, path);
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1194,9 +1210,9 @@ static JSValue tjs_fs_rename(JSContext *ctx, JSValue this_val, int argc, JSValue
 }
 
 static JSValue tjs_fs_mkdtemp(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *tpl = JS_ToCString(ctx, argv[0]);
+    const char *tpl = tjs_to_cstring_without_nul(ctx, argv[0], "template");
     if (!tpl) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1216,9 +1232,9 @@ static JSValue tjs_fs_mkdtemp(JSContext *ctx, JSValue this_val, int argc, JSValu
 }
 
 static JSValue tjs_fs_mkstemp(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *tpl = JS_ToCString(ctx, argv[0]);
+    const char *tpl = tjs_to_cstring_without_nul(ctx, argv[0], "template");
     if (!tpl) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1238,9 +1254,9 @@ static JSValue tjs_fs_mkstemp(JSContext *ctx, JSValue this_val, int argc, JSValu
 }
 
 static JSValue tjs_fs_rmdir(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1260,9 +1276,9 @@ static JSValue tjs_fs_rmdir(JSContext *ctx, JSValue this_val, int argc, JSValue 
 }
 
 static JSValue tjs_fs_mkdir(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     int32_t mode = 0777;
@@ -1297,7 +1313,7 @@ static int tjs__mkdir_sync(const char *path, int mode) {
 }
 
 static JSValue tjs_fs_mkdir_sync(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
         return JS_EXCEPTION;
     }
@@ -1320,15 +1336,15 @@ static JSValue tjs_fs_mkdir_sync(JSContext *ctx, JSValue this_val, int argc, JSV
 }
 
 static JSValue tjs_fs_copyfile(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
-    const char *new_path = JS_ToCString(ctx, argv[1]);
+    const char *new_path = tjs_to_cstring_without_nul(ctx, argv[1], "newPath");
     if (!new_path) {
         JS_FreeCString(ctx, path);
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1350,9 +1366,9 @@ static JSValue tjs_fs_copyfile(JSContext *ctx, JSValue this_val, int argc, JSVal
 }
 
 static JSValue tjs_fs_readdir(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1430,9 +1446,9 @@ static void tjs__readfile_after_work_cb(uv_work_t *req, int status) {
 }
 
 static JSValue tjs_fs_readfile(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSReadFileReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1473,9 +1489,9 @@ static JSValue tjs_fs_xchown(JSContext *ctx, JSValue this_val, int argc, JSValue
         return JS_ThrowTypeError(ctx, "expected a number for gid parameter");
     }
 
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1504,9 +1520,9 @@ static JSValue tjs_fs_chmod(JSContext *ctx, JSValue this_val, int argc, JSValue 
         return JS_ThrowTypeError(ctx, "expected a number for mode parameter");
     }
 
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1540,9 +1556,9 @@ static JSValue tjs_fs_xutime(JSContext *ctx, JSValue this_val, int argc, JSValue
         return JS_EXCEPTION;
     }
 
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1568,9 +1584,9 @@ static JSValue tjs_fs_readlink(JSContext *ctx, JSValue this_val, int argc, JSVal
         return JS_ThrowTypeError(ctx, "expected a string for path parameter");
     }
 
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1597,15 +1613,15 @@ static JSValue tjs_fs_link(JSContext *ctx, JSValue this_val, int argc, JSValue *
         return JS_ThrowTypeError(ctx, "expected a string for path parameter");
     }
 
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
-    const char *path2 = JS_ToCString(ctx, argv[1]);
+    const char *path2 = tjs_to_cstring_without_nul(ctx, argv[1], "newPath");
     if (!path2) {
         JS_FreeCString(ctx, path);
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));
@@ -1634,15 +1650,15 @@ static JSValue tjs_fs_symlink(JSContext *ctx, JSValue this_val, int argc, JSValu
         return JS_ThrowTypeError(ctx, "expected a string for path parameter");
     }
 
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
-    const char *path2 = JS_ToCString(ctx, argv[1]);
+    const char *path2 = tjs_to_cstring_without_nul(ctx, argv[1], "newPath");
     if (!path2) {
         JS_FreeCString(ctx, path);
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     int flags;
@@ -1675,9 +1691,9 @@ static JSValue tjs_fs_statfs(JSContext *ctx, JSValue this_val, int argc, JSValue
         return JS_ThrowTypeError(ctx, "expected a string for path parameter");
     }
 
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
-        return JS_EXCEPTION;
+        return tjs_reject_exception(ctx);
     }
 
     TJSFsReq *fr = js_malloc(ctx, sizeof(*fr));

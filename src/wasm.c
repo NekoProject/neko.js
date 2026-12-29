@@ -1457,7 +1457,7 @@ static bool tjs__wasi_parse_lists(JSContext *ctx,
                 return false;
             }
             const char *guest_path = JS_AtomToCString(ctx, ptab[i].atom);
-            const char *host_path = JS_ToCString(ctx, prop);
+            const char *host_path = tjs_to_cstring_without_nul(ctx, prop, "path");
             JS_FreeValue(ctx, prop);
             if (!guest_path || !host_path) {
                 JS_FreeCString(ctx, guest_path);

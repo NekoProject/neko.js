@@ -75,6 +75,21 @@ int tjs_to_port(JSContext *ctx, JSValue val, uint16_t *port) {
     return 0;
 }
 
+/* For paths, host names and other strings that C reads up to the first null byte. With one in
+ * the middle, C would use another name than the one the program has checked. */
+const char *tjs_to_cstring_without_nul(JSContext *ctx, JSValue val, const char *what) {
+    size_t len;
+    const char *str = JS_ToCStringLen(ctx, &len, val);
+
+    if (str && strlen(str) != len) {
+        JS_FreeCString(ctx, str);
+        JS_ThrowTypeError(ctx, "%s must be a string without null bytes", what);
+        return NULL;
+    }
+
+    return str;
+}
+
 int tjs_obj2addr(JSContext *ctx, JSValue obj, struct sockaddr_storage *ss) {
     JSValue js_ip;
     JSValue js_port;

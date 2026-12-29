@@ -174,7 +174,7 @@ static void uv__fs_event_cb(uv_fs_event_t *handle, const char *filename, int eve
 }
 
 static JSValue tjs_fs_watch(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!path) {
         return JS_EXCEPTION;
     }

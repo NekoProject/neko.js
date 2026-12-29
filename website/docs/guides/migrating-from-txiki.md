@@ -260,11 +260,15 @@ A `bigint` parameter that doesn't fit in 64 bits throws a `TypeError`; txiki.js 
 
 As in Node.js, `neko.open()` rejects with a `TypeError` for the flag `x` without `w` or `a`. txiki.js opens the file if it exists. To create a new file, use `wx`; to open one that exists, leave out the `x`.
 
+A path with a null byte (`\0`) is refused with a `TypeError`, by the file functions as in Node.js, and also by `neko.watch()`, `neko.chdir()`, `new Database()` and the `preopens` of a `WASI` object. txiki.js ignores the null byte and what follows it, so writing to `uploads/x.html\0.png` creates `uploads/x.html`.
+
 ## Child processes
 
 `write()` on the `stdin` of a child process rejects if the child has already exited. In txiki.js, the first write that fails resolves, and only the later ones reject. If you don't wait for the write, the error is an unhandled rejection and ends the program with exit code 1. To ignore it, write `writer.write(data).catch(() => {})`.
 
 On Windows, `neko.spawn()` throws an `EINVAL` error for `.bat` and `.cmd` files such as `npm.cmd`, as Node.js does. txiki.js runs them, together with any command contained in the arguments. See [how to run a batch file](child-processes.md#running-a-batch-file-on-windows).
+
+As in Node.js, `neko.spawn()` throws a `TypeError` if the program, an argument or `cwd` contains a null byte (`\0`). So does `neko.exec()`. In txiki.js, the child process gets only what is before it.
 
 ## Readline
 

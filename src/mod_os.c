@@ -232,7 +232,7 @@ static JSValue tjs_chdir(JSContext *ctx, JSValue this_val, int argc, JSValue *ar
         return JS_ThrowTypeError(ctx, "expected a string");
     }
 
-    const char *dir = JS_ToCString(ctx, argv[0]);
+    const char *dir = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!dir) {
         return JS_EXCEPTION;
     }

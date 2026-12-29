@@ -158,7 +158,7 @@ JSValue tjs_throw_sqlite3_errno(JSContext *ctx, int err) {
 }
 
 static JSValue tjs_sqlite3_open(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *db_name = JS_ToCString(ctx, argv[0]);
+    const char *db_name = tjs_to_cstring_without_nul(ctx, argv[0], "path");
 
     if (!db_name) {
         return JS_EXCEPTION;

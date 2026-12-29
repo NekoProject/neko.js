@@ -308,7 +308,7 @@ static JSValue tjs__js_drain_microtasks(JSContext *ctx, JSValue this_val, int ar
 }
 
 static JSValue tjs__sync_read_file(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const char *filename = JS_ToCString(ctx, argv[0]);
+    const char *filename = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!filename) {
         return JS_EXCEPTION;
     }

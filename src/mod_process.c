@@ -209,7 +209,7 @@ static JSValue tjs_spawn(JSContext *ctx, JSValue this_val, int argc, JSValue *ar
         if (!options.args) {
             goto fail;
         }
-        const char *arg0_str = JS_ToCString(ctx, arg0);
+        const char *arg0_str = tjs_to_cstring_without_nul(ctx, arg0, "argument");
         if (!arg0_str) {
             goto fail;
         }
@@ -235,7 +235,7 @@ static JSValue tjs_spawn(JSContext *ctx, JSValue this_val, int argc, JSValue *ar
             if (JS_IsException(v)) {
                 goto fail;
             }
-            const char *arg_str = JS_ToCString(ctx, v);
+            const char *arg_str = tjs_to_cstring_without_nul(ctx, v, "argument");
             JS_FreeValue(ctx, v);
             if (!arg_str) {
                 goto fail;
@@ -304,7 +304,7 @@ static JSValue tjs_spawn(JSContext *ctx, JSValue this_val, int argc, JSValue *ar
             goto fail;
         }
         if (!JS_IsUndefined(js_cwd)) {
-            const char *cwd_str = JS_ToCString(ctx, js_cwd);
+            const char *cwd_str = tjs_to_cstring_without_nul(ctx, js_cwd, "cwd");
             if (!cwd_str) {
                 JS_FreeValue(ctx, js_cwd);
                 goto fail;
@@ -507,7 +507,7 @@ static JSValue tjs_exec(JSContext *ctx, JSValue this_val, int argc, JSValue *arg
         if (!args) {
             goto fail;
         }
-        const char *arg0_str = JS_ToCString(ctx, arg0);
+        const char *arg0_str = tjs_to_cstring_without_nul(ctx, arg0, "argument");
         if (!arg0_str) {
             goto fail;
         }
@@ -533,7 +533,8 @@ static JSValue tjs_exec(JSContext *ctx, JSValue this_val, int argc, JSValue *arg
             if (JS_IsException(v)) {
                 goto fail;
             }
-            const char *arg_str = JS_ToCString(ctx, v);
+            const char *arg_str = tjs_to_cstring_without_nul(ctx, v, "argument");
+            JS_FreeValue(ctx, v);
             if (!arg_str) {
                 goto fail;
             }
