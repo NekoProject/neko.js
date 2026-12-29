@@ -29,6 +29,9 @@
 
 #include <string.h>
 #include <wasm_export.h>
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
 
 /* Internal WAMR headers for direct access to import/instance structures */
 #include "wasm.h"
@@ -66,7 +69,7 @@ typedef struct TJSWasmState {
     bool has_pending_exception;
     JSValue pending_exception;
     /* How many calls from JS to WASM code are running, and the memories that they
-     * may have moved: those of all instances that they went through. The list has
+     * may have grown: those of all instances that they went through. The list has
      * a reference to each. */
     uint32_t call_depth;
     TJSWasmMemory *entered_memories;
@@ -301,24 +304,99 @@ struct TJSWasmMemory {
     uint32_t ref_count;
     WASMMemoryInstance inst;
     bool has_maximum;
+    uint32_t maximum;
     /* The current ArrayBuffer (memory.buffer), or JS_UNDEFINED. The reference
      * belongs to the native Memory object, which marks and frees it. Detached
-     * and replaced whenever the memory moves or grows. */
+     * and replaced whenever the memory grows. */
     JSValue buffer;
-    void *buffer_data;
     size_t buffer_size;
     /* Whether it is in the list of TJSWasmState, and what comes after it there */
     bool is_entered;
     TJSWasmMemory *next_entered;
 };
 
-static void tjs__wasm_memory_unref(JSRuntime *rt, TJSWasmMemory *mem) {
+/* A memory never moves: native requests that read or write it have its address, and
+ * memory.grow can't wait for them. So the addresses for all pages that it can ever have
+ * are reserved from the start, which costs nothing, and growing makes more of them usable. */
+static uint8_t *tjs__wasm_reserve(size_t size) {
+#ifdef _WIN32
+    return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
+#else
+    void *data = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return data == MAP_FAILED ? NULL : data;
+#endif
+}
+
+static void tjs__wasm_unreserve(uint8_t *data, size_t size) {
+#ifdef _WIN32
+    CHECK(VirtualFree(data, 0, MEM_RELEASE));
+#else
+    /* Linux merges adjacent mappings. Unmapping the middle of one splits it, which fails if the
+     * process has as many mappings as it may have (vm.max_map_count). Then only free the RAM. */
+    if (munmap(data, size) != 0) {
+        madvise(data, size, MADV_DONTNEED);
+    }
+#endif
+}
+
+/* Fails if that leaves too few addresses for everything else: without any for its stack, a
+ * thread can't start, which aborts the process. */
+static uint8_t *tjs__wasm_reserve_growable(size_t size) {
+    const size_t spare_size = 128 * 1024 * 1024;
+    uint8_t *data = tjs__wasm_reserve(size);
+    if (!data) {
+        return NULL;
+    }
+    uint8_t *spare = tjs__wasm_reserve(spare_size);
+    if (!spare) {
+        tjs__wasm_unreserve(data, size);
+        return NULL;
+    }
+    tjs__wasm_unreserve(spare, spare_size);
+    return data;
+}
+
+static bool tjs__wasm_memory_init(WASMMemoryInstance *inst, uint32_t initial, uint32_t maximum) {
+    const size_t page = DEFAULT_NUM_BYTES_PER_PAGE;
+    uint8_t *data = NULL;
+
+    /* With a limit on the address space (ulimit -v) there may be room for fewer pages. */
+    while (maximum > initial && !(data = tjs__wasm_reserve_growable(maximum * page))) {
+        maximum = initial + (maximum - initial) / 2;
+    }
+    if (!data && maximum > 0 && !(data = tjs__wasm_reserve(maximum * page))) {
+        return false;
+    }
+
+    inst->module_type = Wasm_Module_Bytecode;
+    inst->is_host_memory = 1;
+    inst->num_bytes_per_page = page;
+    inst->max_page_count = maximum;
+    inst->memory_data = data;
+    inst->memory_data_end = data;
+    inst->heap_data = data;
+    inst->heap_data_end = data;
+#ifdef MADV_HUGEPAGE
+    /* Random reads of a big memory are a quarter faster with huge pages. */
+    if (initial * page >= 2 * 1024 * 1024) {
+        madvise(data, maximum * page, MADV_HUGEPAGE);
+    }
+#endif
+    if (!wasm_memory_enlarge(inst, initial)) {
+        tjs__wasm_unreserve(data, maximum * page);
+        return false;
+    }
+    return true;
+}
+
+static void tjs__wasm_memory_unref(JSRuntime *rt, void *opaque) {
+    TJSWasmMemory *mem = opaque;
     CHECK(mem->ref_count > 0);
     if (--mem->ref_count > 0) {
         return;
     }
     if (mem->inst.memory_data) {
-        wasm_deallocate_linear_memory(&mem->inst);
+        tjs__wasm_unreserve(mem->inst.memory_data, (size_t) mem->inst.max_page_count * DEFAULT_NUM_BYTES_PER_PAGE);
     }
     js_free_rt(rt, mem);
 }
@@ -779,33 +857,15 @@ static JSValue tjs_new_wasm_memory(JSContext *ctx, uint32_t initial, uint32_t ma
         return JS_EXCEPTION;
     }
 
-    /* As memory_instantiate() in WAMR does it, without an app heap. */
-    WASMMemoryInstance *inst = &mem->inst;
-    if (wasm_allocate_linear_memory(&inst->memory_data,
-                                    false,
-                                    false,
-                                    DEFAULT_NUM_BYTES_PER_PAGE,
-                                    initial,
-                                    maximum,
-                                    &inst->memory_data_size) != BHT_OK) {
+    if (!tjs__wasm_memory_init(&mem->inst, initial, maximum)) {
         js_free(ctx, mem);
         JS_FreeValue(ctx, obj);
         return JS_ThrowRangeError(ctx, "could not allocate the WebAssembly memory");
     }
-    inst->module_type = Wasm_Module_Bytecode;
-    inst->is_host_memory = 1;
-    inst->num_bytes_per_page = DEFAULT_NUM_BYTES_PER_PAGE;
-    inst->cur_page_count = initial;
-    inst->max_page_count = maximum;
-    /* Without pages there is no address. */
-    if (inst->memory_data) {
-        inst->memory_data_end = inst->memory_data + inst->memory_data_size;
-        inst->heap_data = inst->memory_data_end;
-        inst->heap_data_end = inst->memory_data_end;
-    }
 
     mem->ref_count = 1;
     mem->has_maximum = has_maximum;
+    mem->maximum = maximum;
     mem->buffer = JS_UNDEFINED;
 
     JS_SetOpaque(obj, mem);
@@ -824,22 +884,29 @@ static size_t tjs__wasm_memory_size(const TJSWasmMemory *mem) {
     return (size_t) mem->inst.cur_page_count * mem->inst.num_bytes_per_page;
 }
 
-/* Whether the memory has moved or grown since the current ArrayBuffer was created. */
+/* Whether the memory has grown since the current ArrayBuffer was created. */
 static bool tjs__wasm_memory_changed(const TJSWasmMemory *mem) {
-    return mem->inst.memory_data != mem->buffer_data || tjs__wasm_memory_size(mem) != mem->buffer_size;
+    return tjs__wasm_memory_size(mem) != mem->buffer_size;
 }
 
 /* Detach the current ArrayBuffer, if any. */
 static void tjs__wasm_drop_memory_buffer(JSContext *ctx, TJSWasmMemory *mem) {
     JSValue buffer = mem->buffer;
+    if (JS_IsUndefined(buffer)) {
+        return;
+    }
     mem->buffer = JS_UNDEFINED;
+    /* Requests that use the memory only have the ArrayBuffer, which gives it up now. */
+    if (tjs__buf_on_unpin(ctx, buffer, tjs__wasm_memory_unref, mem)) {
+        mem->ref_count++;
+    }
     JS_DetachArrayBuffer(ctx, buffer);
     JS_FreeValue(ctx, buffer);
 }
 
 /* Drop the ArrayBuffers that no longer match their memory. Has to be called each
  * time after wasm code ran, before any JS code does: a `memory.grow` instruction
- * can move the memory of any instance that the code went through. */
+ * can change the memory of any instance that the code went through. */
 static void tjs__wasm_drop_changed_memory_buffers(JSContext *ctx) {
     for (TJSWasmMemory *mem = tjs__wasm_state(ctx)->entered_memories; mem; mem = mem->next_entered) {
         if (tjs__wasm_memory_changed(mem)) {
@@ -1149,12 +1216,9 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
     wasm_func_type_t func_type = import->func_type;
     JSValue func = inst->import_funcs[import - inst->func_imports];
 
-    /* A `memory.grow` instruction earlier in this same wasm call can relocate
-     * and free the linear-memory base (on macOS os_mremap always moves it).
-     * We are about to re-enter JS, which may still hold a TypedArray aliasing
-     * the old base via a cached memory.buffer; detach it now if base/size
-     * changed so the stale view reads/writes become inert instead of aliasing
-     * freed memory. */
+    /* A `memory.grow` instruction earlier in this same wasm call can have changed
+     * the size. JS must not see the old memory.buffer, which has to be detached by
+     * the time that the instruction is done. */
     tjs__wasm_drop_changed_memory_buffers(ctx);
 
     uint32_t param_count = wasm_func_type_get_param_count(func_type);
@@ -1948,11 +2012,11 @@ static bool tjs__wasm_check_memory_import(JSContext *ctx, TJSWasmModule *m, cons
                  sizeof(reason),
                  "has no maximum, but the module declares one of %u pages",
                  (unsigned) type->max_page_count);
-    } else if ((type->flags & MAX_PAGE_COUNT_FLAG) && mem->inst.max_page_count > type->max_page_count) {
+    } else if ((type->flags & MAX_PAGE_COUNT_FLAG) && mem->maximum > type->max_page_count) {
         snprintf(reason,
                  sizeof(reason),
                  "has a maximum of %u pages, but the module declares one of %u",
-                 (unsigned) mem->inst.max_page_count,
+                 (unsigned) mem->maximum,
                  (unsigned) type->max_page_count);
     } else {
         return true;
@@ -2466,8 +2530,8 @@ static JSValue tjs_wasm_getmemorybuffer(JSContext *ctx, JSValue this_val, int ar
     if (JS_IsException(buffer)) {
         return buffer;
     }
-    /* Without an address (no pages) QuickJS allocates a placeholder, and frees
-     * that instead of calling us. */
+    /* Without an address (a maximum of 0 pages) QuickJS allocates a placeholder,
+     * and frees that instead of calling us. */
     if (data) {
         mem->ref_count++;
     }
@@ -2476,7 +2540,6 @@ static JSValue tjs_wasm_getmemorybuffer(JSContext *ctx, JSValue this_val, int ar
     CHECK_EQ(JS_SetUndetachableArrayBuffer(buffer), 0);
 
     mem->buffer = JS_DupValue(ctx, buffer);
-    mem->buffer_data = data;
     mem->buffer_size = size;
 
     return buffer;
@@ -2495,7 +2558,7 @@ static JSValue tjs_wasm_growmemory(JSContext *ctx, JSValue this_val, int argc, J
 
     uint32_t old_pages = mem->inst.cur_page_count;
 
-    if (delta > mem->inst.max_page_count - old_pages) {
+    if (delta > mem->maximum - old_pages) {
         return JS_ThrowRangeError(ctx, "WebAssembly.Memory.grow(): Maximum memory size exceeded");
     }
 

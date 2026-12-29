@@ -199,6 +199,8 @@ A `Table` of `funcref` keeps every instance that has imported or exported it in 
 
 An instance also keeps every instance whose functions you pass to it as a `funcref` argument, for as long as it is in use itself.
 
+A memory reserves address space for its `maximum`, or for 4 GiB if it has none, so that it doesn't move when it grows. Tools such as `top` count this as virtual memory. It takes up no RAM. If the address space is limited, for example with `ulimit -v`, the memory may not be able to grow to its `maximum`.
+
 To run WASI modules, see [`neko:wasi`](../api/neko-wasi.md).
 
 ## WinterTC compliance
