@@ -397,6 +397,8 @@ An `i64` is always a `BigInt` in JS, whether it is the result of an exported fun
 
 Exported functions can take and return a `funcref`: `null`, or a function of any WebAssembly instance. In txiki.js you cannot pass one, and get a number as the result.
 
+Instantiating a module runs its start function and nothing else. txiki.js also runs the export `__post_instantiate`, and `_initialize` if the module imports WASI functions, or `__wasm_call_ctors` if it does not. These run the constructors of a C++ program, so call them yourself if your program relied on that. For a WASI module without `_start`, call [`wasi.initialize(instance)`](/docs/api/neko-wasi) before its other exports.
+
 Some programs that work in txiki.js throw an error, as they do in Node.js:
 
 - The instantiation throws a `LinkError` if the module imports WASI functions and you do not pass them under the name that it imports, `wasi_snapshot_preview1` or `wasi_unstable`. In txiki.js the module gets them anyway, and can read the stdin of your program and write to its stdout.
@@ -409,6 +411,7 @@ Some programs that work in txiki.js throw an error, as they do in Node.js:
 - An exported function throws a `TypeError` if it takes or returns a `v128`, which has no counterpart in JavaScript. txiki.js runs the function if you leave out such an argument, and returns `undefined` for a result of that type.
 - A call throws the error if the result of an imported function cannot be converted to the declared type, for example a `BigInt` for an `i32`, or `undefined` for an `i64`. txiki.js continues with 0 or `NaN`.
 - The instantiation throws a `RuntimeError`, and not a `LinkError`, if the start function of the module fails.
+- `wasi.start()` and `neko run` throw a `TypeError` if a WASI module exports both `_start` and `_initialize`. txiki.js runs both.
 
 `memory.buffer` cannot be transferred. `transfer()` throws a `TypeError`, and `structuredClone()` and `postMessage()` throw a `DataCloneError`. Byte streams transfer the views you give them, so you cannot read from one into the memory directly. Read into another buffer and copy the data:
 

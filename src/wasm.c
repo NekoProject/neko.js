@@ -2296,6 +2296,14 @@ static void tjs__wasm_clear_tables(JSContext *ctx, TJSWasmInstance *inst) {
     }
 }
 
+/* Call a function without parameters and results. */
+static bool tjs__wasm_run(JSContext *ctx, TJSWasmInstance *i, wasm_function_inst_t func) {
+    WASMModuleInstance *previous = tjs__wasm_enter(ctx, i);
+    bool ok = wasm_runtime_call_wasm_a(i->exec_env, func, 0, NULL, 0, NULL);
+    tjs__wasm_leave(ctx, i, previous);
+    return ok;
+}
+
 /*
  * buildInstance(module, funcs, globals, memory, tables, wasiOptions, wrappers)
  *
@@ -2406,10 +2414,8 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
     /* The instance has to be complete by now: the start function can call JS, which
      * can take its functions from a table and call them. They also have to work if
      * the start function fails, so the tables keep the instance alive. */
-    WASMModuleInstance *previous = tjs__wasm_enter(ctx, i);
-    bool started = wasm_host_run_start((WASMModuleInstance *) i->module_inst);
-    tjs__wasm_leave(ctx, i, previous);
-    if (!started) {
+    WASMFunctionInstance *start = ((WASMModuleInstance *) i->module_inst)->e->start_function;
+    if (start && !tjs__wasm_run(ctx, i, start)) {
         JSValue err = tjs__wasm_throw(ctx, i, "start function failed");
         JS_FreeValue(ctx, obj);
         return err;
@@ -3206,11 +3212,7 @@ static JSValue tjs_wasm_runwasistart(JSContext *ctx, JSValue this_val, int argc,
         return tjs_throw_wasm_error(ctx, "RuntimeError", "WASI entrypoint not found");
     }
 
-    WASMModuleInstance *previous = tjs__wasm_enter(ctx, i);
-    bool ok = wasm_runtime_call_wasm_a(i->exec_env, start, 0, NULL, 0, NULL);
-    tjs__wasm_leave(ctx, i, previous);
-
-    if (ok) {
+    if (tjs__wasm_run(ctx, i, start)) {
         return JS_NewUint32(ctx, 0);
     }
 

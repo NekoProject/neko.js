@@ -17,6 +17,14 @@
  * wasi.start(instance);
  * ```
  *
+ * A module without `_start` is a reactor, whose exports you call yourself. Call
+ * {@link WASI.initialize} before them:
+ *
+ * ```js
+ * wasi.initialize(instance);
+ * instance.exports.myFunction();
+ * ```
+ *
  * @module neko:wasi
  */
 
@@ -85,8 +93,21 @@ declare module 'neko:wasi' {
          * Returns the exit code passed to `proc_exit()` (or `0` on a clean
          * return). When `returnOnExit` is `false`, the process is terminated
          * with that code and this function does not return.
+         *
+         * Throws a `TypeError` if the module has no `_start`, or also exports
+         * `_initialize`.
          */
         start(instance: WebAssembly.Instance): number;
+
+        /**
+         * Initialize a reactor, by running its `_initialize` export if it has one. The
+         * module may rely on this, for example for the constructors of a C++ program, so
+         * call it before any other export.
+         *
+         * Throws a `TypeError` if the module exports `_start`. A `WASI` object can start
+         * or initialize only one instance.
+         */
+        initialize(instance: WebAssembly.Instance): void;
     }
 
     export default WASI;

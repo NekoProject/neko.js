@@ -101,21 +101,34 @@ export class WASI {
         return { [this.#version]: this.#wasiImport };
     }
 
-    start(instance) {
-        if (this.#started) {
-            throw new Error('WASI instance has already started');
-        }
-
-        if (!instance.exports._start) {
-            throw new TypeError('WASI entrypoint not found');
-        }
-
+    // Returns the native instance.
+    #checkInstance(instance) {
         const nativeInstance = this.#nativeInstances.get(instance);
 
         if (!nativeInstance) {
             throw new Error('WASI was not bound to this instance; ' +
                 'pass wasi.getImportObject() or wasi.wasiImport to WebAssembly.Instance');
         }
+
+        return nativeInstance;
+    }
+
+    start(instance) {
+        if (this.#started) {
+            throw new Error('WASI instance has already started');
+        }
+
+        const { _start, _initialize } = instance.exports;
+
+        if (!_start) {
+            throw new TypeError('WASI entrypoint not found');
+        }
+
+        if (_initialize !== undefined) {
+            throw new TypeError('WASI module exports both _start and _initialize');
+        }
+
+        const nativeInstance = this.#checkInstance(instance);
 
         this.#started = true;
 
@@ -126,6 +139,26 @@ export class WASI {
         }
 
         tjs.exit(code);
+    }
+
+    initialize(instance) {
+        if (this.#started) {
+            throw new Error('WASI instance has already started');
+        }
+
+        const { _start, _initialize } = instance.exports;
+
+        if (_start !== undefined) {
+            throw new TypeError('WASI module exports _start, so it needs start()');
+        }
+
+        if (_initialize !== undefined && typeof _initialize !== 'function') {
+            throw new TypeError('WASI module exports _initialize, but it is not a function');
+        }
+
+        this.#checkInstance(instance);
+        this.#started = true;
+        _initialize?.();
     }
 }
 

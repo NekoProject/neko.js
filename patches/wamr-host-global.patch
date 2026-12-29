@@ -3,8 +3,8 @@ instance and one of its globals, so that a WebAssembly.Global and all instances
 which import it read and write the same value. The interpreter already follows
 these two pointers for a global that a sub module exports.
 
-They have to be set while the globals are instantiated: the start function and
-__wasm_call_ctors run before wasm_runtime_instantiate() returns.
+They have to be set while the globals are instantiated, before
+wasm_runtime_instantiate() returns.
 
 --- a/core/iwasm/interpreter/wasm.h
 +++ b/core/iwasm/interpreter/wasm.h
