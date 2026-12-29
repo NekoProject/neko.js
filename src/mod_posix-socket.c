@@ -609,7 +609,10 @@ static void tjs_sock_uv_poll_cb(uv_poll_t *handle, int status, int events) {
     JSValue args[] = { JS_NewInt32(ctx, status), JS_NewInt32(ctx, events) };
     qrt->callback_depth++;
     s->in_cb = true;
-    JSValue ret = JS_Call(ctx, s->callback, s->this, countof(args), args);
+    /* The callback can replace itself with poll(). */
+    JSValue callback = JS_DupValue(ctx, s->callback);
+    JSValue ret = JS_Call(ctx, callback, s->this, countof(args), args);
+    JS_FreeValue(ctx, callback);
     s->in_cb = false;
     if (JS_IsException(ret)) {
         tjs__handle_uncaught(ctx);
@@ -628,6 +631,9 @@ static void tjs_sock_uv_poll_cb(uv_poll_t *handle, int status, int events) {
 static JSValue tjs_sock_poll(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     tjs_sock_t *s = JS_GetOpaque(this_val, tjs__class_id(ctx, TJS_CLASS_SOCK));
     TJS_CHECK_ARG_RET(ctx, s, -1, TJS_SOCK_CLASS_NAME);
+    if (s->closed) {
+        return JS_ThrowPlainError(ctx, "Socket closed");
+    }
     unsigned events;
     TJS_CHECK_ARG_RET(ctx, JS_IsNumber(argv[0]), 0, "positive integer");
     TJS_CHECK_ARG_RET(ctx, !JS_ToUint32(ctx, &events, argv[0]), 0, "positive integer");
@@ -637,20 +643,20 @@ static JSValue tjs_sock_poll(JSContext *ctx, JSValue this_val, int argc, JSValue
     if (!s->poll_init) {
         int ret = uv_poll_init(tjs_get_loop(ctx), &s->poll, s->sock);
         if (ret < 0) {
-            tjs_throw_errno(ctx, ret);
+            return tjs_throw_errno(ctx, ret);
         }
         s->poll_init = true;
         s->poll_closed = false;
         uv_handle_set_data((uv_handle_t *) &s->poll, s);
     }
 
-    s->callback = JS_DupValue(ctx, argv[1]);
     int ret = uv_poll_start(&s->poll, events, tjs_sock_uv_poll_cb);
     if (ret < 0) {
-        JS_FreeValue(ctx, s->callback);
-        s->callback = JS_UNDEFINED;
         return tjs_throw_errno(ctx, ret);
     }
+    JSValue old_callback = s->callback;
+    s->callback = JS_DupValue(ctx, argv[1]);
+    JS_FreeValue(ctx, old_callback);
     tjs__handle_pin(ctx, &s->pin, this_val);
     return JS_UNDEFINED;
 }
@@ -661,8 +667,11 @@ static JSValue tjs_sock_poll_stop(JSContext *ctx, JSValue this_val, int argc, JS
     if (s->in_cb) {
         return JS_ThrowPlainError(ctx, "cannot stop poll during callback");
     }
-    if (uv_is_closing((uv_handle_t *) &s->poll)) {
-        return JS_ThrowPlainError(ctx, "cannot stop poll when already closing");
+    if (s->closed) {
+        return JS_ThrowPlainError(ctx, "Socket closed");
+    }
+    if (!s->poll_init) {
+        return JS_UNDEFINED;
     }
     int ret = uv_poll_stop(&s->poll);
     if (ret < 0) {
@@ -675,9 +684,7 @@ static JSValue tjs_sock_poll_stop(JSContext *ctx, JSValue this_val, int argc, JS
 static JSValue tjs_uv_poll_get_running(JSContext *ctx, JSValue this_val) {
     tjs_sock_t *s = JS_GetOpaque(this_val, tjs__class_id(ctx, TJS_CLASS_SOCK));
     TJS_CHECK_ARG_RET(ctx, s, -1, TJS_SOCK_CLASS_NAME);
-    int ret = uv_is_active((uv_handle_t *) &s->poll);
-    RET_THROW_ERRNO(ctx, ret == 0);
-    return JS_NewBool(ctx, ret);
+    return JS_NewBool(ctx, uv_is_active((uv_handle_t *) &s->poll));
 }
 
 

@@ -58,9 +58,9 @@ if (posixSocketInt) {
                 return;
             }
 
+            // Throws in a poll callback, which leaves the socket open.
+            this._psock.close(...args);
             this._closed = true;
-
-            return this._psock.close(...args);
         }
 
         [Symbol.dispose]() {

@@ -37,7 +37,8 @@ declare module 'neko:posix-socket' {
         recvmsg(size: number): {data: neko.NonSharedUint8Array, addr: neko.NonSharedUint8Array};
         recvmsg(size: number, controllen: number): {data: neko.NonSharedUint8Array, addr: neko.NonSharedUint8Array, control: neko.NonSharedUint8Array};
         /**
-         * Closes the socket. Idempotent.
+         * Closes the socket. Idempotent. Throws in a callback of `poll()`, where the socket
+         * stays open.
          *
          * Aliased as `Symbol.dispose`, so `using sock = new PosixSocket(...)`
          * closes the socket at scope exit.
@@ -51,6 +52,10 @@ declare module 'neko:posix-socket' {
         read(size: number): neko.NonSharedUint8Array;
         write(data: Uint8Array): number;
         
+        /**
+         * Calls the callbacks whenever the socket is ready, until `stopPoll()`, `close()` or an
+         * error. Another call replaces the callbacks.
+         */
         poll(cbs: {
             all?: (events: number) => void,
             read?: (events: number) => void,
@@ -59,6 +64,10 @@ declare module 'neko:posix-socket' {
             prioritized?: (events: number) => void,
             error?: (errcode: number) => void,
         }): void;
+        /**
+         * Stops polling. Does nothing if the socket is not polling. Throws in a callback of
+         * `poll()`.
+         */
         stopPoll(): void;
 
         static readonly defines: {

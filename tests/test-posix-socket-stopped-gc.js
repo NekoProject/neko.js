@@ -38,6 +38,15 @@ async function pollUntilError() {
 if (navigator.userAgentData.platform !== 'Windows') {
     assertCollected(pollThen(sock => sock.stopPoll()), 'after stopPoll()');
     assertCollected(pollThen(sock => sock.close()), 'after close()');
+    assertCollected(pollThen(sock => {
+        sock.poll({ read() {} });
+        sock.close();
+    }), 'after a second poll() and close()');
+    assertCollected(pollThen(sock => {
+        sock.stopPoll();
+        sock.poll({ read() {} });
+        sock.close();
+    }), 'after stopPoll(), a second poll() and close()');
 }
 
 // kqueue does not report this as an error, so on macOS the socket would keep polling.
