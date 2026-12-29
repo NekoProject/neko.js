@@ -1,51 +1,67 @@
-// Raw key bytes live in a module-private WeakMap so that algorithm modules can
-// reach them via getKeyData(key) without exposing them on the public API of
-// CryptoKey.
-const keyDataMap = new WeakMap();
+import core from 'tjs:internal/core';
+
+import { registerCloneable } from '../cloneable.js';
+
+const { freeze } = Object;
 const kCtor = Symbol('kCtor');
 
+// Set in the static block of CryptoKey: only code in the class can read #data.
+let getData;
+
+// Programs must never get these bytes, because the key may not be extractable.
 export function getKeyData(key) {
-    return keyDataMap.get(key);
+    return getData(key)?.keyData;
 }
 
 export function createCryptoKey(type, extractable, algorithm, usages, keyData) {
-    return new CryptoKey(kCtor, type, extractable, algorithm, usages, keyData);
+    // A program that has replaced Uint8Array or the iterator of arrays may hold the originals.
+    const own = core.structuredClone({ algorithm, usages });
+
+    return new CryptoKey(kCtor, { type, extractable: !!extractable, ...own, keyData });
 }
 
 export class CryptoKey {
-    #type;
-    #extractable;
+    // Structured clone writes this object as it is, so a program must not get hold of what is in
+    // it. core.structuredClone() copies without running code that a program can replace.
+    #data;
     #algorithm;
     #usages;
 
-    constructor(token, type, extractable, algorithm, usages, keyData) {
+    constructor(token, data) {
         if (token !== kCtor) {
             throw new TypeError('Illegal constructor');
         }
 
-        this.#type = type;
-        this.#extractable = extractable;
-        this.#algorithm = Object.freeze({ ...algorithm });
-        this.#usages = Object.freeze([ ...usages ]);
-        keyDataMap.set(this, keyData);
+        core.markCloneable(this);
+        this.#data = data;
     }
 
     get type() {
-        return this.#type;
+        return this.#data.type;
     }
 
     get extractable() {
-        return this.#extractable;
+        return this.#data.extractable;
     }
 
     get algorithm() {
+        this.#algorithm ??= freeze(core.structuredClone(this.#data.algorithm));
+
         return this.#algorithm;
     }
 
     get usages() {
+        this.#usages ??= freeze(core.structuredClone(this.#data.usages));
+
         return this.#usages;
     }
+
+    static {
+        getData = object => (#data in object ? object.#data : undefined);
+    }
 }
+
+registerCloneable(getData, data => new CryptoKey(kCtor, data));
 
 Object.defineProperties(CryptoKey.prototype, {
     type: { enumerable: true },

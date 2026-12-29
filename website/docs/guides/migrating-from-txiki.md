@@ -159,6 +159,7 @@ As in Node.js:
 - `postMessage()` throws a `DataCloneError` for a value that can't be copied, as `structuredClone()` does. In txiki.js it throws a `TypeError`. Check `error.name === 'DataCloneError'`. For a value that is nested too deeply, `structuredClone()` throws a `RangeError`; in txiki.js it throws a `DataCloneError`.
 - Properties with a symbol as their key are not copied. Use a string.
 - The copy of a frozen array is not frozen. In txiki.js, the copy that `structuredClone()` makes can't be changed. Call `Object.freeze()` on the copy if you need that.
+- A `CryptoKey` is copied as a key, without the properties your program added to it. In txiki.js the copy is a plain object that has only those. Send them next to the key: `postMessage({ key, kid: key.kid })`.
 
 The result of `neko.engine.compile()` can't be copied with `structuredClone()`. Use `neko.engine.deserialize(neko.engine.serialize(code))`.
 

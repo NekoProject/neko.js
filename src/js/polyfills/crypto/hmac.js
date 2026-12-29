@@ -95,7 +95,7 @@ export function hmacGenerateKey(algorithm, extractable, keyUsages) {
         }
     }
 
-    const length = algorithm.length || (hashBlockSizes[hashName] * 8);
+    const length = Number(algorithm.length) || (hashBlockSizes[hashName] * 8);
     const algo = { name: 'HMAC', hash: { name: hashName }, length };
 
     return createCryptoKey('secret', extractable, algo, keyUsages, randomBytes(length / 8));
@@ -143,7 +143,7 @@ export function hmacImportKey(format, keyData, algorithm, extractable, keyUsages
         throw new DOMException('Key data must not be empty', 'DataError');
     }
 
-    const length = algorithm.length || (rawBytes.byteLength * 8);
+    const length = Number(algorithm.length) || (rawBytes.byteLength * 8);
 
     const algo = { name: 'HMAC', hash: { name: hashName }, length };
 

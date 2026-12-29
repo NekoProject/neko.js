@@ -103,7 +103,7 @@ An `Authorization` header that you set yourself is sent from the start, and the 
 
 The global `crypto` object implements both [`getRandomValues()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/getRandomValues) / [`randomUUID()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID) and the full [`crypto.subtle`](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto) ([`SubtleCrypto`](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto)) API.
 
-All twelve `SubtleCrypto` methods are available: `digest`, `encrypt`, `decrypt`, `sign`, `verify`, `generateKey`, `deriveBits`, `deriveKey`, `importKey`, `exportKey`, `wrapKey`, and `unwrapKey`. The interfaces `Crypto`, `SubtleCrypto` and [`CryptoKey`](https://developer.mozilla.org/en-US/docs/Web/API/CryptoKey) are globals, so `key instanceof CryptoKey` works.
+All twelve `SubtleCrypto` methods are available: `digest`, `encrypt`, `decrypt`, `sign`, `verify`, `generateKey`, `deriveBits`, `deriveKey`, `importKey`, `exportKey`, `wrapKey`, and `unwrapKey`. The interfaces `Crypto`, `SubtleCrypto` and [`CryptoKey`](https://developer.mozilla.org/en-US/docs/Web/API/CryptoKey) are globals, so `key instanceof CryptoKey` works. Keys can be copied with `structuredClone()` and sent to a `Worker` with `postMessage()`, even if they are not extractable.
 
 | Category | Algorithms |
 |----------|-----------|

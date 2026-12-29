@@ -20,7 +20,7 @@ const validSignUsages = [ 'sign', 'verify' ];
 
 export function rsaGenerateKey(algorithm, extractable, keyUsages) {
     const algoName = typeof algorithm === 'string' ? algorithm : algorithm?.name;
-    const modulusLength = algorithm.modulusLength;
+    const modulusLength = Number(algorithm.modulusLength);
     const publicExponent = algorithm.publicExponent;
     const hashName = normalizeHashAlgorithm(algorithm.hash);
     const validUsages = algoName === 'RSA-OAEP' ? validOaepUsages : validSignUsages;

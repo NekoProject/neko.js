@@ -273,6 +273,7 @@ export class SubtleCrypto {
 
     async importKey(format, keyData, algorithm, extractable, keyUsages) {
         algorithm = normalizeAlgorithm(algorithm);
+        keyUsages = [ ...keyUsages ];
 
         switch (algorithm.name) {
             case 'HMAC':
