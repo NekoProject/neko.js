@@ -40,6 +40,10 @@ try {
         }
 
         assert.eq((await runProgram([ file ], options)).stdout, output);
+
+        // Linux still refuses to write to a program that has exited (ETXTBSY) while another process,
+        // such as a monitoring agent, is reading its /proc/<pid>/cmdline or maps.
+        await neko.remove(file);
     }
 } finally {
     await neko.remove(tmpDir, { recursive: true });
