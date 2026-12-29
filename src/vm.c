@@ -1114,8 +1114,35 @@ static void tjs__open_missing_stdio(void) {
     }
 }
 
+#ifndef _WIN32
+static int tjs__stdio_flags[STDERR_FILENO + 1];
+
+static void tjs__save_stdio_flags(void) {
+    for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
+        tjs__stdio_flags[fd] = fcntl(fd, F_GETFL);
+        CHECK_NE(tjs__stdio_flags[fd], -1);
+    }
+}
+
+/* libuv makes the pipes and terminals that it uses non-blocking, and other programs that use the
+ * same pipe would fail with EAGAIN. And when macOS closes a terminal whose last descriptor is
+ * non-blocking, it drops the output that nobody has read yet. */
+static void tjs__restore_stdio_flags(void) {
+    for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
+        int flags = fcntl(fd, F_GETFL);
+        if (flags != -1 && (flags ^ tjs__stdio_flags[fd]) & O_NONBLOCK) {
+            fcntl(fd, F_SETFL, flags ^ O_NONBLOCK);
+        }
+    }
+}
+#endif
+
 void TJS_Initialize(int argc, char **argv) {
     tjs__open_missing_stdio();
+#ifndef _WIN32
+    tjs__save_stdio_flags();
+    atexit(tjs__restore_stdio_flags);
+#endif
 
     CHECK_EQ(0, uv_replace_allocator(tjs__malloc, tjs__realloc, tjs__calloc, tjs__free));
 

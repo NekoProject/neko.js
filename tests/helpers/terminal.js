@@ -36,10 +36,13 @@ export class TerminalProcess {
     #timedOut = false;
     #timer;
 
-    constructor(args, { env } = {}) {
-        this.#proc = neko.spawn([
-            'python3', path.join(import.meta.dirname, 'terminal.py'), neko.exePath, ...args
-        ], {
+    /**
+     * A slow terminal reads the output so late that a short program has ended by then.
+     */
+    constructor(args, { env, slow = false } = {}) {
+        const script = path.join(import.meta.dirname, 'terminal.py');
+
+        this.#proc = neko.spawn([ 'python3', script, ...(slow ? [ '--slow' ] : []), neko.exePath, ...args ], {
             env: { ...neko.env, TERM: 'xterm', NO_COLOR: '1', ...env },
             stdin: 'pipe',
             stdout: 'pipe',
