@@ -17,7 +17,7 @@ if (canUseTerminal) {
     await proc.resize(100);
     await proc.waitFor('question? one');
 
-    // Waiting for another size does not keep the program running.
     await proc.type('\r');
     assert.eq(await proc.wait(), 0);
+    assert.ok(proc.output.endsWith('question? one\nanswer: one\n'), proc.output);
 }
