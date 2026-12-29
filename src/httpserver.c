@@ -170,6 +170,7 @@ typedef struct {
     uint64_t next_req_id;
     TJSHttpRequest *active_requests; /* uthash table keyed by id */
     TJSWsConnection *websockets;     /* uthash table keyed by wsi, from upgrade() until the connection is gone */
+    char *listen_ip;                 /* lws keeps the pointer, as long as the vhost */
     /* TLS data, kept alive for the lifetime of the vhost. */
     char *ssl_cert_mem;
     char *ssl_key_mem;
@@ -326,6 +327,7 @@ static void tjs_httpserver_finalizer(JSRuntime *rt, JSValue val) {
             JS_FreeValueRT(rt, cls_val);
         }
 
+        js_free_rt(rt, s->listen_ip);
         js_free_rt(rt, s->ssl_cert_mem);
         js_free_rt(rt, s->ssl_key_mem);
         js_free_rt(rt, s->ssl_ca_mem);
@@ -1376,6 +1378,21 @@ static JSValue tjs_httpserver_accept_upgrade(JSContext *ctx, JSValue this_val, i
     return JS_TRUE;
 }
 
+static bool tjs_http_is_in_use(TJSRuntime *qrt, const char *listen_ip, int port) {
+    struct list_head *el;
+    list_for_each(el, &qrt->handle_pins) {
+        TJSHandlePin *pin = list_entry(el, TJSHandlePin, link);
+        if (pin->detach != tjs_httpserver_detach) {
+            continue;
+        }
+        TJSHttpServer *s = list_entry(pin, TJSHttpServer, pin);
+        if (!s->closed && s->port == port && !strcmp(s->listen_ip, listen_ip)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
  * HttpServer constructor: new HttpServer(options)
  *
@@ -1421,6 +1438,14 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     TJSHttpServer *s = js_mallocz(ctx, sizeof(*s));
     if (!s) {
         JS_FreeCString(ctx, listen_ip);
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+
+    s->listen_ip = js_strdup(ctx, listen_ip);
+    JS_FreeCString(ctx, listen_ip);
+    if (!s->listen_ip) {
+        js_free(ctx, s);
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
@@ -1559,12 +1584,18 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     /* Create lws vhost for this server. */
     struct lws_context *lws_ctx = tjs__lws_get_context(ctx);
     if (!lws_ctx) {
-        JS_FreeCString(ctx, listen_ip);
         JS_FreeValue(ctx, obj);
         return JS_ThrowPlainError(ctx, "failed to get lws context");
     }
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
+
+    /* lws has vhosts with the same iface and port share a listening socket, for
+     * virtual hosting. The first server would get all the requests. */
+    if (port != 0 && tjs_http_is_in_use(qrt, s->listen_ip, port)) {
+        JS_FreeValue(ctx, obj);
+        return tjs_throw_errno(ctx, UV_EADDRINUSE);
+    }
 
     struct lws_protocols protocols[] = {
         { .name = TJS_HTTP_PROTOCOL_NAME,
@@ -1577,7 +1608,7 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     struct lws_context_creation_info vhost_info;
     memset(&vhost_info, 0, sizeof(vhost_info));
     vhost_info.port = port;
-    vhost_info.iface = listen_ip;
+    vhost_info.iface = s->listen_ip;
     vhost_info.protocols = protocols;
     vhost_info.user = s;
     vhost_info.vhost_name = "tjs-http-server";
@@ -1622,7 +1653,6 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     s->vhost = lws_create_vhost(lws_ctx, &vhost_info);
 
     if (!s->vhost) {
-        JS_FreeCString(ctx, listen_ip);
         JS_FreeValue(ctx, obj);
         return JS_ThrowPlainError(ctx, "failed to create HTTP server vhost");
     }
@@ -1640,8 +1670,8 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     if (want_http3) {
         /* A wildcard bind address must be passed as NULL: lws_create_adopt_udp
          * would otherwise try to resolve the literal string. */
-        const char *udp_ads = listen_ip;
-        if (udp_ads && (!udp_ads[0] || !strcmp(udp_ads, "0.0.0.0") || !strcmp(udp_ads, "::"))) {
+        const char *udp_ads = s->listen_ip;
+        if (!udp_ads[0] || !strcmp(udp_ads, "0.0.0.0") || !strcmp(udp_ads, "::")) {
             udp_ads = NULL;
         }
 
@@ -1708,15 +1738,12 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
             }
             lws_vhost_destroy(s->vhost);
             s->vhost = NULL;
-            JS_FreeCString(ctx, listen_ip);
             JS_FreeValue(ctx, obj);
             return JS_ThrowPlainError(ctx, "failed to create HTTP/3 (QUIC) listener on port %d", s->port);
         }
 
         s->vhost_count = 2;
     }
-
-    JS_FreeCString(ctx, listen_ip);
 
     /* Prevent GC while server is active. */
     tjs__handle_pin(ctx, &s->pin, obj);

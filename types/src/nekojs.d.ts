@@ -1298,7 +1298,12 @@ declare global {
              * response. The handler is not called for these.
              */
             fetch: FetchHandler;
-            /** Port to listen on. Defaults to `0` (random available port). */
+            /**
+             * Port to listen on. Defaults to `0` (random available port).
+             *
+             * If another server or program listens on the same address and port,
+             * {@link serve} throws an error with the `code` `'EADDRINUSE'`.
+             */
             port?: number;
             /** IP address to bind to. Defaults to `'0.0.0.0'`. */
             listenIp?: string;

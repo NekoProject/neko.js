@@ -801,8 +801,8 @@ static void tjs__lws_init(TJSRuntime *qrt) {
     }
 
     /* Otherwise lws waits with this until the loop runs, and says nothing of the end
-     * of a vhost that is gone by then: one of two servers with the same port, closed
-     * in the turn that started it. From here on it is done as a vhost is created. */
+     * of a vhost that is gone by then, such as the one for HTTP/3 when its UDP port is
+     * taken. From here on it is done as a vhost is created. */
     lws_protocol_init(qrt->lws.ctx);
 }
 

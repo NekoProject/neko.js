@@ -2,10 +2,9 @@ import assert from 'tjs:assert';
 import cert from './fixtures/server-cert.pem' with { type: 'text' };
 import key from './fixtures/server-key.pem' with { type: 'text' };
 
-// A failed HTTP/3 (QUIC) listener must leave a collectable server behind: the
-// vhosts torn down on that path do not all report back to us, so the server's
-// self-pin has to be released at runtime teardown. Otherwise the wrapper
-// survives JS_FreeRuntime, which a debug build catches with an assert.
+// A failed HTTP/3 (QUIC) listener must leave a collectable server behind, also
+// when the program ends before lws has torn down its vhosts. Otherwise the
+// wrapper survives JS_FreeRuntime, which a debug build catches with an assert.
 
 // Squat on a UDP port so binding the QUIC listener on it cannot succeed. The TCP
 // vhost binds the same port first and a free UDP port says nothing about TCP, so
@@ -49,7 +48,7 @@ for (let attempt = 0; attempt < kMaxAttempts; attempt++) {
 
     attempts.push(`${port} (serve: ${error?.message ?? 'no error'})`);
 
-    if (!(error instanceof Error) || !error.message.startsWith('failed to create HTTP server vhost')) {
+    if (error?.code === undefined) {
         break;
     }
 }

@@ -1,5 +1,6 @@
 import core from 'tjs:internal/core';
 
+import { isIP } from './lookup.js';
 import { caToPem } from './tls-ca.js';
 
 const HttpServer = core.HttpServer;
@@ -27,7 +28,7 @@ const kAbsoluteUrl = /^([a-z][a-z\d+.-]*):\/\/([^/?#]*)(.*)$/i;
 // `#private` field on a wrapper.
 const wsUpgrades = new WeakMap();
 
-// Native error message prefixes; must match src/httpserver.c.
+// Native error messages (the first one is a prefix); must match src/httpserver.c.
 const kQuicListenerError = 'failed to create HTTP/3 (QUIC) listener';
 const kVhostError = 'failed to create HTTP server vhost';
 
@@ -35,21 +36,48 @@ const kH3MaxAttempts = 16;
 const kDynamicPortMin = 49152;
 const kDynamicPortMax = 65535;
 
+// lws doesn't tell why it can't listen on an address, so have libuv try the same. Returns undefined if that works.
+function listenError({ listenIp, port }) {
+    if (!isIP(listenIp)) {
+        return undefined;
+    }
+
+    const handle = new core.TCP();
+
+    try {
+        handle.bind({ ip: listenIp, port });
+        // libuv only reports an address in use with the call after bind().
+        handle.getsockname();
+    } catch (e) {
+        return e;
+    } finally {
+        handle.close();
+    }
+}
+
+function tryCreateHandle(opts) {
+    try {
+        return new HttpServer(opts);
+    } catch (e) {
+        throw e?.message === kVhostError ? listenError(opts) ?? e : e;
+    }
+}
+
 // With http3 and port 0 the OS picks the TCP port and the QUIC listener must
 // bind UDP on that same number, which can fail (the UDP port is taken, or on
 // Windows sits in an excluded port range). Port 0 would keep handing out nearby
 // ports, so retry on random ports from the dynamic range instead.
 function createHandle(opts) {
     if (!opts.http3 || opts.port !== 0) {
-        return new HttpServer(opts);
+        return tryCreateHandle(opts);
     }
 
     for (let attempt = 1; ; attempt++) {
         try {
-            return new HttpServer(opts);
+            return tryCreateHandle(opts);
         } catch (e) {
-            const msg = String(e?.message);
-            const retryable = msg.startsWith(kQuicListenerError) || (opts.port !== 0 && msg.startsWith(kVhostError));
+            // Once port 0 got as far as the QUIC listener, only the port can be the reason.
+            const retryable = opts.port !== 0 || String(e?.message).startsWith(kQuicListenerError);
 
             if (!retryable || attempt >= kH3MaxAttempts) {
                 throw e;

@@ -235,6 +235,8 @@ As in Node.js, the stored items are properties: `in` and `Object.keys()` find th
 
 The table leaves out the scheme and the host. Take the parts from `new URL(request.url)`. Its `searchParams` are decoded; for the path, call `decodeURIComponent()` on each segment.
 
+As in Node.js, `neko.serve()` throws an error with the code `EADDRINUSE` if another server of your program already uses the same `port` and `listenIp`. In txiki.js the second server starts, but the first one gets all the requests until you close it. To replace a server, wait for `await server.close()` before you start the next one.
+
 `server.upgrade()` accepts a WebSocket client whatever subprotocols it offers. In txiki.js, the client gets a `400` if you don't choose one of them. To refuse such a client, check the `Sec-WebSocket-Protocol` header of the request, and return a `Response` with an error status instead of calling `server.upgrade()`.
 
 `server.close()` closes open WebSockets with the code `1001` and calls the `close` handler for each. In txiki.js, clients see a lost connection and the handler isn't called. If a client doesn't answer, `await server.close()` takes up to 5 seconds. An error thrown in the `close` handler ends the program, as it does at any other time.
