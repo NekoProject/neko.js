@@ -3,7 +3,7 @@
 // itself exits with the WASI exit code (1). Not a test file by itself.
 import { WASI } from 'tjs:wasi';
 
-const wasmPath = tjs.args[2];
+const wasmPath = tjs.args[3];
 const bytes = await tjs.readFile(wasmPath);
 
 // stdout/stderr left at defaults (inherit the embedder's); we only care about
