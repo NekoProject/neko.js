@@ -17,6 +17,7 @@ class CloseEvent extends Event {
 
     constructor(eventTye, init) {
         super(eventTye, init);
+        core.markUncloneable(this);
 
         this.#code = init?.code ?? 0;
         this.#reason = init?.reason ?? '';
@@ -45,6 +46,7 @@ class MessageEvent extends Event {
 
     constructor(type, init = {}) {
         super(type, init);
+        core.markUncloneable(this);
 
         this.#data = init.data ?? null;
         this.#origin = init.origin !== undefined ? String(init.origin) : '';
@@ -80,6 +82,7 @@ class PromiseRejectionEvent extends Event {
 
     constructor(eventTye, promise, reason) {
         super(eventTye, { cancelable: true });
+        core.markUncloneable(this);
 
         this.#promise = promise;
         this.#reason = reason;
@@ -101,6 +104,7 @@ class ProgressEvent extends Event {
 
     constructor(eventTye, init) {
         super(eventTye, init);
+        core.markUncloneable(this);
 
         this.#lengthComputable = init?.lengthComputable || false;
         this.#loaded = init?.loaded || 0;

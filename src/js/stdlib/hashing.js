@@ -21,6 +21,7 @@ class Hash {
     #result;
 
     constructor(type) {
+        core.markUncloneable(this);
         this.#native = new NativeHash(type);
         this.#result = null;
     }

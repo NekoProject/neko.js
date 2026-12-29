@@ -362,35 +362,6 @@ function formatTypeName(name) {
     return name;
 }
 
-// A struct that the header mentions without defining it, C's incomplete type. A
-// pointer to one is an opaque handle. Everything else needs the layout, which only
-// the library knows.
-class IncompleteStruct {
-    #name;
-
-    constructor(name) {
-        this.#name = name;
-    }
-    get name() {
-        return this.#name;
-    }
-    get size() {
-        return this.#fail();
-    }
-    get ffiType() {
-        return this.#fail();
-    }
-    toBuffer() {
-        return this.#fail();
-    }
-    fromBuffer() {
-        return this.#fail();
-    }
-    #fail() {
-        throw new TypeError(`struct ${this.#name} is an incomplete type, the header does not define it`);
-    }
-}
-
 // The pointers that a list of steps, see parseDeclarator(), starts with.
 function countStars(steps) {
     const other = steps.findIndex(step => step !== '*');
@@ -424,7 +395,7 @@ function arrayLength(tokens, owner) {
 // ffi.js; taking them as arguments keeps this module importable from there
 // without a cycle.
 export default function buildAstToSymbols(
-    { StructType, ArrayType, PointerType, setPointee, functionPointer, types, typeMap }) {
+    { StructType, ArrayType, PointerType, IncompleteStruct, setPointee, functionPointer, types, typeMap }) {
     // Turn a parsed header into a dlopen() symbol map plus the types the header
     // declared. Nothing here is bound to a library: dlopen() does the binding,
     // so header-declared functions get the same treatment (fast call path

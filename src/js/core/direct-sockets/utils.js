@@ -47,6 +47,7 @@ export class BaseStreamSocket {
     #writableController = null;
 
     constructor(handle) {
+        core.markUncloneable(this);
         this._init(handle);
     }
 
@@ -318,6 +319,7 @@ export class BaseStreamServerSocket {
     #active = true;
 
     constructor(handle) {
+        core.markUncloneable(this);
         this.#handle = handle;
 
         const { promise, resolve, reject } = Promise.withResolvers();

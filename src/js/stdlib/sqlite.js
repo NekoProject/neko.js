@@ -16,6 +16,7 @@ class Database {
     #readBigInts;
 
     constructor(dbName = ':memory:', { create = true, readOnly = false, readBigInts = false } = {}) {
+        core.markUncloneable(this);
         this.#readBigInts = checkReadBigInts(readBigInts);
 
         let flags;
@@ -186,6 +187,7 @@ class Statement {
     #stmt;
 
     constructor(stmt) {
+        core.markUncloneable(this);
         this.#stmt = stmt;
     }
 

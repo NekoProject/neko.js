@@ -1,3 +1,5 @@
+import core from 'tjs:internal/core';
+
 import { defineEventAttribute } from './event-target.js';
 import { extractBody } from './fetch/body.js';
 import { Headers, isValidHeaderName, isValidHeaderValue, trimHeaderValue } from './fetch/headers.js';
@@ -91,6 +93,7 @@ class XMLHttpRequest extends EventTarget {
 
     constructor() {
         super();
+        core.markUncloneable(this);
     }
 
     #createClient() {

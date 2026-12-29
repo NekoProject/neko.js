@@ -172,8 +172,10 @@ As in Node.js:
 - Properties with a symbol as their key are not copied. Use a string.
 - The copy of a frozen array is not frozen. In txiki.js, the copy that `structuredClone()` makes can't be changed. Call `Object.freeze()` on the copy if you need that.
 - A `CryptoKey` is copied as a key, without the properties your program added to it. In txiki.js the copy is a plain object that has only those. Send them next to the key: `postMessage({ key, kid: key.kid })`.
+- A `WebAssembly.Module` is copied as a module, so a Worker can instantiate one that you have compiled already. The Worker compiles it again.
+- A `DataCloneError` is thrown for built-in objects that can't be copied, such as a `Response`, `Headers`, a `WebSocket`, a `MessageEvent`, a socket or a database. In txiki.js some of them become an object without their data. Send what you need from them: `postMessage([...headers])`.
 
-The result of `neko.engine.compile()` can't be copied with `structuredClone()`. Use `neko.engine.deserialize(neko.engine.serialize(code))`.
+The result of `neko.engine.compile()` can't be copied with `structuredClone()`. Use `neko.engine.deserialize(neko.engine.serialize(code))`. `neko.engine.serialize()` throws a `TypeError` for the built-in objects above, and also for a `Blob`, a `File`, a `CryptoKey` and a `WebAssembly.Module`.
 
 As in Node.js, the copy of a typed array on a resizable `ArrayBuffer` or a growable `SharedArrayBuffer` behaves like the original:
 

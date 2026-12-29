@@ -260,6 +260,8 @@ static bool tjs__wasm_refs_add_object(JSContext *ctx, TJSWasmRefs *refs, JSValue
 
 struct TJSWasmModule {
     wasm_module_t module;
+    /* What it was made from, in the memory of a SharedArrayBuffer: the copies of the module
+     * use the same, also those in other threads. So nothing may change it. */
     struct {
         uint8_t *bytes;
         size_t size;
@@ -279,7 +281,7 @@ static void tjs__wasm_module_unref(JSRuntime *rt, TJSWasmModule *m) {
     if (m->module) {
         wasm_runtime_unload(m->module);
     }
-    js_free_rt(rt, m->data.bytes);
+    tjs__sab_free(NULL, m->data.bytes);
     js_free_rt(rt, m);
 }
 
@@ -2622,31 +2624,16 @@ static int tjs__wasm_get_bytes(JSContext *ctx, JSValue val, const uint8_t **data
     return 0;
 }
 
-static JSValue tjs_wasm_parsemodule(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    const uint8_t *buf;
-    size_t size;
-    if (tjs__wasm_get_bytes(ctx, argv[0], &buf, &size)) {
-        return JS_EXCEPTION;
-    }
-
-    if (size == 0) {
-        return tjs_throw_wasm_error(ctx, "CompileError", "BufferSource argument is empty");
-    }
-
+/* Takes over the reference to `bytes`, the memory of a SharedArrayBuffer. */
+static JSValue tjs__wasm_load_module(JSContext *ctx, uint8_t *bytes, size_t size) {
     JSValue obj = tjs_new_wasm_module(ctx);
     if (JS_IsException(obj)) {
+        tjs__sab_free(NULL, bytes);
         return obj;
     }
 
     TJSWasmModule *m = tjs_wasm_module_get(ctx, obj);
-
-    // WAMR requires the buffer to be writable and kept alive until unload
-    m->data.bytes = js_malloc(ctx, size);
-    if (!m->data.bytes) {
-        JS_FreeValue(ctx, obj);
-        return JS_EXCEPTION;
-    }
-    memcpy(m->data.bytes, buf, size);
+    m->data.bytes = bytes;
     m->data.size = size;
 
     char error_buf[TJS__WASM_ERROR_BUF_SIZE];
@@ -2660,6 +2647,49 @@ static JSValue tjs_wasm_parsemodule(JSContext *ctx, JSValue this_val, int argc, 
     }
 
     return obj;
+}
+
+static JSValue tjs_wasm_parsemodule(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    const uint8_t *buf;
+    size_t size;
+    if (tjs__wasm_get_bytes(ctx, argv[0], &buf, &size)) {
+        return JS_EXCEPTION;
+    }
+
+    if (size == 0) {
+        return tjs_throw_wasm_error(ctx, "CompileError", "BufferSource argument is empty");
+    }
+
+    uint8_t *bytes = tjs__sab_alloc(NULL, size);
+    if (!bytes) {
+        return JS_ThrowOutOfMemory(ctx);
+    }
+    memcpy(bytes, buf, size);
+    return tjs__wasm_load_module(ctx, bytes, size);
+}
+
+/* getModuleSource(module): a SharedArrayBuffer for copyModule(), maybe in another thread. JS code
+ * of a program must not get it. */
+static JSValue tjs_wasm_getmodulesource(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSWasmModule *m = tjs_wasm_module_get(ctx, argv[0]);
+    if (!m) {
+        return JS_EXCEPTION;
+    }
+
+    /* Adds a reference to the bytes itself. */
+    return JS_NewArrayBuffer(ctx, m->data.bytes, m->data.size, 0, NULL, NULL, true);
+}
+
+/* copyModule(source) */
+static JSValue tjs_wasm_copymodule(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    size_t size;
+    uint8_t *bytes = JS_GetArrayBuffer(ctx, &size, argv[0]);
+    if (!bytes) {
+        return JS_EXCEPTION;
+    }
+
+    tjs__sab_dup(NULL, bytes);
+    return tjs__wasm_load_module(ctx, bytes, size);
 }
 
 /* newMemory(initial, maximum): maximum is undefined if the Memory has none. */
@@ -3410,6 +3440,7 @@ static JSValue tjs_wasm_validate(JSContext *ctx, JSValue this_val, int argc, JSV
 static const JSCFunctionListEntry tjs_wasm_funcs[] = {
     TJS_CFUNC_DEF("buildInstance", 7, tjs_wasm_buildinstance),
     TJS_CFUNC_DEF("callFuncByIndex", 3, tjs_wasm_callfuncbyindex),
+    TJS_CFUNC_DEF("copyModule", 1, tjs_wasm_copymodule),
     TJS_CFUNC_DEF("getFuncIndex", 2, tjs_wasm_getfuncindex),
     TJS_CFUNC_DEF("getFuncWrapper", 2, tjs_wasm_getfuncwrapper),
     TJS_CFUNC_DEF("getFuncrefPositions", 2, tjs_wasm_getfuncrefpositions),
@@ -3420,6 +3451,7 @@ static const JSCFunctionListEntry tjs_wasm_funcs[] = {
     TJS_CFUNC_DEF("getInstanceMemory", 1, tjs_wasm_getinstancememory),
     TJS_CFUNC_DEF("getInstanceTable", 2, tjs_wasm_getinstancetable),
     TJS_CFUNC_DEF("getMemoryBuffer", 1, tjs_wasm_getmemorybuffer),
+    TJS_CFUNC_DEF("getModuleSource", 1, tjs_wasm_getmodulesource),
     TJS_CFUNC_DEF("getTableInfo", 2, tjs_wasm_gettableinfo),
     TJS_CFUNC_DEF("growMemory", 2, tjs_wasm_growmemory),
     TJS_CFUNC_DEF("moduleExports", 1, tjs_wasm_moduleexports),

@@ -72,6 +72,7 @@ export class AdvancedType {
     #conf;
 
     constructor(type, conf) {
+        core.markUncloneable(this);
         this.#ffiType = type;
         this.#conf = conf;
     }
@@ -333,6 +334,7 @@ export class Pointer {
     }
 
     constructor(addr, level, type) {
+        core.markUncloneable(this);
         this.#type = type;
         this.#level = level;
         this.#addr = addr;
@@ -587,6 +589,8 @@ export class JSCallback {
     #addr;
 
     constructor(rtype, argtypes, func) {
+        core.markUncloneable(this);
+
         const ffiReturnType = rtype.ffiType ?? rtype;
 
         this.#func = (...args) => {
@@ -649,10 +653,41 @@ const functionPointer = new AdvancedType(types.pointer, {
     name: 'function*',
 });
 
+// A struct that the header mentions without defining it, C's incomplete type. A
+// pointer to one is an opaque handle. Everything else needs the layout, which only
+// the library knows.
+class IncompleteStruct {
+    #name;
+
+    constructor(name) {
+        core.markUncloneable(this);
+        this.#name = name;
+    }
+    get name() {
+        return this.#name;
+    }
+    get size() {
+        return this.#fail();
+    }
+    get ffiType() {
+        return this.#fail();
+    }
+    toBuffer() {
+        return this.#fail();
+    }
+    fromBuffer() {
+        return this.#fail();
+    }
+    #fail() {
+        throw new TypeError(`struct ${this.#name} is an incomplete type, the header does not define it`);
+    }
+}
+
 const astToSymbols = buildAstToSymbols({
     StructType,
     ArrayType,
     PointerType,
+    IncompleteStruct,
     setPointee,
     functionPointer,
     types,

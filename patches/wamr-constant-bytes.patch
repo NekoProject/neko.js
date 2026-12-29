@@ -1,0 +1,55 @@
+Don't change the bytes of a module while loading it. The loader moved each name one byte to
+the front to terminate it, so nobody else could use the bytes: neither to load the module a
+second time, nor in another thread. It copies the names now.
+
+wasm_binary_freeable avoids that as well, but also copies all data segments. The bytes still
+have to stay valid until the module is unloaded.
+
+The classic interpreter (WAMR_BUILD_FAST_INTERP=0), which we don't build, still changes the code
+in place.
+
+The search for a name that has been copied before is gone, because it took quadratic time:
+0.8 s for 20000 exports.
+
+--- a/core/iwasm/interpreter/wasm_loader.c
++++ b/core/iwasm/interpreter/wasm_loader.c
+@@ -6130,7 +6130,7 @@ load_from_sections(WASMModule *module, WASMSection *sections,
+     uint32 aux_heap_base_global_index = (uint32)-1;
+     WASMFuncType *func_type;
+     uint8 malloc_free_io_type = VALUE_TYPE_I32;
+-    bool reuse_const_strings = is_load_from_file_buf && !wasm_binary_freeable;
++    bool reuse_const_strings = false;
+     bool clone_data_seg = is_load_from_file_buf && wasm_binary_freeable;
+ #if WASM_ENABLE_BULK_MEMORY != 0
+     bool has_datacount_section = false;
+--- a/core/iwasm/interpreter/wasm_runtime.c
++++ b/core/iwasm/interpreter/wasm_runtime.c
+@@ -5069,7 +5069,7 @@ wasm_const_str_list_insert(const uint8 *str, uint32 len, WASMModule *module,
+                            bool is_load_from_file_buf, char *error_buf,
+                            uint32 error_buf_size)
+ {
+-    StringNode *node, *node_next;
++    StringNode *node;
+ 
+     if (!wasm_check_utf8_str(str, len)) {
+         set_error_buf(error_buf, error_buf_size, "invalid UTF-8 encoding");
+@@ -5089,19 +5089,6 @@ wasm_const_str_list_insert(const uint8 *str, uint32 len, WASMModule *module,
+         return c_str;
+     }
+ 
+-    /* Search const str list */
+-    node = module->const_str_list;
+-    while (node) {
+-        node_next = node->next;
+-        if (strlen(node->str) == len && !memcmp(node->str, str, len))
+-            break;
+-        node = node_next;
+-    }
+-
+-    if (node) {
+-        return node->str;
+-    }
+-
+     if (!(node = runtime_malloc(sizeof(StringNode) + len + 1, error_buf,
+                                 error_buf_size))) {
+         return NULL;

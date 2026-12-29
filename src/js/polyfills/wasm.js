@@ -1,4 +1,7 @@
 import core from 'tjs:internal/core';
+
+import { registerCloneable } from './cloneable.js';
+
 const wasm = core.wasm;
 
 // Symbol-keyed hook table that tjs:wasi attaches to its import namespace. Shared
@@ -203,14 +206,24 @@ function parseModule(buf) {
     }
 }
 
+// The bytes for the constructor are from another Module.
+const kCopy = Symbol('kCopy');
+
 class Module {
     #module;
 
-    constructor(buf) {
-        this.#module = parseModule(buf);
+    // The default value makes Module.length 1, as in the JS-API.
+    constructor(buf, token = undefined) {
+        core.markCloneable(this);
+        this.#module = token === kCopy ? wasm.copyModule(buf) : parseModule(buf);
     }
 
     static {
+        registerCloneable(
+            object => (#module in object ? { source: wasm.getModuleSource(object.#module) } : undefined),
+            ({ source }) => new Module(source, kCopy)
+        );
+
         isModule = v => typeof v === 'object' && v !== null && #module in v;
         getNativeModule = m => m.#module;
     }
@@ -280,6 +293,8 @@ class Instance {
     #exports;
 
     constructor(module, importObject = {}) {
+        core.markUncloneable(this);
+
         const nativeModule = getNativeModule(module);
 
         // Validate and collect imports from importObject
@@ -437,6 +452,8 @@ class Memory {
     #native;
 
     constructor(descriptor) {
+        core.markUncloneable(this);
+
         if (typeof descriptor !== 'object' || descriptor === null) {
             throw new TypeError('WebAssembly.Memory(): Argument 0 must be a memory descriptor');
         }
@@ -532,6 +549,8 @@ class Global {
     #value;
 
     constructor(descriptor, value) {
+        core.markUncloneable(this);
+
         if (typeof descriptor !== 'object' || descriptor === null) {
             throw new TypeError('WebAssembly.Global(): Argument 0 must be a global descriptor');
         }
@@ -642,6 +661,8 @@ class Table {
 
     // The default value makes Table.length 1, as in the JS-API.
     constructor(descriptor, value = undefined) {
+        core.markUncloneable(this);
+
         if ((typeof descriptor !== 'object' && typeof descriptor !== 'function') || descriptor === null) {
             throw new TypeError('WebAssembly.Table(): Argument 0 must be a table descriptor');
         }

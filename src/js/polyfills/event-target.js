@@ -556,6 +556,7 @@ class ErrorEvent extends Event {
 
     constructor(type, init = {}) {
         super(type, init);
+        core.markUncloneable(this);
 
         this.#message = init.message ?? '';
         this.#filename = init.filename ?? '';

@@ -27,7 +27,7 @@
 
 /* Structured clone of the objects that are written in JS, such as a Blob, for
  * structuredClone() and mod_channel.c. QuickJS calls the functions that
- * polyfills/cloneable.js sets here for every object marked with markCloneable(). */
+ * polyfills/cloneable.js sets here for every marked object. */
 
 static JSValue clone_write(JSContext *ctx, JSValueConst obj) {
     return JS_Call(ctx, TJS_GetRuntime(ctx)->builtins.clone_write_func, JS_UNDEFINED, 1, (JSValue *) &obj);
@@ -49,8 +49,8 @@ static JSValue tjs_set_clone_funcs(JSContext *ctx, JSValue this_val, int argc, J
     return JS_UNDEFINED;
 }
 
-/* core.markCloneable(object) */
-static JSValue tjs_mark_cloneable(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+/* core.markCloneable(object) and core.markUncloneable(object): clone_write() decides which it is. */
+static JSValue tjs_mark_host_object(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     JS_SetHostObject(argv[0]);
 
     return JS_UNDEFINED;
@@ -72,7 +72,8 @@ static JSValue tjs_structured_clone(JSContext *ctx, JSValue this_val, int argc, 
 
 static const JSCFunctionListEntry tjs_clone_funcs[] = {
     TJS_CFUNC_DEF("setCloneFuncs", 2, tjs_set_clone_funcs),
-    TJS_CFUNC_DEF("markCloneable", 1, tjs_mark_cloneable),
+    TJS_CFUNC_DEF("markCloneable", 1, tjs_mark_host_object),
+    TJS_CFUNC_DEF("markUncloneable", 1, tjs_mark_host_object),
     TJS_CFUNC_DEF("structuredClone", 1, tjs_structured_clone),
 };
 

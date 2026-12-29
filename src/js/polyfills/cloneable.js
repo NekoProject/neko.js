@@ -17,6 +17,10 @@ core.setCloneFuncs(
                 return { type: i, data };
             }
         }
+
+        // Of a class that called core.markUncloneable(this). Nothing is written after this, so it
+        // can run user code. Becomes a DataCloneError.
+        throw new TypeError(`${object.constructor?.name ?? 'This'} object can't be cloned`);
     },
     ({ type, data }) => types[type].read(data)
 );
@@ -25,7 +29,7 @@ core.setCloneFuncs(
  * Let structured clone copy a class. Its constructor has to call core.markCloneable(this).
  *
  * @param {(object: object) => object | undefined} write returns the data of an object, or
- * undefined if it is of another class
+ * undefined if it is of another class. Can throw a TypeError
  * @param {(data: object) => object} read makes an object from a copy of that data
  */
 export function registerCloneable(write, read) {

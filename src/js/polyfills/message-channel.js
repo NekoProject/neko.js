@@ -1,5 +1,6 @@
 import core from 'tjs:internal/core';
 
+import { registerCloneable } from './cloneable.js';
 import { defineEventAttribute, hasListeners, observeListeners } from './event-target';
 import { weakRefTo } from './weak-objects.js';
 
@@ -49,7 +50,7 @@ class MessagePort extends EventTarget {
 
         super();
 
-        core.setTransferOnly(this);
+        core.markUncloneable(this);
         this.#handle = handle;
         this.#started = false;
         this.#closed = false;
@@ -216,6 +217,13 @@ class MessagePort extends EventTarget {
     }
 
     static {
+        // A port of the transfer list is not written, so it doesn't get here.
+        registerCloneable(object => {
+            if (#handle in object) {
+                throw new TypeError('MessagePort object must be in the transfer list');
+            }
+        });
+
         cloneWithTransfer = (value, transfer) => {
             const { ports, portHandles, buffers } = MessagePort.#sortTransfer(transfer, null);
 
@@ -263,6 +271,8 @@ class MessageChannel {
     #port2;
 
     constructor() {
+        core.markUncloneable(this);
+
         const [ h1, h2 ] = core.channelNew();
 
         this.#port1 = createPort(h1);

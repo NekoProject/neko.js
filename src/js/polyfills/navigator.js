@@ -94,6 +94,7 @@ class NavigatorUAData {
     #platform;
 
     constructor() {
+        core.markUncloneable(this);
         this.#brands = Object.freeze([ Object.freeze({ brand: 'neko.js', version: majorVersion }) ]);
         this.#mobile = false;
         this.#platform = getUADataPlatform(core.platform);

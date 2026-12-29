@@ -38,6 +38,8 @@ export class WASI {
     #wasiImport;
 
     constructor(options = {}) {
+        core.markUncloneable(this);
+
         if (options === null || typeof options !== 'object') {
             throw new TypeError('options must be an object');
         }

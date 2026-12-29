@@ -1,3 +1,5 @@
+import core from 'tjs:internal/core';
+
 import { defineEventAttribute } from './event-target.js';
 
 // Adapted from: https://github.com/denoland/deno/blob/main/ext/web/10_filereader.js
@@ -26,6 +28,11 @@ class FileReader extends EventTarget {
     #reader = null; // of the read in progress
     #result = null;
     #readyState = 0;
+
+    constructor() {
+        super();
+        core.markUncloneable(this);
+    }
 
     get error() {
         return this.#error;

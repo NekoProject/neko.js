@@ -46,6 +46,7 @@ class Worker extends EventTarget {
 
     constructor(specifier) {
         super();
+        core.markUncloneable(this);
 
         let source;
         let url;

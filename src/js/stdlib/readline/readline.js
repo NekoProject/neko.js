@@ -1,5 +1,7 @@
 /* global tjs */
 
+import core from 'tjs:internal/core';
+
 import { c } from './color.js';
 import { characterWidth, textWidth } from './width.js';
 
@@ -132,6 +134,8 @@ class ReadlineInterface {
     #prompted = false;
 
     constructor(options = {}) {
+        core.markUncloneable(this);
+
         const {
             input,
             output,

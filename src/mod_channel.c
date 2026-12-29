@@ -1273,12 +1273,6 @@ static const JSCFunctionListEntry tjs_broadcast_proto_funcs[] = {
     TJS_CFUNC_DEF("close", 0, tjs_broadcast_close),
 };
 
-/* core.setTransferOnly(object): `object` can't be cloned, only transferred. */
-static JSValue tjs_channel_set_transfer_only(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
-    JS_SetTransferOnly(ctx, argv[0]);
-    return JS_UNDEFINED;
-}
-
 /* core.setCreatePort(createPort): how to wrap a native port handle in a MessagePort. */
 static JSValue tjs_channel_set_create_port(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
@@ -1311,11 +1305,6 @@ void tjs__mod_channel_init(JSContext *ctx, JSValue ns) {
                               ns,
                               "setCreatePort",
                               JS_NewCFunction(ctx, tjs_channel_set_create_port, "setCreatePort", 1),
-                              JS_PROP_C_W_E);
-    JS_DefinePropertyValueStr(ctx,
-                              ns,
-                              "setTransferOnly",
-                              JS_NewCFunction(ctx, tjs_channel_set_transfer_only, "setTransferOnly", 1),
                               JS_PROP_C_W_E);
     JS_DefinePropertyValueStr(
         ctx,

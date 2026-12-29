@@ -120,6 +120,7 @@ class WebSocket extends EventTarget {
 
     constructor(url, protocolsOrOptions) {
         super();
+        core.markUncloneable(this);
 
         const parsedUrl = URL.parse(url);
 

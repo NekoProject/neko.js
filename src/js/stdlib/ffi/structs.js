@@ -8,6 +8,8 @@
 // offsets, the size and the alignment here, instead of a JS loop assuming
 // `align == size` on a little-endian machine.
 
+import core from 'tjs:internal/core';
+
 import { copyBytes, release, retain } from './targets.js';
 
 // Whether this machine is little-endian, probed rather than assumed: DataView
@@ -374,6 +376,8 @@ export default function buildDefineStruct(
         #name;
 
         constructor(members, type) {
+            core.markUncloneable(this);
+
             const entries = Object.entries(members);
 
             if (entries.length === 0) {

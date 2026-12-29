@@ -1,5 +1,5 @@
 import core from 'tjs:internal/core';
-import { URLPattern } from 'urlpattern-polyfill';
+import { URLPattern as URLPatternPolyfill } from 'urlpattern-polyfill';
 
 
 const NativeURL = core.URL;
@@ -26,6 +26,13 @@ NativeURL.revokeObjectURL = url => objectURLs.delete(url);
 // blob: URL back to its Blob. Module-private — user code cannot reach this.
 export function getObjectURL(url) {
     return objectURLs.get(url);
+}
+
+class URLPattern extends URLPatternPolyfill {
+    constructor(...args) {
+        super(...args);
+        core.markUncloneable(this);
+    }
 }
 
 globalThis.URL = NativeURL;

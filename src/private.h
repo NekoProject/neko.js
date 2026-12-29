@@ -411,6 +411,7 @@ int tjs__eval_bytecode(JSContext *ctx, const uint8_t *buf, size_t buf_len, bool 
 
 void tjs__destroy_timers(TJSRuntime *qrt);
 
+void *tjs__sab_alloc(void *opaque, size_t size);
 void tjs__sab_free(void *opaque, void *ptr);
 void tjs__sab_dup(void *opaque, void *ptr);
 void tjs__sab_tab_free(JSContext *ctx, JSSABTab *sab_tab);

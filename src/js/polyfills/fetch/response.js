@@ -1,3 +1,5 @@
+import core from 'tjs:internal/core';
+
 import { cloneBody, initBody, mixinBody } from './body.js';
 import { Headers, copyHeaders } from './headers.js';
 
@@ -32,6 +34,7 @@ export class Response {
     }
 
     constructor(bodyInit, options = {}) {
+        core.markUncloneable(this);
         this.type = 'default';
         // An unsigned short in Web IDL. The checks need the number that is sent.
         this.status = options.status === undefined ? 200 : options.status & 0xffff;

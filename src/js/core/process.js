@@ -145,6 +145,7 @@ class Subprocess {
     #waitPromise;
 
     constructor(proc, waitPromise, stdin, stdout, stderr) {
+        core.markUncloneable(this);
         this.#proc = proc;
         this.#waitPromise = waitPromise;
         this.#stdin = stdin ?? null;

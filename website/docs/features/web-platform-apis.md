@@ -185,6 +185,7 @@ WebAssembly is powered by the [WAMR](https://github.com/bytecodealliance/wasm-mi
 
 - `WebAssembly.validate()`, `compile()`, `instantiate()`, and the `compileStreaming()` / `instantiateStreaming()` variants.
 - `Module` (including `Module.exports()` and `Module.imports()`), `Instance`, `Memory`, `Table`, `Global`, and the `CompileError` / `LinkError` / `RuntimeError` types.
+- Structured cloning of a `Module`: pass it to `structuredClone()`, or to a Worker with `postMessage()`. The copy uses the same bytes, but is compiled again.
 - Function, global, memory, and table imports. A global import can be of any type, including `externref` and `funcref`. A mutable `Global` is shared with every instance that imports it.
 - The reference-types, SIMD, and bulk-memory proposals. `externref` / `funcref` work for exported functions, globals, and tables.
 

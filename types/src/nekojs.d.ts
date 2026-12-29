@@ -106,6 +106,8 @@ declare global {
             /**
              * Serializes the compiled code into something that can be easily written to a file.
              *
+             * Throws a `TypeError` for built-in objects that it can't write, such as a `Blob`.
+             *
              * @param compiledCode The compiled code that needs to be serialized.
              * @returns Serialized bytecode.
              */

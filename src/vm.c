@@ -96,7 +96,7 @@ typedef struct {
     uint8_t buf[0];
 } TJSSABHeader;
 
-static void *tjs__sab_alloc(void *opaque, size_t size) {
+void *tjs__sab_alloc(void *opaque, size_t size) {
     TJSSABHeader *sab = tjs__malloc(sizeof(*sab) + size);
     if (!sab) {
         return NULL;

@@ -12,6 +12,7 @@ class MulticastController {
     #groups = [];
 
     constructor(handle) {
+        core.markUncloneable(this);
         this.#handle = handle;
     }
 
@@ -57,6 +58,8 @@ export class UDPSocket {
     #writableController = null;
 
     constructor(options = {}) {
+        core.markUncloneable(this);
+
         const hasRemote = options.remoteAddress !== undefined && options.remotePort !== undefined;
         const hasLocal = options.localAddress !== undefined;
 

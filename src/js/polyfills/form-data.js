@@ -73,6 +73,8 @@ if (typeof Blob !== 'undefined' && (typeof FormData === 'undefined' || !FormData
      * @param {HTMLFormElement=} form
      */
     constructor (form) {
+      core.markUncloneable(this)
+
       /** @type {[string, string|File][]} */
       this._data = []
 

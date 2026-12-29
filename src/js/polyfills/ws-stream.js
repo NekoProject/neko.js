@@ -1,3 +1,5 @@
+import core from 'tjs:internal/core';
+
 class WebSocketError extends DOMException {
     #closeCode;
     #reason;
@@ -65,6 +67,8 @@ class WebSocketStream {
     #closeInfo = null;
 
     constructor(url, options = {}) {
+        core.markUncloneable(this);
+
         let urlStr;
 
         try {

@@ -1,3 +1,5 @@
+import core from 'tjs:internal/core';
+
 import { cloneBody, copyBodySize, initBody, mixinBody, moveBody } from './body.js';
 import { Headers, copyHeaders } from './headers.js';
 import { isForbiddenMethod, isValidMethod, normalizeMethod } from './method.js';
@@ -5,6 +7,8 @@ import { isForbiddenMethod, isValidMethod, normalizeMethod } from './method.js';
 
 export class Request {
     constructor(input, options = {}) {
+        core.markUncloneable(this);
+
         const body = options.body ?? null;
         const inheritsBody = input instanceof Request && body === null && input.body !== null;
 

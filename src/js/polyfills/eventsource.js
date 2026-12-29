@@ -1,6 +1,8 @@
 // WHATWG EventSource (Server-Sent Events), implemented on top of streaming fetch().
 // https://html.spec.whatwg.org/multipage/server-sent-events.html
 
+import core from 'tjs:internal/core';
+
 import { defineEventAttribute } from './event-target.js';
 
 const DEFAULT_RECONNECT_TIME = 3000;
@@ -42,6 +44,7 @@ class EventSource extends EventTarget {
 
     constructor(url, options = {}) {
         super();
+        core.markUncloneable(this);
 
         let urlRecord;
 

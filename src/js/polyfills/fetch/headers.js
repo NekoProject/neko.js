@@ -1,3 +1,5 @@
+import core from 'tjs:internal/core';
+
 export function isIterableObject(value) {
     if ((typeof value !== 'object' || value === null) && typeof value !== 'function') {
         return false;
@@ -35,6 +37,8 @@ export class Headers {
     }
 
     constructor(headers) {
+        core.markUncloneable(this);
+
         // Fill through the private methods only: the spec's "fill" never
         // calls the public ones, which a subclass may override.
         if (isIterableObject(headers)) {

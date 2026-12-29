@@ -70,6 +70,8 @@ class Server {
     #responseReaders = new Map();
 
     constructor(options) {
+        core.markUncloneable(this);
+
         if (typeof options === 'function') {
             options = { fetch: options };
         }
