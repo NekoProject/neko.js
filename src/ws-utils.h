@@ -33,10 +33,11 @@
 /* Appends a message to the queue. Returns nonzero with an exception pending when
  * out of memory. */
 int tjs__ws_queue_add(JSContext *ctx, struct list_head *queue, const uint8_t *data, size_t len, bool is_text);
-/* Gives lws the first message, which has to be there, to send. To be called when
- * the connection is writable. Returns nonzero if the connection failed. */
+/* Gives lws the first message, which has to be there, or the next frame of it if it
+ * is a large one, to send. To be called when the connection is writable. Returns
+ * nonzero if the connection failed. */
 int tjs__ws_queue_send(JSContext *ctx, struct list_head *queue, struct lws *wsi);
-/* The payload bytes in the queue. */
+/* The payload bytes that lws does not have yet. */
 uint64_t tjs__ws_queue_bytes(struct list_head *queue);
 void tjs__ws_queue_free(JSRuntime *rt, struct list_head *queue);
 

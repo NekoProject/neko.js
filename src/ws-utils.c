@@ -26,9 +26,15 @@
 
 #include <string.h>
 
+/* lws closes the connection when it has to keep more than LWS_BUFLIST_OOM_LIMIT of
+ * what the socket doesn't take yet, so a longer message goes in several frames.
+ * Shorter ones stay whole, as in Node: not every peer can put them together. */
+#define TJS_WS_FRAME_MAX (LWS_BUFLIST_OOM_LIMIT / 2)
+
 typedef struct {
     struct list_head link;
     size_t len;
+    size_t sent; /* what lws has of it */
     bool is_text;
     uint8_t data[]; /* LWS_PRE bytes for lws to put the frame header in, then the payload */
 } TJSWsMessage;
@@ -53,6 +59,7 @@ int tjs__ws_queue_add(JSContext *ctx, struct list_head *queue, const uint8_t *da
 
     memcpy(msg->data + LWS_PRE, data, len);
     msg->len = len;
+    msg->sent = 0;
     msg->is_text = is_text;
     if (is_text) {
         replace_lone_surrogates(msg->data + LWS_PRE, len);
@@ -63,10 +70,25 @@ int tjs__ws_queue_add(JSContext *ctx, struct list_head *queue, const uint8_t *da
 
 int tjs__ws_queue_send(JSContext *ctx, struct list_head *queue, struct lws *wsi) {
     TJSWsMessage *msg = list_entry(queue->next, TJSWsMessage, link);
-    int n = lws_write(wsi, msg->data + LWS_PRE, msg->len, msg->is_text ? LWS_WRITE_TEXT : LWS_WRITE_BINARY);
+    size_t left = msg->len - msg->sent;
+    size_t len = left < TJS_WS_FRAME_MAX ? left : TJS_WS_FRAME_MAX;
 
-    list_del(&msg->link);
-    js_free(ctx, msg);
+    int wp = msg->is_text ? LWS_WRITE_TEXT : LWS_WRITE_BINARY;
+    if (msg->sent > 0) {
+        wp = LWS_WRITE_CONTINUATION;
+    }
+    if (len < left) {
+        wp |= LWS_WRITE_NO_FIN;
+    }
+
+    /* The frame header goes over the end of the frame before, which lws is done with. */
+    int n = lws_write(wsi, msg->data + LWS_PRE + msg->sent, len, (enum lws_write_protocol) wp);
+
+    msg->sent += len;
+    if (n < 0 || msg->sent == msg->len) {
+        list_del(&msg->link);
+        js_free(ctx, msg);
+    }
     return n < 0 ? -1 : 0;
 }
 
@@ -74,7 +96,8 @@ uint64_t tjs__ws_queue_bytes(struct list_head *queue) {
     uint64_t bytes = 0;
     struct list_head *el;
     list_for_each(el, queue) {
-        bytes += list_entry(el, TJSWsMessage, link)->len;
+        TJSWsMessage *msg = list_entry(el, TJSWsMessage, link);
+        bytes += msg->len - msg->sent;
     }
     return bytes;
 }

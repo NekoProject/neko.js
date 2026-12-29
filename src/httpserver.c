@@ -115,8 +115,8 @@ typedef struct TJSHttpRequest {
     struct list_head pending_writes;
 } TJSHttpRequest;
 
-/* Once close() was called, the client has this long to take the next message, or it
- * is cut off: one that stopped reading could keep the connection forever. */
+/* Once close() was called, the client has this long to take the next frame, or it is
+ * cut off: one that stopped reading could keep the connection forever. */
 #define TJS_WS_CLOSE_STALL_SECS 15
 
 /*
