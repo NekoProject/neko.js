@@ -1,15 +1,16 @@
-// A socket sends the memory of a module without a copy. The memory stays where it is when it
-// grows, and exists until everything is sent, also if nothing else has it any more (NJS-312).
+// Shared body of the test-wasm-memory-pending-write-*.js tests: a socket sends the memory of a
+// module without a copy. The memory stays where it is when it grows, and exists until everything
+// is sent, also if nothing else has it any more (NJS-312).
 
 import assert from 'neko:assert';
 import path from 'neko:path';
 
-import cert from './fixtures/server-cert.pem' with { type: 'text' };
-import key from './fixtures/server-key.pem' with { type: 'text' };
+import cert from '../fixtures/server-cert.pem' with { type: 'text' };
+import key from '../fixtures/server-key.pem' with { type: 'text' };
 
-// More than the buffers of a socket hold, see helpers/gc-pending-write.js.
-const PAGES = neko.env.TJS_GC_STRESS ? 128 : 256;
-const SIZE = PAGES * 65536;
+// More than the buffers of a socket hold, and less with GC stress, where each read is slow: see
+// gc-pending-write.js.
+const PAGES = neko.env.TJS_GC_STRESS ? { tcp: 128, pipe: 16, tls: 64 } : { tcp: 256, pipe: 256, tls: 256 };
 const isWindows = navigator.userAgentData.platform === 'Windows';
 
 // (module (import "env" "send" (func $send))
@@ -59,36 +60,37 @@ const createOthers = pages => Array.from({ length: 4 }, () => createMemory(pages
 
 // Each one sends a memory. Afterwards only the socket has it.
 const cases = {
-    'JS grows it': send => {
-        const memory = createMemory(PAGES, 0x41);
+    'JS grows it': (send, pages) => {
+        const memory = createMemory(pages, 0x41);
 
         send(memory);
-        assert.eq(memory.grow(2000), PAGES);
+        assert.eq(memory.grow(2000), pages);
     },
-    'the module grows it': send => {
-        const memory = createMemory(PAGES, 0x41);
+    'the module grows it': (send, pages) => {
+        const memory = createMemory(pages, 0x41);
         const { run } = new WebAssembly.Instance(sender, { env: { memory, send: () => send(memory) } }).exports;
 
-        assert.eq(run(), PAGES);
+        assert.eq(run(), pages);
     },
     // This detaches the ArrayBuffer, too.
-    'it grows by 0 pages': send => {
-        const memory = createMemory(PAGES, 0x41);
+    'it grows by 0 pages': (send, pages) => {
+        const memory = createMemory(pages, 0x41);
 
         send(memory);
-        assert.eq(memory.grow(0), PAGES);
+        assert.eq(memory.grow(0), pages);
     },
 };
 
 async function run(kind, name) {
     const message = `${kind}, ${name}`;
+    const pages = PAGES[kind];
     const server = kinds[kind].listen(Object.keys(cases).indexOf(name));
     const address = await server.opened;
     const accepted = address.readable.getReader();
     const client = kinds[kind].connect(address);
     const writer = (await client.opened).writable.getWriter();
     const { value: peer } = await accepted.read();
-    const { readable } = await peer.opened;
+    const reader = (await peer.opened).readable.getReader();
     let writing;
     let isWritten = false;
 
@@ -98,10 +100,10 @@ async function run(kind, name) {
         writing = writer.write(new Uint8Array(memory.buffer)).then(() => {
             isWritten = true;
         });
-    });
+    }, pages);
     neko.engine.gc.run();
 
-    const others = createOthers(PAGES);
+    const others = createOthers(pages);
 
     await new Promise(resolve => setTimeout(resolve, 50));
 
@@ -109,25 +111,38 @@ async function run(kind, name) {
     assert.ok(isWindows || !isWritten, `${message}: the socket still needs the memory`);
 
     let received = 0;
+    let fromOthers = false;
+    let fromNew = false;
 
     const reading = (async () => {
-        for await (const chunk of readable) {
+        for (;;) {
+            const { value: chunk, done } = await reader.read();
+
+            if (done) {
+                return;
+            }
+
             received += chunk.length;
-            assert.eq(chunk.indexOf(0x99), -1, `${message}: sent another memory`);
-            assert.eq(chunk.indexOf(0), -1, `${message}: sent a new memory`);
+            // No assertion for each chunk: it would take most of the time with GC stress.
+            fromOthers ||= chunk.includes(0x99);
+            fromNew ||= chunk.includes(0);
         }
     })();
 
     await writing;
     await writer.close();
     await reading;
-    assert.eq(received, SIZE, `${message}: all of it is sent`);
+    assert.ok(!fromOthers, `${message}: sent another memory`);
+    assert.ok(!fromNew, `${message}: sent a new memory`);
+    assert.eq(received, pages * 65536, `${message}: all of it is sent`);
     assert.eq(others.length, 4);
 
     client.close();
     server.close();
 }
 
-for (const name of Object.keys(cases)) {
-    await Promise.all(Object.keys(kinds).map(kind => run(kind, name)));
+export async function testPendingWrite(kind) {
+    for (const name of Object.keys(cases)) {
+        await run(kind, name);
+    }
 }
