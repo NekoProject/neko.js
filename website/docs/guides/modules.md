@@ -18,6 +18,8 @@ import config from '../config.js';
 
 File extensions are always required — there is no automatic `.js` resolution or `index.js` lookup.
 
+Symbolic links are resolved, as in Node.js: a file is the same module through every link to it, and its relative imports start from the directory it is really in. This also applies to the program itself, so a link to it can be anywhere.
+
 ## Standard library (`neko:`)
 
 Built-in modules are imported with the `neko:` prefix:
@@ -72,7 +74,7 @@ import data from './data.json';
 const { default: pkg } = await import('./package.json');
 ```
 
-For an HTTP import, the path of the URL has to end in `.json`. A query after it makes no difference.
+For a symbolic link, the name of the file it points to counts. For an HTTP import, the path of the URL has to end in `.json`. A query after it makes no difference.
 
 Node.js and browsers always require the attribute, so keep it in code that also runs there. Use the same form everywhere in a program: importing a file both with and without the attribute gives two separate objects.
 

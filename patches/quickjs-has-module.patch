@@ -1,0 +1,48 @@
+Let the host ask whether a module with a certain name is loaded: JS_HasModule().
+
+QuickJS finds a module by the name that the host's normalizer gives it. The
+normalizer of neko.js names a file by its real path, but has to know whether the code
+of that file is already there under another name, which compile() gave it. Keeping a
+list of its own would not do, because QuickJS drops modules when an import fails.
+
+Upstream has no such function (7b5f588e).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..4f1077e 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -31761,6 +31761,21 @@ JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m)
+     return JS_DupAtom(ctx, m->module_name);
+ }
+ 
++bool JS_HasModule(JSContext *ctx, const char *name)
++{
++    JSAtom atom;
++    bool found;
++
++    atom = JS_NewAtom(ctx, name);
++    if (atom == JS_ATOM_NULL) {
++        JS_FreeValue(ctx, JS_GetException(ctx));
++        return false;
++    }
++    found = js_find_loaded_module_by_name(ctx, atom) != NULL;
++    JS_FreeAtom(ctx, atom);
++    return found;
++}
++
+ JSValue JS_GetImportMeta(JSContext *ctx, JSModuleDef *m)
+ {
+     JSValue obj;
+diff --git a/quickjs.h b/quickjs.h
+index d0f8a7f..3513ac0 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1277,6 +1277,8 @@ JS_EXTERN int JS_FinishDynamicImport(JSContext *ctx, JSValue token,
+ /* return the import.meta object of a module */
+ JS_EXTERN JSValue JS_GetImportMeta(JSContext *ctx, JSModuleDef *m);
+ JS_EXTERN JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m);
++/* whether a module with this name is loaded, with any import attributes */
++JS_EXTERN bool JS_HasModule(JSContext *ctx, const char *name);
+ JS_EXTERN JSValue JS_GetModuleNamespace(JSContext *ctx, JSModuleDef *m);
+ 
+ /* associate a JSValue to a C module */

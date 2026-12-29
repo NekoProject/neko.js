@@ -275,40 +275,84 @@ after_load:
 #define TJS__PATHSEP_STR "/"
 #endif
 
-static int tjs__realpath(char *buf, size_t size, const char *path) {
-    uv_fs_t req;
-    int r = uv_fs_realpath(NULL, &req, path, NULL);
+/* The length of what '..' can't remove from a path: '/', and on Windows also 'C:\', 'C:' and
+ * '\\server\share\'. */
+static size_t tjs__path_root_len(const char *path) {
+    size_t len = 0;
 
-    if (r == 0) {
-        tjs__pstrcpy(buf, size, req.ptr);
+#if defined(_WIN32)
+    if (path[0] == TJS__PATHSEP && path[1] == TJS__PATHSEP) {
+        len = 2 + strcspn(path + 2, TJS__PATHSEP_STR);
+        if (path[len]) {
+            len++;
+        }
+        len += strcspn(path + len, TJS__PATHSEP_STR);
+    } else if (path[0] && path[1] == ':') {
+        len = 2;
+    }
+#endif
+
+    return path[len] == TJS__PATHSEP ? len + 1 : len;
+}
+
+/* Returns NULL if nothing is there. On Linux, /dev/stdin and /dev/fd/N have no real path either
+ * when they are a pipe or a deleted file. Free the result with tjs__free(). */
+static char *tjs__realpath(const char *path) {
+    uv_fs_t req;
+    char *ret = NULL;
+
+    if (uv_fs_realpath(NULL, &req, path, NULL) == 0) {
+        ret = tjs__strdup(req.ptr);
     }
     uv_fs_req_cleanup(&req);
 
-    return r;
+    return ret;
 }
 
-static int tjs__module_realpath(char *buf, size_t size, const char *module_name) {
-    if (tjs__realpath(buf, size, module_name) == 0) {
-        return 0;
+/* Leaves the last part of a path as it is, and the directories that don't exist. */
+static char *tjs__realpath_dirs(const char *path) {
+    size_t root_len = tjs__path_root_len(path);
+    size_t len = strlen(path);
+    char *dir = tjs__strdup(path);
+    char *real = NULL;
+    char *ret = NULL;
+
+    if (!dir) {
+        return NULL;
     }
 
-    /* On Linux, /dev/stdin and /dev/fd/N have no real path when they are a pipe or a deleted
-     * file. The directory they are in has one. */
-    const char *sep = strrchr(module_name, TJS__PATHSEP);
-    const char *basename = sep ? sep + 1 : module_name;
-    char dirname[TJS_PATH_MAX] = ".";
+    do {
+        if (len > root_len) {
+            len--;
+        }
+        while (len > root_len && dir[len - 1] != TJS__PATHSEP) {
+            len--;
+        }
+        dir[len] = '\0';
+        real = tjs__realpath(len > 0 ? dir : ".");
+    } while (!real && len > root_len);
 
-    if (sep) {
-        snprintf(dirname, sizeof(dirname), "%.*s", (int) (basename - module_name), module_name);
+    if (real) {
+        size_t real_len = strlen(real);
+        size_t size = real_len + 1 + strlen(path + len) + 1;
+
+        ret = tjs__malloc(size);
+        if (ret) {
+            const char *sep = real[real_len - 1] == TJS__PATHSEP ? "" : TJS__PATHSEP_STR;
+            snprintf(ret, size, "%s%s%s", real, sep, path + len);
+        }
     }
 
-    int r = tjs__realpath(buf, size, dirname);
-    if (r == 0) {
-        tjs__pstrcat(buf, size, TJS__PATHSEP_STR);
-        tjs__pstrcat(buf, size, basename);
-    }
+    tjs__free(real);
+    tjs__free(dir);
 
-    return r;
+    return ret;
+}
+
+static char *tjs__realpath_or_dirs(const char *path) {
+    char *real = tjs__realpath(path);
+
+    return real ? real : tjs__realpath_dirs(path);
 }
 
 /* Escapes the same characters as pathToFileURL() in Node.js. The result is js_malloc'd. */
@@ -348,13 +392,11 @@ static char *tjs__path_to_file_url(JSContext *ctx, const char *path) {
 
 int js_module_set_import_meta(JSContext *ctx, JSValue func_val, bool use_realpath, bool is_main) {
     JSModuleDef *m;
-    char module_path[TJS_PATH_MAX] = { 0 };
-    int r;
+    char *module_path = NULL;
+    const char *module_basename = NULL;
     JSValue meta_obj, url;
     JSAtom module_name_atom;
     const char *module_name;
-    char module_dirname[TJS_PATH_MAX] = { 0 };
-    char module_basename[TJS_PATH_MAX] = { 0 };
 
     CHECK_EQ(JS_VALUE_GET_TAG(func_val), JS_TAG_MODULE);
     m = JS_VALUE_GET_PTR(func_val);
@@ -373,22 +415,17 @@ int js_module_set_import_meta(JSContext *ctx, JSValue func_val, bool use_realpat
         because the corresponding module source code is not
         necessarily present */
     if (use_realpath) {
-        r = tjs__module_realpath(module_path, sizeof(module_path), module_name);
-        if (r != 0) {
+        module_path = tjs__realpath_or_dirs(module_name);
+        if (!module_path) {
             JS_ThrowTypeError(ctx, "realpath failure");
             JS_FreeCString(ctx, module_name);
             return -1;
         }
-
-        // When using realpath we have the opportunity to extract the dirname
-        // and basename and add them to the meta. Since the path is now absolute
-        // all we need to do is split on the last path separator.
-        const char *p = strrchr(module_path, TJS__PATHSEP);
-        strncpy(module_dirname, module_path, p - module_path);
-        strcpy(module_basename, p + 1);
+        module_basename = strrchr(module_path, TJS__PATHSEP) + 1;
 
         char *file_url = tjs__path_to_file_url(ctx, module_path);
         if (!file_url) {
+            tjs__free(module_path);
             JS_FreeCString(ctx, module_name);
             return -1;
         }
@@ -403,16 +440,20 @@ int js_module_set_import_meta(JSContext *ctx, JSValue func_val, bool use_realpat
 
     meta_obj = JS_GetImportMeta(ctx, m);
     if (JS_IsException(meta_obj)) {
+        tjs__free(module_path);
         JS_FreeValue(ctx, url);
         return -1;
     }
     JS_DefinePropertyValueStr(ctx, meta_obj, "url", url, JS_PROP_C_W_E);
     JS_DefinePropertyValueStr(ctx, meta_obj, "main", JS_NewBool(ctx, is_main), JS_PROP_C_W_E);
     if (use_realpath) {
-        JS_DefinePropertyValueStr(ctx, meta_obj, "dirname", JS_NewString(ctx, module_dirname), JS_PROP_C_W_E);
+        size_t dirname_len = module_basename - 1 - module_path;
+        JSValue dirname = JS_NewStringLen(ctx, module_path, dirname_len);
+        JS_DefinePropertyValueStr(ctx, meta_obj, "dirname", dirname, JS_PROP_C_W_E);
         JS_DefinePropertyValueStr(ctx, meta_obj, "basename", JS_NewString(ctx, module_basename), JS_PROP_C_W_E);
         JS_DefinePropertyValueStr(ctx, meta_obj, "path", JS_NewString(ctx, module_path), JS_PROP_C_W_E);
     }
+    tjs__free(module_path);
     JS_FreeValue(ctx, meta_obj);
     return 0;
 }
@@ -438,8 +479,8 @@ static bool tjs__has_scheme(const char *name) {
     return len > 1 && isalpha((unsigned char) name[0]) && name[len] == ':';
 }
 
-/* The length of what '..' can't remove from a URL: 'app://host/', or 'app://' in app://x.js.
- * It is 0 for a name like virtual:x/y.js, where '..' removes 'virtual:x' as in a path. */
+/* The same as tjs__path_root_len() for a URL: 'app://host/', or 'app://' in app://x.js. It is 0
+ * for a name like virtual:x/y.js, where '..' removes 'virtual:x' as in a path. */
 static size_t tjs__url_root_len(const char *url) {
     size_t len = strcspn(url, ":") + 1;
 
@@ -454,25 +495,6 @@ static size_t tjs__url_root_len(const char *url) {
     size_t host_len = strcspn(url + len, "/?#");
 
     return url[len + host_len] == '/' ? len + host_len + 1 : len;
-}
-
-/* The same for a path: '/', and on Windows also 'C:\', 'C:' and '\\server\share\'. */
-static size_t tjs__path_root_len(const char *path) {
-    size_t len = 0;
-
-#if defined(_WIN32)
-    if (path[0] == TJS__PATHSEP && path[1] == TJS__PATHSEP) {
-        len = 2 + strcspn(path + 2, TJS__PATHSEP_STR);
-        if (path[len]) {
-            len++;
-        }
-        len += strcspn(path + len, TJS__PATHSEP_STR);
-    } else if (path[0] && path[1] == ':') {
-        len = 2;
-    }
-#endif
-
-    return path[len] == TJS__PATHSEP ? len + 1 : len;
 }
 
 /* The result is never longer than the name. A URL without '.' and '..' stays as it is, with
@@ -537,6 +559,201 @@ void tjs__normalize_module_name(char *name) {
         tjs__normalize_pathsep(name);
         tjs__remove_dot_segments(name, tjs__path_root_len(name), false);
     }
+}
+
+/* Turns a real path into a name like the given one: code that compile() calls main.js imports
+ * modules by relative names too. Frees the path. */
+static char *tjs__real_path_to_name(char *path, const char *like) {
+    if (!path || tjs__path_root_len(like) > 0) {
+        return path;
+    }
+
+    char *cwd = tjs__realpath(".");
+    if (!cwd) {
+        tjs__free(path);
+        return NULL;
+    }
+
+    size_t i, common = 0;
+    for (i = 0; cwd[i] && cwd[i] == path[i]; i++) {
+        if (cwd[i] == TJS__PATHSEP) {
+            common = i + 1;
+        }
+    }
+
+    const char *rest = cwd + common;
+    if (!cwd[i] && path[i] == TJS__PATHSEP) {
+        common = i + 1;
+        rest = "";
+    }
+
+    /* From one drive of Windows to another, there is no relative path. */
+    if (common < tjs__path_root_len(cwd)) {
+        tjs__free(cwd);
+        return path;
+    }
+
+    size_t depth = *rest ? 1 : 0;
+    for (; *rest; rest++) {
+        if (*rest == TJS__PATHSEP) {
+            depth++;
+        }
+    }
+
+    char *name = tjs__malloc(2 + 3 * depth + strlen(path + common) + 1);
+    if (name) {
+        /* The './' stays in front of a file called tjs:x. */
+        strcpy(name, "." TJS__PATHSEP_STR);
+        while (depth-- > 0) {
+            strcat(name, ".." TJS__PATHSEP_STR);
+        }
+        strcat(name, path + common);
+        tjs__normalize_module_name(name);
+    }
+
+    tjs__free(cwd);
+    tjs__free(path);
+
+    return name;
+}
+
+/* The js_malloc'd name of the module that a path stands for, if it is known and still loaded. */
+static char *tjs__known_module_name(JSContext *ctx, const char *path) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    JSValue value = JS_GetPropertyStr(ctx, qrt->module_names, path);
+    char *ret = NULL;
+
+    if (JS_IsString(value)) {
+        const char *name = JS_ToCString(ctx, value);
+        if (name && JS_HasModule(ctx, name)) {
+            ret = js_strdup(ctx, name);
+        }
+        JS_FreeCString(ctx, name);
+    }
+    JS_FreeValue(ctx, value);
+
+    return ret;
+}
+
+static void tjs__set_module_name(JSContext *ctx, const char *path, const char *name) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+
+    JS_SetPropertyStr(ctx, qrt->module_names, path, JS_NewString(ctx, name));
+}
+
+/* Compiled code keeps the name that compile() was given, because its bytecode can run on another
+ * machine. A file that it imports knows it by the real path of its directory, though. */
+static void tjs__add_compiled_name(JSContext *ctx, const char *name) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    JSValue value = JS_GetPropertyStr(ctx, qrt->module_names, name);
+    bool is_known = !JS_IsUndefined(value);
+
+    JS_FreeValue(ctx, value);
+    if (is_known || tjs__has_scheme(name)) {
+        return;
+    }
+    tjs__set_module_name(ctx, name, name);
+
+    char *real = tjs__real_path_to_name(tjs__realpath_dirs(name), name);
+    if (real) {
+        char *known = tjs__known_module_name(ctx, real);
+        if (!known) {
+            tjs__set_module_name(ctx, real, name);
+        }
+        js_free(ctx, known);
+    }
+    tjs__free(real);
+}
+
+/* `obj` is what compile() or deserialize() returns, which can be an exception. */
+void tjs__add_compiled_module(JSContext *ctx, JSValueConst obj) {
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_MODULE) {
+        return;
+    }
+
+    JSAtom atom = JS_GetModuleName(ctx, JS_VALUE_GET_PTR(obj));
+    const char *name = JS_AtomToCString(ctx, atom);
+    if (name) {
+        tjs__add_compiled_name(ctx, name);
+    }
+    JS_FreeCString(ctx, name);
+    JS_FreeAtom(ctx, atom);
+}
+
+/* QuickJS keeps names as JS strings. */
+static bool tjs__can_be_module_name(JSContext *ctx, const char *path) {
+    JSValue value = JS_NewString(ctx, path);
+    const char *str = JS_ToCString(ctx, value);
+    bool ret = str && strcmp(str, path) == 0;
+
+    JS_FreeCString(ctx, str);
+    JS_FreeValue(ctx, value);
+
+    return ret;
+}
+
+/* As in Node.js, the name of a file is its real path: it is the same module through every
+ * symbolic link, and its relative imports start from the directory it is really in. Takes a
+ * js_malloc'd name that is normalized, and returns it or another one. `base_name` is NULL for the
+ * module that a runtime starts with. */
+char *tjs__resolve_module_links(JSContext *ctx, const char *base_name, char *name) {
+    size_t len = strlen(name);
+
+    /* once.js/ must not load once.js, but not every realpath() refuses it. */
+    if (len == 0 || name[len - 1] == TJS__PATHSEP || tjs__has_scheme(name)) {
+        return name;
+    }
+
+    /* The file may import the importer, which tjs__add_compiled_module() only gets to know once
+     * its imports are loaded. */
+    if (base_name) {
+        tjs__add_compiled_name(ctx, base_name);
+    }
+
+    /* The same import has to give the same module again, even if the link has changed. */
+    char *ret = tjs__known_module_name(ctx, name);
+    if (ret) {
+        js_free(ctx, name);
+        return ret;
+    }
+
+    char *real = tjs__real_path_to_name(tjs__realpath(name), name);
+    if (!real || !tjs__can_be_module_name(ctx, real)) {
+        tjs__free(real);
+        return name;
+    }
+
+    ret = tjs__known_module_name(ctx, real);
+    if (!ret) {
+        ret = js_strdup(ctx, real);
+        tjs__set_module_name(ctx, real, real);
+    }
+    if (ret && strcmp(ret, name) != 0) {
+        tjs__set_module_name(ctx, name, ret);
+    }
+
+    tjs__free(real);
+    js_free(ctx, name);
+
+    return ret;
+}
+
+JSValue tjs__real_module_name(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    const char *name = JS_ToCString(ctx, argv[0]);
+    if (!name) {
+        return JS_EXCEPTION;
+    }
+
+    char *real = NULL;
+    if (*name && !tjs__has_scheme(name)) {
+        real = tjs__real_path_to_name(tjs__realpath_or_dirs(name), name);
+    }
+
+    JSValue ret = JS_NewString(ctx, real ? real : name);
+    tjs__free(real);
+    JS_FreeCString(ctx, name);
+
+    return ret;
 }
 
 bool tjs__is_file_url(const char *s) {
@@ -779,7 +996,7 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
         return NULL;
     }
 
-    return ret;
+    return ret ? tjs__resolve_module_links(ctx, base_name, ret) : NULL;
 }
 
 #undef TJS__PATHSEP

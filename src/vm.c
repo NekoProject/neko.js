@@ -442,6 +442,11 @@ static void tjs__bootstrap_core(JSContext *ctx, JSValue ns) {
                               JS_PROP_C_W_E);
     JS_DefinePropertyValueStr(ctx,
                               ns,
+                              "realModuleName",
+                              JS_NewCFunction(ctx, tjs__real_module_name, "realModuleName", 1),
+                              JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx,
+                              ns,
                               "reportUncaught",
                               JS_NewCFunction(ctx, tjs__js_report_uncaught, "reportUncaught", 1),
                               JS_PROP_C_W_E);
@@ -734,6 +739,7 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
     tjs__lws_keepalive_init(qrt);
 
     /* loader for ES modules */
+    qrt->module_names = JS_NewObjectProto(ctx, JS_NULL);
     JS_SetModuleLoaderFunc2(rt, tjs_module_normalizer, tjs_module_loader, tjs_module_attr_checker, qrt);
 
     /* unhandled promise rejection tracker */
@@ -991,6 +997,7 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     tjs__strv_free(qrt->ctx, qrt->import_map);
 
     /* Destroy the JS engine. */
+    JS_FreeValue(qrt->ctx, qrt->module_names);
     JS_FreeValue(qrt->ctx, qrt->uncaught_error);
     JS_FreeValue(qrt->ctx, qrt->reported_error);
     JS_FreeContext(qrt->ctx);
@@ -1580,24 +1587,27 @@ JSValue TJS_EvalModule(JSContext *ctx, const char *filename, bool is_main) {
     size_t dbuf_size;
     int r;
     JSValue ret;
-    char *path = NULL;
+    char *name;
 
-    /* Use the native path as the module name too, so import.meta and relative
-     * imports resolve as if the path had been given. */
+    /* The name that an import of this file gets, so that it finds this module. */
     if (tjs__is_file_url(filename)) {
-        path = tjs__file_url_to_path(ctx, filename);
-        if (!path) {
-            return JS_EXCEPTION;
-        }
-        filename = path;
+        name = tjs__file_url_to_path(ctx, filename);
+    } else {
+        name = js_strdup(ctx, filename);
+    }
+    if (name) {
+        name = tjs__resolve_module_links(ctx, NULL, name);
+    }
+    if (!name) {
+        return JS_EXCEPTION;
     }
 
     tbuf_init(ctx, &dbuf);
-    r = tjs__load_file(ctx, &dbuf, filename);
+    r = tjs__load_file(ctx, &dbuf, name);
     if (r != 0) {
         tbuf_free(&dbuf);
-        JS_ThrowReferenceError(ctx, "could not load '%s' - %s: %s", filename, uv_err_name(r), uv_strerror(r));
-        js_free(ctx, path);
+        JS_ThrowReferenceError(ctx, "could not load '%s' - %s: %s", name, uv_err_name(r), uv_strerror(r));
+        js_free(ctx, name);
         return JS_EXCEPTION;
     }
 
@@ -1606,9 +1616,9 @@ JSValue TJS_EvalModule(JSContext *ctx, const char *filename, bool is_main) {
     /* Add null termination, required by JS_Eval. */
     tbuf_putc(&dbuf, '\0');
 
-    ret = TJS_EvalModuleContent(ctx, filename, is_main, true, (char *) dbuf.buf, dbuf_size - 1);
+    ret = TJS_EvalModuleContent(ctx, name, is_main, true, (char *) dbuf.buf, dbuf_size - 1);
 
     tbuf_free(&dbuf);
-    js_free(ctx, path);
+    js_free(ctx, name);
     return ret;
 }

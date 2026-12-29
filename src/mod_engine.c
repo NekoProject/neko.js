@@ -119,6 +119,7 @@ static JSValue tjs_compile(JSContext *ctx, JSValue this_val, int argc, JSValue *
     }
     int eval_flags = JS_EVAL_FLAG_COMPILE_ONLY | JS_EVAL_TYPE_MODULE;
     JSValue obj = JS_Eval(ctx, (const char *) buf, len, module_name, eval_flags);
+    tjs__add_compiled_module(ctx, obj);
     js_free(ctx, module_name);
     js_free(ctx, buf);
     return obj;
@@ -145,7 +146,9 @@ static JSValue tjs_deserialize(JSContext *ctx, JSValue this_val, int argc, JSVal
     if (!buf) {
         return JS_EXCEPTION;
     }
-    return JS_ReadObject(ctx, buf, len, flags);
+    JSValue obj = JS_ReadObject(ctx, buf, len, flags);
+    tjs__add_compiled_module(ctx, obj);
+    return obj;
 }
 
 static JSValue tjs_evalBytecode(JSContext *ctx, JSValue this_val, int argc, JSValue *argv, int is_main) {

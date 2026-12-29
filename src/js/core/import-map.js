@@ -3,6 +3,8 @@
  * https://wicg.github.io/import-maps/
  */
 
+import core from 'tjs:internal/core';
+
 import pathModule from './path.js';
 
 function sortedByLongestKeyFirst(obj) {
@@ -53,6 +55,14 @@ function resolveInSpecifierMap(specifier, specifierMap) {
     return undefined;
 }
 
+/** The scope with symbolic links resolved, as they are in the names of the modules in it. */
+function realScope(scope) {
+    const { sep } = pathModule;
+    const real = core.realModuleName(scope);
+
+    return scope.endsWith(sep) && !real.endsWith(sep) ? real + sep : real;
+}
+
 export function parseImportMap(mapObj, baseDir) {
     const imports = resolveSpecifierMap(mapObj.imports ?? {}, baseDir);
     const rawScopes = mapObj.scopes ?? {};
@@ -62,6 +72,11 @@ export function parseImportMap(mapObj, baseDir) {
         const resolvedKey = resolveValue(scopeKey, baseDir) ?? scopeKey;
 
         scopes[resolvedKey] = resolveSpecifierMap(scopeMap, baseDir);
+    }
+
+    // As well, not instead: code compiled with a name of its own keeps it.
+    for (const scopeKey of Object.keys(scopes)) {
+        scopes[realScope(scopeKey)] ??= scopes[scopeKey];
     }
 
     // Pre-sort scope keys longest-first for resolution priority.

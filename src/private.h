@@ -240,6 +240,9 @@ struct TJSRuntime {
     /* The import map the program was started with (--import-map or app.json): its JSON text and
      * the absolute directory of its relative paths, NULL-terminated. Inherited by Workers. */
     char **import_map;
+    /* An object that maps a path to the name of the module it stands for, where the two differ:
+     * a symbolic link to its file, and the real path of compiled code to its own name. */
+    JSValue module_names;
     struct list_head pending_rejections;
     /* Self-pins of all active native handles (TJSHandlePin), so teardown can
      * drop them and let the final GC collect and close the handles. */
@@ -388,6 +391,9 @@ int tjs_module_attr_checker(JSContext *ctx, void *opaque, JSValueConst attribute
 JSModuleDef *tjs_module_loader(JSContext *ctx, const char *module_name, void *opaque, JSValueConst attributes);
 char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *name, void *opaque);
 void tjs__normalize_module_name(char *name);
+char *tjs__resolve_module_links(JSContext *ctx, const char *base_name, char *name);
+void tjs__add_compiled_module(JSContext *ctx, JSValueConst obj);
+JSValue tjs__real_module_name(JSContext *ctx, JSValue this_val, int argc, JSValue *argv);
 bool tjs__is_file_url(const char *s);
 char *tjs__http_url_normalize(const char *url, const char *base);
 bool tjs__http_url_is_downgrade(const char *from, const char *to);
