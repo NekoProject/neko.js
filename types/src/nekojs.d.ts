@@ -734,6 +734,8 @@ declare global {
          * Recursively delete files and directories at the given path.
          * Equivalent to POSIX "rm -rf".
          *
+         * A symbolic link is deleted itself. What it points to stays.
+         *
          * @category Filesystem
          * @param path Path to be removed.
          */

@@ -1,5 +1,5 @@
 // Terminate workers while the threadpool work they started is still running.
-// Usage: worker-terminate-threadpool.js <digest|fswrite> [dir]
+// Usage: worker-terminate-threadpool.js <digest|fswrite|remove> [dir]
 
 import path from 'tjs:path';
 

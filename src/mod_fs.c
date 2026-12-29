@@ -22,11 +22,21 @@
  * THE SOFTWARE.
  */
 
+#include "mem.h"
 #include "private.h"
+#include "tbuf.h"
 #include "utils.h"
 
 #include <string.h>
 #include <uv.h>
+
+#ifndef _WIN32
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 typedef struct TJSFsReq TJSFsReq;
 
@@ -1474,6 +1484,244 @@ static JSValue tjs_fs_readfile(JSContext *ctx, JSValue this_val, int argc, JSVal
     return TJS_InitPromise(ctx, &fr->result);
 }
 
+#ifndef _WIN32
+/* An open directory whose entries are being removed. */
+typedef struct {
+    DIR *dir;
+    /* In the directory above. Points into its names, except for the first one. */
+    const char *name;
+    /* For each entry its d_type, then its name with the null byte. All are read before the first
+     * is removed: some systems skip others when a directory changes while it is being read. */
+    TBuf names;
+    size_t pos;
+    bool listed;
+} TJSRemoveLevel;
+
+typedef struct {
+    uv_work_t req;
+    JSContext *ctx;
+    TJSPromise result;
+    char *path;
+    TJSRemoveLevel *levels;
+    size_t depth;
+    size_t capacity;
+    bool started;
+    int r;
+} TJSRemoveReq;
+
+/* How long one remove() keeps a thread of the pool before other work gets its turn. */
+#define TJS__REMOVE_SLICE_NS (1000 * 1000)
+
+/* What is gone already needs no removing. */
+static int tjs__remove_errno(void) {
+    return errno == ENOENT ? 0 : uv_translate_sys_error(errno);
+}
+
+static int tjs__remove_parent_fd(TJSRemoveReq *rr) {
+    return rr->depth == 0 ? AT_FDCWD : dirfd(rr->levels[rr->depth - 1].dir);
+}
+
+static int tjs__remove_unlink(int fd, const char *name, int flags) {
+    int r;
+
+    do {
+        r = unlinkat(fd, name, flags);
+    } while (r != 0 && errno == EINTR);
+
+    return r == 0 ? 0 : tjs__remove_errno();
+}
+
+static int tjs__remove_open(TJSRemoveReq *rr, int parent_fd, const char *name) {
+    if (rr->depth == rr->capacity) {
+        size_t capacity = rr->capacity ? rr->capacity * 2 : 16;
+        TJSRemoveLevel *levels = tjs__realloc(rr->levels, capacity * sizeof(*levels));
+        if (!levels) {
+            return UV_ENOMEM;
+        }
+        rr->levels = levels;
+        rr->capacity = capacity;
+    }
+
+    int fd;
+    do {
+        fd = openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    } while (fd == -1 && errno == EINTR);
+    if (fd == -1) {
+        return tjs__remove_errno();
+    }
+
+    DIR *dir = fdopendir(fd);
+    if (!dir) {
+        int r = uv_translate_sys_error(errno);
+        close(fd);
+        return r;
+    }
+
+    TJSRemoveLevel *level = &rr->levels[rr->depth++];
+    *level = (TJSRemoveLevel){ .dir = dir, .name = name };
+    tbuf_init(NULL, &level->names);
+    return 0;
+}
+
+static void tjs__remove_close(TJSRemoveReq *rr) {
+    TJSRemoveLevel *level = &rr->levels[--rr->depth];
+    closedir(level->dir);
+    tbuf_free(&level->names);
+}
+
+static int tjs__remove_entry(TJSRemoveReq *rr, const char *name, bool is_dir) {
+    int parent_fd = tjs__remove_parent_fd(rr);
+    int r = tjs__remove_unlink(parent_fd, name, is_dir ? AT_REMOVEDIR : 0);
+
+    /* sshfs answers EPERM for a directory that is not empty. */
+    if (is_dir && (r == UV_ENOTEMPTY || r == UV_EEXIST || r == UV_EPERM)) {
+        return tjs__remove_open(rr, parent_fd, name);
+    }
+
+    return r;
+}
+
+static int tjs__remove_start(TJSRemoveReq *rr) {
+    struct stat st;
+    size_t len = strlen(rr->path);
+    bool must_be_dir = len > 1 && rr->path[len - 1] == '/';
+
+    /* A link whose target is missing: as in Node.js, there is nothing to remove. */
+    if (must_be_dir && lstat(rr->path, &st) != 0 && errno == ENOENT) {
+        return 0;
+    }
+
+    /* With a slash at the end, the system follows a symbolic link, even with O_NOFOLLOW. */
+    while (len > 1 && rr->path[len - 1] == '/') {
+        rr->path[--len] = '\0';
+    }
+
+    if (lstat(rr->path, &st) != 0) {
+        return tjs__remove_errno();
+    }
+
+    if (must_be_dir && !S_ISDIR(st.st_mode)) {
+        return UV_ENOTDIR;
+    }
+
+    return tjs__remove_entry(rr, rr->path, S_ISDIR(st.st_mode));
+}
+
+/* Reads one name, removes one entry, or leaves a directory that is done. */
+static int tjs__remove_next(TJSRemoveReq *rr) {
+    TJSRemoveLevel *level = &rr->levels[rr->depth - 1];
+
+    if (!level->listed) {
+        errno = 0;
+        struct dirent *ent = readdir(level->dir);
+
+        if (!ent) {
+            level->listed = true;
+            return tjs__remove_errno();
+        }
+
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+            return 0;
+        }
+
+        tbuf_putc(&level->names, ent->d_type);
+        tbuf_put(&level->names, ent->d_name, strlen(ent->d_name) + 1);
+        return tbuf_error(&level->names) ? UV_ENOMEM : 0;
+    }
+
+    if (level->pos == level->names.size) {
+        const char *name = level->name;
+        tjs__remove_close(rr);
+        return tjs__remove_unlink(tjs__remove_parent_fd(rr), name, AT_REMOVEDIR);
+    }
+
+    uint8_t type = level->names.buf[level->pos];
+    const char *name = (const char *) level->names.buf + level->pos + 1;
+    level->pos += strlen(name) + 2;
+
+    if (type == DT_UNKNOWN) {
+        struct stat st;
+        if (fstatat(dirfd(level->dir), name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            return tjs__remove_errno();
+        }
+        type = S_ISDIR(st.st_mode) ? DT_DIR : DT_REG;
+    }
+
+    return tjs__remove_entry(rr, name, type == DT_DIR);
+}
+
+static bool tjs__remove_is_done(TJSRemoveReq *rr) {
+    return rr->r != 0 || rr->depth == 0;
+}
+
+static void tjs__remove_work_cb(uv_work_t *req) {
+    TJSRemoveReq *rr = req->data;
+    uint64_t end = uv_hrtime() + TJS__REMOVE_SLICE_NS;
+
+    if (!rr->started) {
+        rr->started = true;
+        rr->r = tjs__remove_start(rr);
+    }
+
+    while (!tjs__remove_is_done(rr)) {
+        rr->r = tjs__remove_next(rr);
+
+        if (uv_hrtime() > end) {
+            break;
+        }
+    }
+}
+
+static void tjs__remove_after_work_cb(uv_work_t *req, int status) {
+    TJSRemoveReq *rr = req->data;
+    JSContext *ctx = rr->ctx;
+    CHECK_EQ(status, 0);
+
+    if (!tjs__remove_is_done(rr) && tjs__can_run_js(TJS_GetRuntime(ctx))) {
+        CHECK_EQ(uv_queue_work(tjs_get_loop(ctx), &rr->req, tjs__remove_work_cb, tjs__remove_after_work_cb), 0);
+        return;
+    }
+
+    while (rr->depth > 0) {
+        tjs__remove_close(rr);
+    }
+    tjs__free(rr->levels);
+
+    TJS_SettlePromise(ctx, &rr->result, rr->r != 0, rr->r != 0 ? tjs_new_error(ctx, rr->r) : JS_UNDEFINED);
+
+    js_free(ctx, rr->path);
+    js_free(ctx, rr);
+
+    tjs__execute_jobs(ctx);
+}
+
+static JSValue tjs_fs_remove_tree(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    const char *path = tjs_to_cstring_without_nul(ctx, argv[0], "path");
+    if (!path) {
+        return tjs_reject_exception(ctx);
+    }
+
+    TJSRemoveReq *rr = js_mallocz(ctx, sizeof(*rr));
+    if (!rr) {
+        JS_FreeCString(ctx, path);
+        return JS_EXCEPTION;
+    }
+
+    rr->ctx = ctx;
+    rr->req.data = rr;
+    rr->path = js_strdup(ctx, path);
+    JS_FreeCString(ctx, path);
+    if (!rr->path) {
+        js_free(ctx, rr);
+        return JS_EXCEPTION;
+    }
+
+    CHECK_EQ(uv_queue_work(tjs_get_loop(ctx), &rr->req, tjs__remove_work_cb, tjs__remove_after_work_cb), 0);
+
+    return TJS_InitPromise(ctx, &rr->result);
+}
+#endif
+
 static JSValue tjs_fs_xchown(JSContext *ctx, JSValue this_val, int argc, JSValue *argv, int magic) {
     if (!JS_IsString(argv[0])) {
         return JS_ThrowTypeError(ctx, "expected a string for path parameter");
@@ -1789,6 +2037,9 @@ static const JSCFunctionListEntry tjs_fs_funcs[] = {
     /* Internal */
     TJS_CFUNC_DEF("mkdirSync", 2, tjs_fs_mkdir_sync),
     TJS_CFUNC_DEF("statSync", 1, tjs_fs_stat_sync),
+#ifndef _WIN32
+    TJS_CFUNC_DEF("removeTree", 1, tjs_fs_remove_tree),
+#endif
 };
 
 void tjs__mod_fs_init(JSContext *ctx, JSValue ns) {

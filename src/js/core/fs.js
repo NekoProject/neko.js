@@ -182,7 +182,8 @@ export async function writeFile(path, data, options = {}) {
     }
 }
 
-// This is an adaptation of the 'rimraf' version bundled in Node.
+// This is an adaptation of the 'rimraf' version bundled in Node. Only Windows uses all of it: the
+// other systems remove a tree in C, where nobody can put a symbolic link in the way.
 //
 
 const notEmptyErrors = new Set([
@@ -204,6 +205,11 @@ const childErrors = new WeakSet();
 
 export async function remove(path, options = {}) {
     options = { maxRetries: 0, retryDelay: 100, ...options };
+
+    if (!isWindows) {
+        return removeTree(path, options);
+    }
+
     let stats;
 
     try {
@@ -214,7 +220,7 @@ export async function remove(path, options = {}) {
         }
 
         // Windows can EPERM on stat.
-        if (isWindows && err.code === 'EPERM') {
+        if (err.code === 'EPERM') {
             await _fixWinEPERM(path, options, err);
         }
     }
@@ -232,7 +238,7 @@ export async function remove(path, options = {}) {
 
         // An entry inside a directory has had its second try already when its error gets here. Going
         // through the directory again would double the work at every level above that entry.
-        if (isWindows && err.code === 'EPERM' && !childErrors.has(err)) {
+        if (err.code === 'EPERM' && !childErrors.has(err)) {
             return _fixWinEPERM(path, options, err);
         }
 
@@ -241,6 +247,22 @@ export async function remove(path, options = {}) {
         }
 
         await _rmdir(path, options, err);
+    }
+}
+
+async function removeTree(path, options) {
+    for (let i = 1; ; i++) {
+        try {
+            return await core.removeTree(path);
+        } catch (err) {
+            // Also ends for a maxRetries that is not a number.
+            if (!(i <= options.maxRetries) || !retryErrors.has(err.code)) {
+                throw err;
+            }
+        }
+
+        // What is already gone does not come up again in the next try.
+        await sleep(i * options.retryDelay);
     }
 }
 
@@ -280,8 +302,7 @@ async function _rmdir(path, options, originalErr) {
         }
 
         // readDir() follows a symbolic link, and rmdir() can fail with EPERM for one that belongs to
-        // someone else. It is not enough to look at the error: sshfs also answers EPERM for a
-        // directory that is not empty.
+        // someone else.
         if (notEmptyErrors.has(err.code) && (await core.lstat(path)).isDirectory) {
             // Removing failed. Try removing all children and then retrying the
             // original removal. Windows has a habit of not closing handles promptly
