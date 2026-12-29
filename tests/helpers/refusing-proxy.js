@@ -3,10 +3,12 @@
 import { createScriptedH1Server } from './scripted-h1-server.js';
 
 export async function createRefusingProxy() {
-    let requests = 0;
+    const heads = [];
     const server = await createScriptedH1Server(async conn => {
-        if (await conn.head() !== undefined) {
-            requests++;
+        const head = await conn.head();
+
+        if (head !== undefined) {
+            heads.push(head);
             await conn.write('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
         }
 
@@ -15,7 +17,8 @@ export async function createRefusingProxy() {
 
     return {
         close: server.close,
-        requests: () => requests,
+        heads: () => heads,
+        requests: () => heads.length,
 
         // Resolves with what code prints in a process that has this proxy and no_proxy.
         async eval(code, no_proxy) {
@@ -28,6 +31,7 @@ export async function createRefusingProxy() {
             }
 
             env.http_proxy = server.url;
+            env.https_proxy = server.url;
             env.no_proxy = no_proxy;
 
             const proc = neko.spawn([ neko.exePath, 'eval', code ], { env, stdout: 'pipe', stderr: 'inherit' });
