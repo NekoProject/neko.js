@@ -512,22 +512,25 @@ class ReadlineInterface {
         return pos;
     }
 
+    #skipCharForward(pos) {
+        do {
+            pos++;
+        } while (isTrailingSurrogate(this.#line.charAt(pos)));
+
+        return pos;
+    }
+
+    #skipCharBackward(pos) {
+        do {
+            pos--;
+        } while (isTrailingSurrogate(this.#line.charAt(pos)));
+
+        return pos;
+    }
+
     #deleteCharDir(dir) {
-        let start = this.#cursor;
-
-        if (dir < 0) {
-            start--;
-
-            while (isTrailingSurrogate(this.#line.charAt(start))) {
-                start--;
-            }
-        }
-
-        let end = start + 1;
-
-        while (isTrailingSurrogate(this.#line.charAt(end))) {
-            end++;
-        }
+        const start = dir < 0 ? this.#skipCharBackward(this.#cursor) : this.#cursor;
+        const end = this.#skipCharForward(start);
 
         if (start >= 0 && start < this.#line.length) {
             if (this.#lastFun === 'killRegion') {
@@ -677,21 +680,13 @@ class ReadlineInterface {
 
     #forwardChar() {
         if (this.#cursor < this.#line.length) {
-            this.#cursor++;
-
-            while (isTrailingSurrogate(this.#line.charAt(this.#cursor))) {
-                this.#cursor++;
-            }
+            this.#cursor = this.#skipCharForward(this.#cursor);
         }
     }
 
     #backwardChar() {
         if (this.#cursor > 0) {
-            this.#cursor--;
-
-            while (isTrailingSurrogate(this.#line.charAt(this.#cursor))) {
-                this.#cursor--;
-            }
+            this.#cursor = this.#skipCharBackward(this.#cursor);
         }
     }
 
@@ -712,18 +707,17 @@ class ReadlineInterface {
     }
 
     #transposeChars() {
-        let pos = this.#cursor;
+        // At the end of the line, the two characters before the cursor are swapped.
+        const middle = this.#cursor === this.#line.length ? this.#skipCharBackward(this.#cursor) : this.#cursor;
 
-        if (this.#line.length > 1 && pos > 0) {
+        if (middle > 0) {
+            const start = this.#skipCharBackward(middle);
+            const end = this.#skipCharForward(middle);
+
             this.#saveUndo();
-
-            if (pos === this.#line.length) {
-                pos--;
-            }
-
-            this.#line = this.#line.substring(0, pos - 1) + this.#line.substring(pos, pos + 1) +
-                this.#line.substring(pos - 1, pos) + this.#line.substring(pos + 1);
-            this.#cursor = pos + 1;
+            this.#line = this.#line.substring(0, start) + this.#line.substring(middle, end) +
+                this.#line.substring(start, middle) + this.#line.substring(end);
+            this.#cursor = end;
         }
     }
 
