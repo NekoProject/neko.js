@@ -3,8 +3,9 @@
 //
 // steps: what follows the HEADERS, in order: a string or Uint8Array is a DATA
 // frame, a number is a pause in ms, 'end' is an empty DATA frame with
-// END_STREAM, 'reset' is RST_STREAM (CANCEL), a function is awaited. Without
-// steps the HEADERS carry END_STREAM (an empty body).
+// END_STREAM, 'trailers' is HEADERS with one field and END_STREAM, 'reset' is
+// RST_STREAM (CANCEL), a function is awaited. Without steps the HEADERS carry
+// END_STREAM (an empty body).
 // A path of null leaves out :scheme too, as a CONNECT does. protocol is the
 // :protocol of an extended one. The authority is that of the server by default.
 // headers is a list of [ name, value ]. onFrame gets the type, flags and payload
@@ -113,6 +114,9 @@ export async function rawH2Request(port, method, path, steps = [], {
             await new Promise(resolve => setTimeout(resolve, step));
         } else if (step === 'end') {
             await writer.write(h2frame(TYPE_DATA, FLAG_END_STREAM));
+        } else if (step === 'trailers') {
+            await writer.write(h2frame(TYPE_HEADERS, FLAG_END_STREAM | FLAG_END_HEADERS,
+                new Uint8Array(named('x-checksum', 'abc'))));
         } else if (step === 'reset') {
             await writer.write(h2frame(TYPE_RST_STREAM, 0, new Uint8Array([ 0, 0, 0, 0x8 ])));
         } else {
