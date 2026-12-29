@@ -10,7 +10,8 @@
 // stream of each one once all of it is there, with write(...streams), which
 // sends the client a packet with the data of some streams, each of them
 // [ id, data, fin ] and all of what goes on that stream, and with the bytes of
-// the request.
+// the request. It acknowledges what the client sends, and lets it open as many
+// streams as it likes, not only 100.
 //
 // The client gets credit to send 16 MiB, so that with 'never' it is QUIC's
 // congestion window that holds an upload back.
@@ -102,10 +103,48 @@ function parseClientHello(hello) {
     return { sessionId, group, share: hello.slice(pos + 10, pos + 10 + at16(pos + 8)) };
 }
 
+// Adds a packet number to ranges, [ first, last ] each, the highest first.
+function addToRanges(ranges, pn) {
+    const at = ranges.findIndex(([ first ]) => first <= pn + 1);
+    const near = ranges[at];
+
+    if (near && pn >= near[0] && pn <= near[1]) {
+        return;
+    }
+
+    if (near?.[1] === pn - 1) {
+        near[1] = pn;
+    } else if (near?.[0] === pn + 1) {
+        near[0] = pn;
+    } else {
+        ranges.splice(at < 0 ? ranges.length : at, 0, [ pn, pn ]);
+    }
+
+    for (let i = ranges.length - 1; i > 0; i--) {
+        if (ranges[i][1] + 1 === ranges[i - 1][0]) {
+            ranges[i - 1][0] = ranges[i][0];
+            ranges.splice(i, 1);
+        }
+    }
+}
+
+function ackFrame([ [ first, last ], ...others ]) {
+    let above = first;
+
+    return bytes(0x02, varint(last), 0, varint(others.length), varint(last - first), ...others.map(([ from, to ]) => {
+        const range = bytes(varint(above - to - 2), varint(to - from));
+
+        above = from;
+
+        return range;
+    }));
+}
+
 export function closingQuicServer(level, send) {
     const received = []; // pieces of the ClientHello
     const scid = crypto.getRandomValues(new Uint8Array(8));
     const requests = new Map(); // the pieces of each by its stream, null once it is answered
+    const packets = []; // the numbers of the client's 1-RTT packets, see addToRanges()
     let close, clientKeys, write;
 
     async function answer({ dcid, scid: clientId, pn, secret, pieces }) {
@@ -147,7 +186,7 @@ export function closingQuicServer(level, send) {
             message(8, vec(2, extension(16, vec(2, vec(1, 'h3'))), extension(57,
                 parameter(0x00, dcid), parameter(0x0f, scid),
                 parameter(0x04, credit), parameter(0x05, credit), parameter(0x06, credit), parameter(0x07, credit),
-                parameter(0x08, varint(100)), parameter(0x09, varint(100))))),
+                parameter(0x08, varint(typeof level === 'function' ? 1 << 24 : 100)), parameter(0x09, varint(100))))),
             message(11, vec(1), vec(3, vec(3, fromPem(cert)), vec(2))),
         ];
 
@@ -181,13 +220,19 @@ export function closingQuicServer(level, send) {
         clientKeys = await packetKeys(await secretNow(master, 'c ap traffic'));
         write = async (...streams) => send(await seal(appKeys, bytes(0x41, clientId), written++, bytes(
             0x1e /* HANDSHAKE_DONE */,
+            ackFrame(packets.slice(0, 8)), // the rest would only be sent again
             ...streams.map(([ id, body, fin ]) => bytes(fin ? 0x0b : 0x0a, varint(id), varint(body.length), body)))));
     }
 
     async function answerRequests(packet) {
-        const { frames } = await open(clientKeys, packet, 1 + scid.length);
+        const { pn, frames } = await open(clientKeys, packet, 1 + scid.length);
+        let hasStreams = false;
+
+        addToRanges(packets, pn);
 
         for (const [ type, id, data, offset ] of parseFrames(frames)) {
+            hasStreams ||= type >= 0x08 && type <= 0x0f;
+
             // the other streams are the client's control streams
             if (type < 0x08 || type > 0x0f || id % 4 !== 0 || requests.get(id) === null) {
                 continue;
@@ -215,6 +260,11 @@ export function closingQuicServer(level, send) {
                 requests.set(id, null);
                 await level(id, write, request);
             }
+        }
+
+        // not for a packet that only acknowledges ours, that would never end
+        if (hasStreams) {
+            await write();
         }
     }
 

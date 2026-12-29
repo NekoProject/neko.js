@@ -51,16 +51,15 @@ export async function packetKeys(secret) {
 }
 
 const gcm = ({ iv }, pn, additionalData) =>
-    ({ name: 'AES-GCM', iv: iv.map((b, i) => i === 11 ? b ^ pn : b), additionalData });
+    ({ name: 'AES-GCM', iv: iv.map((b, i) => i < 8 ? b : b ^ pn >>> 8 * (11 - i)), additionalData });
 
 // One block of AES-ECB is the first of AES-CBC with a zero IV.
 const headerMask = async ({ hp }, sample) =>
     new Uint8Array(await subtle.encrypt({ name: 'AES-CBC', iv: new Uint8Array(16) }, hp, sample));
 
-// header is all of it ahead of the packet number, which takes two bytes and
-// stays below 256.
+// header is all of it ahead of the packet number, which takes two bytes.
 export async function seal(keys, header, pn, payload) {
-    const head = bytes(header, 0, pn);
+    const head = bytes(header, uint(2, pn));
     const body = new Uint8Array(await subtle.encrypt(gcm(keys, pn, head), keys.key, payload));
     const mask = await headerMask(keys, body.slice(2, 18));
 
@@ -83,7 +82,7 @@ export function readVarint(data, pos) {
 }
 
 // Takes the protection off a packet, in place, and returns its packet number
-// and frames. The number is below 256, as seal() has it.
+// and frames. The number is one that fits the bytes it is sent in.
 export async function open(keys, packet, pnPos) {
     const mask = await headerMask(keys, packet.slice(pnPos + 4, pnPos + 20));
 
@@ -95,7 +94,7 @@ export async function open(keys, packet, pnPos) {
         packet[i] ^= mask[1 + i - pnPos];
     }
 
-    const pn = packet[start - 1];
+    const pn = packet.slice(pnPos, start).reduce((n, b) => n * 256 + b, 0);
     const params = gcm(keys, pn, packet.slice(0, start));
 
     return { pn, frames: new Uint8Array(await subtle.decrypt(params, keys.key, packet.slice(start))) };
