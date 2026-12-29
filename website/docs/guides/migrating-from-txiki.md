@@ -135,7 +135,7 @@ As in Node.js, a loop over the form gets a copy of each pair, so `pair[1] = 'new
 
 As in Node.js, reading the decompressed data fails with a `TypeError` if the compressed data ends too early. In txiki.js you get the part that was there, without an error. The checksum of `gzip` data is always checked; txiki.js skips it if the end of the data arrives in two chunks.
 
-Reading also fails if the data is damaged and refers to earlier output that doesn't exist. In txiki.js you get old contents of the memory instead, which can be what another stream decompressed. The same goes for the compressed body of a response.
+Reading also fails if the data is damaged and refers to earlier output that doesn't exist. In txiki.js you get old contents of the memory instead, which can be what another stream decompressed. If the data uses a code that it doesn't define, txiki.js can go on until there is no memory left. The same goes for the compressed body of a response.
 
 To use what is left of a damaged file, read it chunk by chunk and keep those that arrive before the error.
 

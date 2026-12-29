@@ -2436,6 +2436,7 @@ extern "C"
         static const mz_uint8 s_dist_extra[32] = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
         static const mz_uint8 s_length_dezigzag[19] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
         static const mz_uint16 s_min_table_sizes[3] = { 257, 1, 4 };
+        static const mz_uint16 s_missing_code[3] = { 287, 31, 0 };
 
         mz_int16 *pTrees[3];
         mz_uint8 *pCode_sizes[3];
@@ -2561,6 +2562,10 @@ extern "C"
                         TINFL_GET_BITS(11, r->m_table_sizes[counter], "\05\05\04"[counter]);
                         r->m_table_sizes[counter] += s_min_table_sizes[counter];
                     }
+                    if (r->m_table_sizes[0] > 286 || r->m_table_sizes[1] > 30)
+                    {
+                        TINFL_CR_RETURN_FOREVER(13, TINFL_STATUS_FAILED);
+                    }
                     MZ_CLEAR_ARR(r->m_code_size_2);
                     for (counter = 0; counter < r->m_table_sizes[2]; counter++)
                     {
@@ -2592,9 +2597,17 @@ extern "C"
                         used_syms += total_syms[i];
                         next_code[i + 1] = (total = ((total + total_syms[i]) << 1));
                     }
-                    if ((65536 != total) && (used_syms > 1))
+                    if (65536 != total)
                     {
-                        TINFL_CR_RETURN_FOREVER(35, TINFL_STATUS_FAILED);
+                        /* As in zlib, a table can only be incomplete if it has no codes, or, for literals/lengths and distances, a single code of one bit. */
+                        if (used_syms > 1 || used_syms != total_syms[1] || (used_syms && r->m_type == 2))
+                        {
+                            TINFL_CR_RETURN_FOREVER(35, TINFL_STATUS_FAILED);
+                        }
+                        /* The codes that are missing take one bit and give a symbol that is refused below. An entry of 0 would take no bits, and so repeat forever. */
+                        /* For the code lengths that symbol is 0: all of them are 0 then, and so is the one of 256. */
+                        for (i = 0; i < TINFL_FAST_LOOKUP_SIZE; ++i)
+                            pLookUp[i] = (mz_int16)((1 << 9) | s_missing_code[r->m_type]);
                     }
                     for (tree_next = -1, sym_index = 0; sym_index < r->m_table_sizes[r->m_type]; ++sym_index)
                     {
@@ -2657,7 +2670,8 @@ extern "C"
                             TINFL_MEMSET(r->m_len_codes + counter, (dist == 16) ? r->m_len_codes[counter - 1] : 0, s);
                             counter += s;
                         }
-                        if ((r->m_table_sizes[0] + r->m_table_sizes[1]) != counter)
+                        /* Without a code for 256 the block has no end. */
+                        if ((r->m_table_sizes[0] + r->m_table_sizes[1]) != counter || !r->m_len_codes[256])
                         {
                             TINFL_CR_RETURN_FOREVER(21, TINFL_STATUS_FAILED);
                         }

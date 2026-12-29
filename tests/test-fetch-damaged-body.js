@@ -1,12 +1,15 @@
 import assert from 'neko:assert';
-import { code, headers, pack } from './helpers/deflate.js';
+import { code, dynamicBlock, headers, pack } from './helpers/deflate.js';
 import { concat } from './helpers/gzip.js';
 
-// As in test-decompression-invalid-match.js, for a body that fetch decompresses itself.
+// As in test-decompression-invalid-match.js and test-decompression-missing-codes.js, for a
+// body that fetch decompresses itself.
 
 const bodies = {
     'too far back': pack('110' + '0000001' + code(29, 5) + '1'.repeat(13) + '0000000'),
     'distance code 30': pack('110' + '10010001' + '0000001' + code(30, 5) + '0000000'),
+    'no codes': new Uint8Array([ 5, 193, 128, 0, 0, 0, 0, 0, 144, 109, 249 ]),
+    'a missing code': dynamicBlock(Array.from({ length: 257 }, (_, i) => i === 256 ? 1 : 0), [ 0 ], '1'),
 };
 
 const server = neko.serve({

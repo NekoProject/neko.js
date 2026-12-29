@@ -246,6 +246,8 @@ Bumping `deps/quickjs` or a bundled npm package also changes the C files. Make d
 
 - Git submodules: quickjs, libuv, mimalloc, libwebsockets, mbedtls, wamr.
 - Sources committed directly: ada, miniz, sqlite3, tweetnacl.
+  `deps/miniz` has changes of ours (`git log deps/miniz`) that a newer version must get again: upstream
+  accepts damaged data that zlib refuses.
 
 CMake applies `patches/<name>-*.patch` to mbedtls, quickjs and wamr when it configures, so modified files in these submodules are expected. To change their code, add or edit a patch. After editing a patch that was already applied, reset the submodule with `git -C deps/<name> checkout .` and configure again.
 
