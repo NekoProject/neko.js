@@ -325,19 +325,23 @@ function print(val) {
 }
 
 /**
+ * Shows any value that a program can throw. Never throws, because an error while printing an error
+ * would end the main loop.
+ */
+function inspectThrown(error) {
+    try {
+        return inspect(error, { depth: showDepth, colors: showColors, showHidden });
+    } catch {
+        // Such as a Proxy whose handler throws.
+        return '(an error that can\'t be shown)';
+    }
+}
+
+/**
  * Prints an error that no command can print, because it came later. Never throws.
  */
 function printUncaught(error) {
-    let text;
-
-    try {
-        text = inspect(error, { depth: showDepth, colors: showColors, showHidden });
-    } catch {
-        // Such as a Proxy whose handler throws.
-        text = '(an error that can\'t be shown)';
-    }
-
-    rl.writeAbove(`Uncaught ${text}`);
+    rl.writeAbove(`Uncaught ${inspectThrown(error)}`);
 }
 
 // --- Directives ---
@@ -410,7 +414,15 @@ function load(s) {
     try {
         loadScript(path.resolve(s));
     } catch (e) {
-        puts(`${e}\n`);
+        let text;
+
+        try {
+            text = String(e);
+        } catch {
+            text = inspectThrown(e);
+        }
+
+        puts(`${text}\n`);
     }
 }
 
@@ -482,6 +494,15 @@ function loadConfig() {
 
 let evalStartTime;
 
+function describeThrown(error) {
+    try {
+        return error instanceof Error ? `${error}\n${error.stack || ''}` : `Throw: ${String(error)}\n`;
+    } catch {
+        // Such as Object.create(null), which can't be converted to a string.
+        return `Throw: ${inspectThrown(error)}\n`;
+    }
+}
+
 async function evalAndPrint(expr) {
     if (useStrict) {
         expr = '"use strict"; void 0;' + expr;
@@ -503,18 +524,7 @@ async function evalAndPrint(expr) {
             puts(ansi(styles.error));
         }
 
-        if (error instanceof Error) {
-            puts(error);
-            puts('\n');
-
-            if (error.stack) {
-                puts(error.stack);
-            }
-        } else {
-            puts('Throw: ');
-            puts(error);
-            puts('\n');
-        }
+        puts(describeThrown(error));
 
         if (showColors) {
             puts(RESET);
