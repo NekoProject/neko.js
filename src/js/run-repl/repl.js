@@ -508,7 +508,8 @@ async function evalAndPrint(expr) {
         expr = '"use strict"; void 0;' + expr;
     }
 
-    // As in Node.js, each line imports from the directory that is current when it is entered.
+    // Each line imports from the directory that is current when it is entered. Unlike in Node.js,
+    // so do the functions of earlier lines from then on.
     core.captureEvalDir();
     evalStartTime = performance.now();
 

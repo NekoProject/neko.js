@@ -346,6 +346,8 @@ static JSValue tjs__set_import_map_resolver(JSContext *ctx, JSValue this_val, in
     CHECK_NOT_NULL(qrt);
 
     JS_FreeValue(ctx, qrt->builtins.import_map_resolver);
+    tjs__free(qrt->import_map_dir);
+    qrt->import_map_dir = tjs__current_module_dir(ctx);
 
     if (argc > 0 && JS_IsFunction(ctx, argv[0])) {
         qrt->builtins.import_map_resolver = JS_DupValue(ctx, argv[0]);
@@ -744,6 +746,7 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
     /* loader for ES modules */
     qrt->module_names = JS_NewObjectProto(ctx, JS_NULL);
     qrt->module_dirs = JS_NewObjectProto(ctx, JS_NULL);
+    qrt->module_imports = JS_NewObjectProto(ctx, JS_NULL);
     JS_SetModuleLoaderFunc2(rt, tjs_module_normalizer, tjs_module_loader, tjs_module_attr_checker, qrt);
 
     /* unhandled promise rejection tracker */
@@ -1000,10 +1003,12 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     tjs__strv_free(qrt->ctx, qrt->preloads);
     tjs__strv_free(qrt->ctx, qrt->import_map);
     tjs__free(qrt->eval_dir);
+    tjs__free(qrt->import_map_dir);
 
     /* Destroy the JS engine. */
     JS_FreeValue(qrt->ctx, qrt->module_names);
     JS_FreeValue(qrt->ctx, qrt->module_dirs);
+    JS_FreeValue(qrt->ctx, qrt->module_imports);
     JS_FreeValue(qrt->ctx, qrt->uncaught_error);
     JS_FreeValue(qrt->ctx, qrt->reported_error);
     JS_FreeContext(qrt->ctx);
