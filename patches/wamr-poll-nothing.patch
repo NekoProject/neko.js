@@ -1,0 +1,23 @@
+Refuse poll_oneoff() without subscriptions. The documentation of WASI requires
+EINVAL there, and uvwasi and wasmtime return it.
+
+It called poll() without descriptors and without a timeout, which never returns.
+Upstream has the same bug. It only checks for this in the variant for its thread
+manager, which we leave out, and returns success there.
+
+The check is not in wasmtime_ssp_poll_oneoff(), because that one returns ENOSYS
+on Windows before it looks at anything.
+
+diff --git a/core/iwasm/libraries/libc-wasi/libc_wasi_wrapper.c b/core/iwasm/libraries/libc-wasi/libc_wasi_wrapper.c
+--- a/core/iwasm/libraries/libc-wasi/libc_wasi_wrapper.c
++++ b/core/iwasm/libraries/libc-wasi/libc_wasi_wrapper.c
+@@ -1100,6 +1100,9 @@ wasi_poll_oneoff(wasm_exec_env_t exec_env, const wasi_subscription_t *in,
+     if (!wasi_ctx)
+         return (wasi_errno_t)-1;
+ 
++    if (nsubscriptions == 0)
++        return __WASI_EINVAL;
++
+     if (!validate_native_addr((void *)in, (uint64)sizeof(wasi_subscription_t))
+         || !validate_native_addr(out, (uint64)sizeof(wasi_event_t))
+         || !validate_native_addr(nevents_app, (uint64)sizeof(uint32)))
