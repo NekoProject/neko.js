@@ -1,5 +1,5 @@
 import { aesEncrypt, aesDecrypt, aesGenerateKey, aesImportKey, aesExportKey, aesKwWrap, aesKwUnwrap } from './aes.js';
-import { getKeyAlgorithm } from './crypto-key.js';
+import { copyKeyUsages, getKeyAlgorithm, getKeyType, hasKeyUsage, isKeyExtractable } from './crypto-key.js';
 import { digest } from './digest.js';
 import { ecGenerateKey, ecdsaSign, ecdsaVerify, ecdhDeriveBits, ecImportKey, ecExportKey } from './ec.js';
 import { ed25519GenerateKey, ed25519Sign, ed25519Verify, ed25519ImportKey, ed25519ExportKey } from './ed.js';
@@ -94,8 +94,8 @@ function normalizeUsages(usages) {
 
 // The standard checks this last, so that any other mistake is the one reported.
 function requireUsages(key) {
-    if (key.type !== 'public' && key.usages.length === 0) {
-        throw new DOMException(`Usages cannot be empty for a ${key.type} key`, 'SyntaxError');
+    if (getKeyType(key) !== 'public' && copyKeyUsages(key).length === 0) {
+        throw new DOMException(`Usages cannot be empty for a ${getKeyType(key)} key`, 'SyntaxError');
     }
 }
 
@@ -346,11 +346,11 @@ export class SubtleCrypto {
     async wrapKey(format, key, wrappingKey, wrapAlgorithm) {
         wrapAlgorithm = normalizeAlgorithm(wrapAlgorithm);
 
-        if (!wrappingKey?.usages?.includes('wrapKey')) {
+        if (!hasKeyUsage(wrappingKey, 'wrapKey')) {
             throw new DOMException('Key does not support the "wrapKey" operation', 'InvalidAccessError');
         }
 
-        if (!key?.extractable) {
+        if (!isKeyExtractable(key)) {
             throw new DOMException('Key is not extractable', 'InvalidAccessError');
         }
 
@@ -388,7 +388,7 @@ export class SubtleCrypto {
             unwrappedKeyAlgorithm = normalizeHmacKeyAlgorithm(unwrappedKeyAlgorithm);
         }
 
-        if (!unwrappingKey?.usages?.includes('unwrapKey')) {
+        if (!hasKeyUsage(unwrappingKey, 'unwrapKey')) {
             throw new DOMException('Key does not support the "unwrapKey" operation', 'InvalidAccessError');
         }
 

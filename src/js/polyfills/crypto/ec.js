@@ -1,4 +1,6 @@
-import { createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData } from './crypto-key.js';
+import {
+    copyKeyUsages, createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData, getKeyType, hasKeyUsage, isKeyExtractable,
+} from './crypto-key.js';
 import {
     curveAlgorithms,
     curveIdToName,
@@ -69,7 +71,7 @@ export function ecdsaSign(algorithm, key, data) {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (key.type !== 'private') {
+    if (getKeyType(key) !== 'private') {
         return Promise.reject(new DOMException('Key must be a private key', 'InvalidAccessError'));
     }
 
@@ -77,7 +79,7 @@ export function ecdsaSign(algorithm, key, data) {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
-    if (!key.usages.includes('sign')) {
+    if (!hasKeyUsage(key, 'sign')) {
         return Promise.reject(new DOMException('Key does not support the "sign" operation', 'InvalidAccessError'));
     }
 
@@ -110,7 +112,7 @@ export function ecdsaVerify(algorithm, key, signature, data) {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (key.type !== 'public') {
+    if (getKeyType(key) !== 'public') {
         return Promise.reject(new DOMException('Key must be a public key', 'InvalidAccessError'));
     }
 
@@ -118,7 +120,7 @@ export function ecdsaVerify(algorithm, key, signature, data) {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
-    if (!key.usages.includes('verify')) {
+    if (!hasKeyUsage(key, 'verify')) {
         return Promise.reject(new DOMException('Key does not support the "verify" operation', 'InvalidAccessError'));
     }
 
@@ -152,7 +154,7 @@ export function ecdhDeriveBits(algorithm, baseKey, length, requiredUsage = 'deri
         return Promise.reject(new TypeError('baseKey must be a CryptoKey'));
     }
 
-    if (baseKey.type !== 'private') {
+    if (getKeyType(baseKey) !== 'private') {
         return Promise.reject(new DOMException('Key must be a private key', 'InvalidAccessError'));
     }
 
@@ -160,7 +162,7 @@ export function ecdhDeriveBits(algorithm, baseKey, length, requiredUsage = 'deri
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
-    if (!baseKey.usages.includes(requiredUsage)) {
+    if (!hasKeyUsage(baseKey, requiredUsage)) {
         return Promise.reject(
             new DOMException(`Key does not support the "${requiredUsage}" operation`, 'InvalidAccessError'));
     }
@@ -329,12 +331,12 @@ export function ecImportKey(format, keyData, algorithm, extractable, keyUsages) 
 }
 
 export function ecExportKey(format, key) {
-    if (!key.extractable) {
+    if (!isKeyExtractable(key)) {
         throw new DOMException('Key is not extractable', 'InvalidAccessError');
     }
 
     if (format === 'raw') {
-        if (key.type === 'private') {
+        if (getKeyType(key) === 'private') {
             throw new DOMException('Cannot export private key in raw format', 'InvalidAccessError');
         }
 
@@ -342,7 +344,7 @@ export function ecExportKey(format, key) {
     }
 
     if (format === 'spki') {
-        if (key.type !== 'public') {
+        if (getKeyType(key) !== 'public') {
             throw new DOMException('Cannot export private key as spki', 'InvalidAccessError');
         }
 
@@ -353,7 +355,7 @@ export function ecExportKey(format, key) {
     }
 
     if (format === 'pkcs8') {
-        if (key.type !== 'private') {
+        if (getKeyType(key) !== 'private') {
             throw new DOMException('Cannot export public key as pkcs8', 'InvalidAccessError');
         }
 
@@ -369,7 +371,7 @@ export function ecExportKey(format, key) {
         const curveId = curveAlgorithms[namedCurve];
         let pubBytes;
 
-        if (key.type === 'private') {
+        if (getKeyType(key) === 'private') {
             pubBytes = nativeEcGetPublicKey(getKeyData(key), curveId);
         } else {
             pubBytes = getKeyData(key);
@@ -383,11 +385,11 @@ export function ecExportKey(format, key) {
             crv: namedCurve,
             x,
             y,
-            ext: key.extractable,
-            key_ops: [ ...key.usages ],
+            ext: isKeyExtractable(key),
+            key_ops: copyKeyUsages(key),
         };
 
-        if (key.type === 'private') {
+        if (getKeyType(key) === 'private') {
             jwk.d = base64urlEncode(getKeyData(key));
         }
 

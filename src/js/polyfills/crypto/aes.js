@@ -1,4 +1,6 @@
-import { createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData } from './crypto-key.js';
+import {
+    copyKeyUsages, createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData, hasKeyUsage, isKeyExtractable,
+} from './crypto-key.js';
 import { nativeCipher, nativeAesKw, randomBytes, toUint8Array, base64urlEncode, base64urlDecode } from './helpers.js';
 
 const CIPHER_AES_CBC = nativeCipher.CIPHER_AES_CBC;
@@ -42,7 +44,7 @@ export function aesEncrypt(algorithm, key, data, requiredUsage = 'encrypt') {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (!key.usages.includes(requiredUsage)) {
+    if (!hasKeyUsage(key, requiredUsage)) {
         return Promise.reject(new DOMException(
             `Key does not support the "${requiredUsage}" operation`, 'InvalidAccessError'));
     }
@@ -144,7 +146,7 @@ export function aesDecrypt(algorithm, key, data, requiredUsage = 'decrypt') {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (!key.usages.includes(requiredUsage)) {
+    if (!hasKeyUsage(key, requiredUsage)) {
         return Promise.reject(new DOMException(
             `Key does not support the "${requiredUsage}" operation`, 'InvalidAccessError'));
     }
@@ -332,7 +334,7 @@ export function aesExportKey(format, key) {
         throw new DOMException(`Unsupported export format: ${format}`, 'NotSupportedError');
     }
 
-    if (!key.extractable) {
+    if (!isKeyExtractable(key)) {
         throw new DOMException('Key is not extractable', 'InvalidAccessError');
     }
 
@@ -341,8 +343,8 @@ export function aesExportKey(format, key) {
             kty: 'oct',
             k: base64urlEncode(getKeyData(key)),
             alg: aesJwkAlg(getKeyAlgorithm(key).name, getKeyAlgorithm(key).length),
-            ext: key.extractable,
-            key_ops: [ ...key.usages ],
+            ext: isKeyExtractable(key),
+            key_ops: copyKeyUsages(key),
         };
     }
 
@@ -354,7 +356,7 @@ export function aesKwWrap(key, data) {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (!key.usages.includes('wrapKey')) {
+    if (!hasKeyUsage(key, 'wrapKey')) {
         return Promise.reject(
             new DOMException('Key does not support the "wrapKey" operation', 'InvalidAccessError'));
     }
@@ -396,7 +398,7 @@ export function aesKwUnwrap(key, data) {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (!key.usages.includes('unwrapKey')) {
+    if (!hasKeyUsage(key, 'unwrapKey')) {
         return Promise.reject(
             new DOMException('Key does not support the "unwrapKey" operation', 'InvalidAccessError'));
     }

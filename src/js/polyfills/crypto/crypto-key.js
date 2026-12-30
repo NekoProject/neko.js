@@ -13,13 +13,45 @@ export function getKeyData(key) {
     return getData(key)?.keyData;
 }
 
-// Operations must read this and not key.algorithm: a program can change what that returns.
-export function getKeyAlgorithm(key) {
+function requireData(key) {
     if (!(key instanceof CryptoKey)) {
         throw new TypeError('key must be a CryptoKey');
     }
 
-    return getData(key).algorithm;
+    return getData(key);
+}
+
+// Operations must use the following functions and not the getters of the key: a program can
+// hide these behind its own properties, and change the object that `algorithm` returns.
+
+export function getKeyAlgorithm(key) {
+    return requireData(key).algorithm;
+}
+
+export function getKeyType(key) {
+    return requireData(key).type;
+}
+
+export function isKeyExtractable(key) {
+    return requireData(key).extractable;
+}
+
+export function hasKeyUsage(key, usage) {
+    const { usages } = requireData(key);
+
+    // includes() and for...of would hand the array to a program that has replaced them, which
+    // could then add usages to the key.
+    for (let i = 0; i < usages.length; i++) {
+        if (usages[i] === usage) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+export function copyKeyUsages(key) {
+    return core.structuredClone(requireData(key).usages);
 }
 
 export function createCryptoKey(type, extractable, algorithm, usages, keyData) {

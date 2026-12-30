@@ -1,4 +1,6 @@
-import { createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData } from './crypto-key.js';
+import {
+    copyKeyUsages, createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData, hasKeyUsage, isKeyExtractable,
+} from './crypto-key.js';
 import {
     digestAlgorithms, nativeHmacSign, normalizeHashAlgorithm, toUnsignedLong, clearSpareBits,
     hashBlockSizes, randomBytes, toUint8Array, base64urlEncode, base64urlDecode,
@@ -28,7 +30,7 @@ export function hmacSign(algorithm, key, data) {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
-    if (!key.usages.includes('sign')) {
+    if (!hasKeyUsage(key, 'sign')) {
         return Promise.reject(new DOMException('Key does not support the "sign" operation', 'InvalidAccessError'));
     }
 
@@ -53,7 +55,7 @@ export function hmacVerify(algorithm, key, signature, data) {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
-    if (!key.usages.includes('verify')) {
+    if (!hasKeyUsage(key, 'verify')) {
         return Promise.reject(new DOMException('Key does not support the "verify" operation', 'InvalidAccessError'));
     }
 
@@ -180,7 +182,7 @@ export function hmacExportKey(format, key) {
         throw new DOMException(`Unsupported export format: ${format}`, 'NotSupportedError');
     }
 
-    if (!key.extractable) {
+    if (!isKeyExtractable(key)) {
         throw new DOMException('Key is not extractable', 'InvalidAccessError');
     }
 
@@ -189,8 +191,8 @@ export function hmacExportKey(format, key) {
             kty: 'oct',
             k: base64urlEncode(getKeyData(key)),
             alg: hmacJwkAlg[getKeyAlgorithm(key).hash.name],
-            ext: key.extractable,
-            key_ops: [ ...key.usages ],
+            ext: isKeyExtractable(key),
+            key_ops: copyKeyUsages(key),
         };
     }
 

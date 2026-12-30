@@ -1,4 +1,6 @@
-import { createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData } from './crypto-key.js';
+import {
+    copyKeyUsages, createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData, getKeyType, hasKeyUsage, isKeyExtractable,
+} from './crypto-key.js';
 import {
     nativeEd25519GenerateKey,
     nativeEd25519Sign,
@@ -53,7 +55,7 @@ export function ed25519Sign(algorithm, key, data) {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (key.type !== 'private') {
+    if (getKeyType(key) !== 'private') {
         return Promise.reject(new DOMException('Key must be a private key', 'InvalidAccessError'));
     }
 
@@ -61,7 +63,7 @@ export function ed25519Sign(algorithm, key, data) {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
-    if (!key.usages.includes('sign')) {
+    if (!hasKeyUsage(key, 'sign')) {
         return Promise.reject(new DOMException('Key does not support the "sign" operation', 'InvalidAccessError'));
     }
 
@@ -91,7 +93,7 @@ export function ed25519Verify(algorithm, key, signature, data) {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (key.type !== 'public') {
+    if (getKeyType(key) !== 'public') {
         return Promise.reject(new DOMException('Key must be a public key', 'InvalidAccessError'));
     }
 
@@ -99,7 +101,7 @@ export function ed25519Verify(algorithm, key, signature, data) {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
-    if (!key.usages.includes('verify')) {
+    if (!hasKeyUsage(key, 'verify')) {
         return Promise.reject(new DOMException('Key does not support the "verify" operation', 'InvalidAccessError'));
     }
 
@@ -239,12 +241,12 @@ export function ed25519ImportKey(format, keyData, algorithm, extractable, keyUsa
 }
 
 export function ed25519ExportKey(format, key) {
-    if (!key.extractable) {
+    if (!isKeyExtractable(key)) {
         throw new DOMException('Key is not extractable', 'InvalidAccessError');
     }
 
     if (format === 'raw') {
-        if (key.type === 'private') {
+        if (getKeyType(key) === 'private') {
             throw new DOMException('Cannot export private key in raw format', 'InvalidAccessError');
         }
 
@@ -252,7 +254,7 @@ export function ed25519ExportKey(format, key) {
     }
 
     if (format === 'spki') {
-        if (key.type !== 'public') {
+        if (getKeyType(key) !== 'public') {
             throw new DOMException('Cannot export private key as spki', 'InvalidAccessError');
         }
 
@@ -265,7 +267,7 @@ export function ed25519ExportKey(format, key) {
     }
 
     if (format === 'pkcs8') {
-        if (key.type !== 'private') {
+        if (getKeyType(key) !== 'private') {
             throw new DOMException('Cannot export public key as pkcs8', 'InvalidAccessError');
         }
 
@@ -280,7 +282,7 @@ export function ed25519ExportKey(format, key) {
     if (format === 'jwk') {
         let pubBytes;
 
-        if (key.type === 'private') {
+        if (getKeyType(key) === 'private') {
             pubBytes = nativeEd25519GetPublicKey(getKeyData(key));
         } else {
             pubBytes = getKeyData(key);
@@ -290,11 +292,11 @@ export function ed25519ExportKey(format, key) {
             kty: 'OKP',
             crv: 'Ed25519',
             x: base64urlEncode(pubBytes),
-            ext: key.extractable,
-            key_ops: [ ...key.usages ],
+            ext: isKeyExtractable(key),
+            key_ops: copyKeyUsages(key),
         };
 
-        if (key.type === 'private') {
+        if (getKeyType(key) === 'private') {
             jwk.d = base64urlEncode(getKeyData(key));
         }
 

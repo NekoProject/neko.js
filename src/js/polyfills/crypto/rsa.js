@@ -1,4 +1,6 @@
-import { createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData } from './crypto-key.js';
+import {
+    copyKeyUsages, createCryptoKey, CryptoKey, getKeyAlgorithm, getKeyData, getKeyType, hasKeyUsage, isKeyExtractable,
+} from './crypto-key.js';
 import {
     digestAlgorithms,
     nativeRsaGenerateKey,
@@ -70,7 +72,7 @@ export function rsaOaepEncrypt(algorithm, key, data, requiredUsage = 'encrypt') 
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (key.type !== 'public') {
+    if (getKeyType(key) !== 'public') {
         return Promise.reject(new DOMException('Key must be a public key', 'InvalidAccessError'));
     }
 
@@ -78,7 +80,7 @@ export function rsaOaepEncrypt(algorithm, key, data, requiredUsage = 'encrypt') 
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
-    if (!key.usages.includes(requiredUsage)) {
+    if (!hasKeyUsage(key, requiredUsage)) {
         return Promise.reject(new DOMException(
             `Key does not support the "${requiredUsage}" operation`, 'InvalidAccessError'));
     }
@@ -112,7 +114,7 @@ export function rsaOaepDecrypt(algorithm, key, data, requiredUsage = 'decrypt') 
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (key.type !== 'private') {
+    if (getKeyType(key) !== 'private') {
         return Promise.reject(new DOMException('Key must be a private key', 'InvalidAccessError'));
     }
 
@@ -120,7 +122,7 @@ export function rsaOaepDecrypt(algorithm, key, data, requiredUsage = 'decrypt') 
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
-    if (!key.usages.includes(requiredUsage)) {
+    if (!hasKeyUsage(key, requiredUsage)) {
         return Promise.reject(new DOMException(
             `Key does not support the "${requiredUsage}" operation`, 'InvalidAccessError'));
     }
@@ -154,7 +156,7 @@ export function rsaSign(algorithm, key, data) {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (key.type !== 'private') {
+    if (getKeyType(key) !== 'private') {
         return Promise.reject(new DOMException('Key must be a private key', 'InvalidAccessError'));
     }
 
@@ -164,7 +166,7 @@ export function rsaSign(algorithm, key, data) {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
-    if (!key.usages.includes('sign')) {
+    if (!hasKeyUsage(key, 'sign')) {
         return Promise.reject(new DOMException('Key does not support the "sign" operation', 'InvalidAccessError'));
     }
 
@@ -200,7 +202,7 @@ export function rsaVerify(algorithm, key, signature, data) {
         return Promise.reject(new TypeError('key must be a CryptoKey'));
     }
 
-    if (key.type !== 'public') {
+    if (getKeyType(key) !== 'public') {
         return Promise.reject(new DOMException('Key must be a public key', 'InvalidAccessError'));
     }
 
@@ -210,7 +212,7 @@ export function rsaVerify(algorithm, key, signature, data) {
         return Promise.reject(new DOMException('Key algorithm mismatch', 'InvalidAccessError'));
     }
 
-    if (!key.usages.includes('verify')) {
+    if (!hasKeyUsage(key, 'verify')) {
         return Promise.reject(new DOMException('Key does not support the "verify" operation', 'InvalidAccessError'));
     }
 
@@ -358,12 +360,12 @@ export function rsaImportKey(format, keyData, algorithm, extractable, keyUsages)
 }
 
 export function rsaExportKey(format, key) {
-    if (!key.extractable) {
+    if (!isKeyExtractable(key)) {
         throw new DOMException('Key is not extractable', 'InvalidAccessError');
     }
 
     if (format === 'jwk') {
-        const isPrivate = key.type === 'private';
+        const isPrivate = getKeyType(key) === 'private';
         const components = nativeRsaExportJwk(getKeyData(key), isPrivate);
         const hashName = getKeyAlgorithm(key).hash.name;
 
@@ -372,8 +374,8 @@ export function rsaExportKey(format, key) {
             n: base64urlEncode(components.n),
             e: base64urlEncode(components.e),
             alg: rsaJwkAlg(getKeyAlgorithm(key).name, hashName),
-            ext: key.extractable,
-            key_ops: [ ...key.usages ],
+            ext: isKeyExtractable(key),
+            key_ops: copyKeyUsages(key),
         };
 
         if (isPrivate) {
@@ -388,11 +390,11 @@ export function rsaExportKey(format, key) {
         return jwk;
     }
 
-    if (key.type === 'public') {
+    if (getKeyType(key) === 'public') {
         if (format !== 'spki') {
             throw new DOMException(`Unsupported export format for public key: ${format}`, 'NotSupportedError');
         }
-    } else if (key.type === 'private') {
+    } else if (getKeyType(key) === 'private') {
         if (format !== 'pkcs8') {
             throw new DOMException(`Unsupported export format for private key: ${format}`, 'NotSupportedError');
         }

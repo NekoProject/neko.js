@@ -174,6 +174,8 @@ const text = await new Response(stdout).text();
 
 As in Node.js, changing the object that `key.algorithm` returns does not change the key. In txiki.js, a key signs with SHA-512 after `key.algorithm.hash.name = 'SHA-512'`. Generate or import the key with the hash you need.
 
+As in Node.js, properties that your program defines on a key don't change what the key can do. In txiki.js, a key that is not extractable can be exported after `Object.defineProperty(key, 'extractable', { value: true })`, and with `usages` it gets more usages. Generate or import the key with `extractable` set to `true` and the usages you need.
+
 As in Node.js, a secret or private key needs at least one usage. Without one, `importKey()`, `generateKey()`, `deriveKey()` and `unwrapKey()` fail with a `SyntaxError`. In txiki.js you get a key that can only be exported. If that is all you need, for example to convert a private key from PKCS#8 to JWK, pass any usage that the algorithm has for this type of key, such as `['sign']` for a private ECDSA key.
 
 When `generateKey()` makes a pair, one of the usages must be for the private key: `['verify']` alone fails, `['sign']` works. The usages of a public key can be empty.
