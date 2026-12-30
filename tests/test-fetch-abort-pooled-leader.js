@@ -13,7 +13,16 @@ const followers = [ '/f1', '/f2', '/f3' ];
 // The leader is aborted before its connection is up, and during the handshake.
 for (const midHandshake of [ false, true ]) {
     const what = midHandshake ? 'abort during the handshake' : 'abort at once';
-    const { base, state, close } = await startHeldHandshakeServer();
+    const { promise: allArrived, resolve: onAllArrived } = Promise.withResolvers();
+    // An answered request leaves its connection to the next one. If that happens before all
+    // of them looked for one, as it does where the clock is coarse (Windows), they need fewer.
+    const { base, state, close } = await startHeldHandshakeServer([ 'http/1.1' ], () => {
+        if (state.paths.length === followers.length) {
+            onAllArrived();
+        }
+
+        return allArrived;
+    });
     const ac = new AbortController();
     const leader = settle(fetch(`${base}/leader`, { allowInsecure: true, signal: ac.signal }));
     const others = followers.map(p => settle(fetch(base + p, { allowInsecure: true })));
