@@ -524,6 +524,7 @@ Some programs that work in txiki.js throw an error, as they do in Node.js:
 - A string that is not an integer, for example `'abc'`, throws a `SyntaxError` if the type is `i64`. In txiki.js an exported function gets 0 for `'abc'`.
 - An exported function throws a `TypeError` if you leave out an argument of type `funcref`.
 - An exported function throws a `TypeError` if it takes or returns a `v128`, which has no counterpart in JavaScript. txiki.js runs the function if you leave out such an argument, and returns `undefined` for a result of that type.
+- Reading the `value` of a `v128` global that a module exports throws a `TypeError`, and so does `valueOf()`. In txiki.js you get `undefined`.
 - A call throws the error if the result of an imported function cannot be converted to the declared type, for example a `BigInt` for an `i32`, or `undefined` for an `i64`. txiki.js continues with 0 or `NaN`.
 - A call throws a `TypeError` if an imported function returns a number for an `i64`. Return a `BigInt` instead, for example `5n` or `BigInt(Date.now())`. txiki.js takes the number, but keeps only its lower 32 bits: `2 ** 32 + 3` becomes 3.
 - A call throws a `TypeError` if the module declares several results for an imported function and the function does not return an array, or another iterable, of exactly that many values. In txiki.js the module gets the return value as the first result, and arbitrary values for the others.

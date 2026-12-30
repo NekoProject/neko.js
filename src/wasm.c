@@ -3176,7 +3176,7 @@ static JSValue tjs_wasm_getglobal(JSContext *ctx, JSValue this_val, int argc, JS
             return tjs__wasm_funcref_to_js(ctx, ref);
         }
         case VALUE_TYPE_V128:
-            return JS_UNDEFINED;
+            return JS_ThrowTypeError(ctx, "JS cannot read the value of a v128 global");
         default: {
             wasm_val_t val = { .kind = tjs__wasm_value_type(g->global->type)->kind };
             memcpy(&val.of, data, wasm_value_type_size(g->global->type));
