@@ -443,9 +443,10 @@ static bool httpclient_method_expects_body(const char *method) {
  *    CLIENT_CONNECTION_ERROR instead, and is not retried. Nor are those made at
  *    the same time as one whose connect timed out: they had as long as it, and
  *    lws tells them the same. When it was us who closed the connection (abort,
- *    timeout), an h3 connection ends, or QUIC does not come up, lws has those
- *    queued look for another to share, and they are not told. So it does with
- *    those that came long after one whose connect timed out.
+ *    timeout), an h2 connection that was up or an h3 one ends, or QUIC does not
+ *    come up, lws has those queued look for another to share, and they are not
+ *    told. So it does with those that came long after one whose connect timed
+ *    out.
  *
  * 2. An h1 keep-alive server may close an idle connection right after a
  *    response (its idle timeout), racing the next request lws puts on it: the
@@ -472,9 +473,9 @@ static bool httpclient_should_retry(TJSHttpClient *h, enum lws_callback_reasons 
 
 /* The one failure that says the server has not processed the request, nor will:
  * REFUSED_STREAM (RFC 9113 §8.7), H3_REQUEST_REJECTED (RFC 9114 §4.1.1), a
- * GOAWAY that leaves the request out, or an h3 connection closed before the
- * server's side of the handshake was done. After any other it may have been
- * carried out. */
+ * GOAWAY that leaves the request out, an h2 connection closed before any of the
+ * request was sent, or an h3 one closed before the server's side of the
+ * handshake was done. After any other it may have been carried out. */
 static bool httpclient_refused(TJSHttpClient *h, struct lws *wsi) {
     return !h->got_response && lws_h2_get_peer_rst_status(wsi) == H2_ERR_REFUSED_STREAM;
 }

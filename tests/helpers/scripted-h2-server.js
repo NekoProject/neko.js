@@ -11,6 +11,7 @@
 //   ended     whether that was all of it
 // onHeaders(req) is called when only its headers are there.
 // onReset() is called when the client has reset a stream.
+// onConnect(conn) is called for a new connection: the bytes it returns go in one write with the SETTINGS.
 // onPing() is called for a PING of the client: the bytes it returns go in one write with the answer.
 // credit: false keeps the server from ever extending the client's send window.
 // maxStreams: how many streams the client may have open at once.
@@ -76,7 +77,7 @@ export const indexedName = (i, value) => [ 0x40 | i, ...string(value) ];
 export const headers = (sid, fields, end = false, code = 200) => frame(HEADERS, END_HEADERS | (end ? END_STREAM : 0), sid,
     new Uint8Array([ ...code ? [ 0x08, ...string(String(code)) ] : [], ...fields.flat() ]));
 
-export async function createScriptedH2Server({ onHeaders, onRequest, onReset, onPing, credit = true, maxStreams, answerPings = true }) {
+export async function createScriptedH2Server({ onConnect, onHeaders, onRequest, onReset, onPing, credit = true, maxStreams, answerPings = true }) {
     const server = await neko.listen('tls', '127.0.0.1', 0, { cert, key, alpn: [ 'h2' ] });
     const { readable, localPort } = await server.opened;
     const sockets = [];
@@ -103,9 +104,11 @@ export async function createScriptedH2Server({ onHeaders, onRequest, onReset, on
         let buf = new Uint8Array(0);
         let skip = PREFACE_LEN;
 
-        conn.send(frame(SETTINGS, 0, 0, maxStreams === undefined
+        const settings = frame(SETTINGS, 0, 0, maxStreams === undefined
             ? undefined
-            : new Uint8Array([ 0, MAX_CONCURRENT_STREAMS, ...u32(maxStreams) ])));
+            : new Uint8Array([ 0, MAX_CONCURRENT_STREAMS, ...u32(maxStreams) ]));
+
+        conn.send(new Uint8Array([ ...settings, ...onConnect?.(conn) ?? [] ]));
 
         while (true) {
             const { value, done } = await reader.read();
