@@ -55,6 +55,8 @@ If a server does not accept a new connection within 10 seconds, the request fail
 
 A proxy may take longer to connect to the server: an HTTP proxy has 300 seconds, as in Node.js, and a SOCKS5 proxy has 15. To give up earlier, pass `signal: AbortSignal.timeout(ms)` to `fetch`.
 
+While there is no connection to an HTTPS server yet, other requests to it wait for the first one to connect, as in Node.js 26: if the server speaks HTTP/2, they can share that connection. If it times out, the requests made at the same time fail with it, and those made later share a new connection.
+
 Each connection takes a file descriptor. When it starts, neko raises the soft limit on them (`ulimit -Sn`) to the hard limit, as Node.js does. Programs started with `neko.spawn()` inherit the raised limit.
 
 Each [Worker](https://developer.mozilla.org/en-US/docs/Web/API/Worker) has its own connections.
