@@ -548,6 +548,8 @@ Some programs that work in txiki.js throw an error, as they do in Node.js:
 
 With `returnOnExit: false`, a WASI module that calls `proc_exit()` ends the process, or the Worker that it runs in, whichever of its functions you called. In txiki.js only `wasi.start()` does that, and any other exported function throws a `RuntimeError`.
 
+Without that option, `wasi.start()` returns the exit code. This also works if the module calls a JavaScript function that calls the module again, and `proc_exit()` is called there. In txiki.js, `wasi.start()` throws a `RuntimeError` in that case.
+
 `memory.buffer` cannot be transferred. `transfer()` throws a `TypeError`, and `structuredClone()` and `postMessage()` throw a `DataCloneError`. Byte streams transfer the views you give them, so you cannot read from one into the memory directly. Read into another buffer and copy the data:
 
 ```js

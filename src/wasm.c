@@ -1067,8 +1067,15 @@ static void tjs__wasm_leave(JSContext *ctx, TJSWasmInstance *i, WASMModuleInstan
     tjs__wasm_end_call(ctx);
 }
 
+/* Whether the call that has just failed did so because the module called proc_exit(). */
+static bool tjs__wasi_has_exited(TJSWasmInstance *i) {
+    const char *exception = wasm_runtime_get_exception(i->module_inst);
+    /* All of it: the name of an import can be in the message of another exception. */
+    return exception && strcmp(exception, "Exception: " TJS__WASI_EXIT) == 0;
+}
+
 /* Throw what made a call of the instance fail: what an imported JS function threw,
- * or else WAMR's own exception. */
+ * or else WAMR's own exception. That one has the exit code if it stands for proc_exit(). */
 static JSValue tjs__wasm_throw(JSContext *ctx, TJSWasmInstance *i, const char *fallback) {
     TJSWasmState *state = tjs__wasm_state(ctx);
 
@@ -1086,9 +1093,18 @@ static JSValue tjs__wasm_throw(JSContext *ctx, TJSWasmInstance *i, const char *f
 
     const char *exception = wasm_runtime_get_exception(i->module_inst);
     /* Use the exception string before clearing, since clear zeroes the buffer */
-    JSValue err = tjs_throw_wasm_error(ctx, "RuntimeError", exception ? exception : fallback);
+    tjs_throw_wasm_error(ctx, "RuntimeError", exception ? exception : fallback);
+    if (tjs__wasi_has_exited(i)) {
+        JSValue err = JS_GetException(ctx);
+        JS_DefinePropertyValueStr(ctx,
+                                  err,
+                                  "wasiExitCode",
+                                  JS_NewUint32(ctx, state->wasi_exit_code),
+                                  JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+        JS_Throw(ctx, err);
+    }
     wasm_runtime_clear_exception(i->module_inst);
-    return err;
+    return JS_EXCEPTION;
 }
 
 static bool tjs__js_to_wasm_val(JSContext *ctx, JSValue jsval, wasm_valkind_t type, wasm_val_t *val) {
@@ -1844,11 +1860,8 @@ static JSValue tjs__wasm_result_to_js(JSContext *ctx, wasm_valkind_t type, const
     }
 }
 
-/* Whether the call that has just failed did so because the module called proc_exit(). */
 static bool tjs__wasi_take_exit_code(TJSWasmInstance *i, uint32_t *p_code) {
-    const char *exception = wasm_runtime_get_exception(i->module_inst);
-    /* All of it: the name of an import can be in the message of another exception. */
-    if (!exception || strcmp(exception, "Exception: " TJS__WASI_EXIT) != 0) {
+    if (!tjs__wasi_has_exited(i)) {
         return false;
     }
 

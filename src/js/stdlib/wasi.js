@@ -133,7 +133,17 @@ export class WASI {
 
         this.#started = true;
 
-        const code = wasm.runWasiStart(nativeInstance);
+        let code;
+
+        try {
+            code = wasm.runWasiStart(nativeInstance);
+        } catch (e) {
+            code = core.wasiExitCodes.get(e);
+
+            if (code === undefined) {
+                throw e;
+            }
+        }
 
         if (this.#options.returnOnExit) {
             return code;

@@ -111,6 +111,11 @@ declare module 'neko:wasi' {
          * return). When `returnOnExit` is `false`, the process is terminated
          * with that code and this function does not return.
          *
+         * If `_start` calls a JS function that calls the module again,
+         * `proc_exit()` throws a `WebAssembly.RuntimeError` there. Let it pass,
+         * and this function returns the exit code. If you catch it, the module
+         * goes on after the call of your function.
+         *
          * Throws a `TypeError` if the module has no `_start`, also exports
          * `_initialize`, or does not export its memory as `memory`. Throws an
          * `Error` if the instance uses functions of another `WASI` object.
