@@ -282,6 +282,15 @@ function resolveGlobalImport(value, { type, mutable }, where) {
     return value;
 }
 
+// WebIDL converts the arguments before anything else happens, so a module that imports nothing
+// is no exception.
+function checkImportObject(importObject, where) {
+    if (importObject === null ||
+        (importObject !== undefined && typeof importObject !== 'object' && typeof importObject !== 'function')) {
+        throw new TypeError(`${where}: Argument 1 must be an object`);
+    }
+}
+
 /* Import support limitations:
  * - externref/funcref params and returns in imported functions are not
  *   supported due to WAMR bugs in invoke_native_raw for externref.
@@ -305,9 +314,7 @@ class Instance {
 
         const nativeModule = getNativeModule(module);
 
-        if (importObject === null) {
-            throw new TypeError('WebAssembly.Instance(): Argument 1 must be an object');
-        }
+        checkImportObject(importObject, 'WebAssembly.Instance()');
 
         // Validate and collect imports from importObject
         const moduleImports = Module.imports(module);
@@ -882,6 +889,9 @@ class WebAssembly {
     }
 
     async instantiate(src, importObject) {
+        // Before compiling, so that it is this error for bytes that aren't a module, too.
+        checkImportObject(importObject, 'WebAssembly.instantiate()');
+
         if (isModule(src)) {
             return new Instance(src, importObject);
         }
@@ -919,6 +929,9 @@ class WebAssembly {
     }
 
     async instantiateStreaming(source, importObject) {
+        // Before waiting for the source, which may take long or never come.
+        checkImportObject(importObject, 'WebAssembly.instantiateStreaming()');
+
         const module = await this.compileStreaming(source);
         const instance = new Instance(module, importObject);
 

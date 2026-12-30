@@ -531,6 +531,7 @@ Some programs that work in txiki.js throw an error, as they do in Node.js:
 - `table.get()` and `table.set()` throw a `TypeError` for an index that is not a number from 0 to 4294967295. txiki.js reads 4294967296 as 0.
 - `new WebAssembly.Table()` throws a `RangeError` if `initial` is more than 10,000,000.
 - `new WebAssembly.Module()`, `WebAssembly.compile()` and `WebAssembly.instantiate()` throw a `TypeError` for a `SharedArrayBuffer`. Pass a typed array on it instead, for example `new Uint8Array(buffer)`.
+- `new WebAssembly.Instance()`, `WebAssembly.instantiate()` and `WebAssembly.instantiateStreaming()` throw a `TypeError` if the import object is not an object, for example a number or a string. txiki.js ignores such a value if the module imports nothing. You can still leave the import object out, or pass `undefined`.
 - `WebAssembly.validate()` throws a `TypeError` for anything but an `ArrayBuffer` or a typed array. txiki.js returns `false`.
 - Compiling a buffer that is empty or detached throws a `CompileError`, and not a `TypeError`.
 - An exported function throws a `TypeError` if you pass a number for an `i64` or leave out the argument. Pass a `BigInt` instead, for example `5n` or `BigInt(Date.now())`. txiki.js takes the number, but keeps only its lower 32 bits: `2 ** 32 + 3` becomes 3. An argument that you leave out is 0 there.
