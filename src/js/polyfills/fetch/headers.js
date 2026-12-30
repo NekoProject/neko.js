@@ -158,8 +158,25 @@ export function isValidHeaderName(name) {
     return /^[a-z0-9\-#$%&'*+.^_`|~!]+$/i.test(name);
 }
 
+const kWhitespace = '\t\n\r ';
+
+// Not a regular expression: /[\t\n\r ]+$/ scans a run of spaces inside the value again from each one,
+// which takes seconds for the thousands of them that a client can send to neko.serve.
 export function trimHeaderValue(value) {
-    return String(value).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+    value = String(value);
+
+    let start = 0;
+    let end = value.length;
+
+    while (start < end && kWhitespace.includes(value[start])) {
+        start++;
+    }
+
+    while (end > start && kWhitespace.includes(value[end - 1])) {
+        end--;
+    }
+
+    return value.slice(start, end);
 }
 
 // A CR or LF left inside a value would end the header line on the wire and
