@@ -607,7 +607,8 @@ class Global {
         } else if (type === 'externref') {
             initialValue = undefined;
         } else if (type === 'funcref') {
-            initialValue = null;
+            // As in a Table's methods: a missing value is null, but undefined is an error.
+            initialValue = arguments.length > 1 ? undefined : null;
         } else {
             initialValue = 0;
         }

@@ -5,7 +5,7 @@
 import assert from 'tjs:assert';
 import data from './wasm/funcref-global.wasm' with { type: 'bytes' };
 
-// null and the default are accepted.
+// null and the default are accepted. An explicit undefined is not the default, see below.
 assert.eq(new WebAssembly.Global({ value: 'funcref' }).value, null, 'funcref global defaults to null');
 assert.eq(new WebAssembly.Global({ value: 'funcref' }, null).value, null, 'funcref global accepts null');
 
@@ -17,7 +17,7 @@ assert.ok(g.value === fn, 'funcref global accepts a WebAssembly function');
 assert.eq(g.value(), 42, 'and it is callable');
 
 // Non-null, non-function values are rejected at construction.
-for (const bad of [ 42, 'x', {}, true ]) {
+for (const bad of [ undefined, 42, 'x', {}, true ]) {
     try {
         new WebAssembly.Global({ value: 'funcref' }, bad);
         assert.ok(false, `constructing a funcref global with ${typeof bad} should throw`);

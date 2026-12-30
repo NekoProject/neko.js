@@ -537,6 +537,7 @@ Some programs that work in txiki.js throw an error, as they do in Node.js:
 - Compiling a buffer that is empty or detached throws a `CompileError`, and not a `TypeError`.
 - An exported function throws a `TypeError` if you pass a number for an `i64` or leave out the argument. Pass a `BigInt` instead, for example `5n` or `BigInt(Date.now())`. txiki.js takes the number, but keeps only its lower 32 bits: `2 ** 32 + 3` becomes 3. An argument that you leave out is 0 there.
 - `new WebAssembly.Global()` and setting `value` throw a `TypeError` if the type is `i64` and the value is a number. Use a `BigInt` here, too.
+- `new WebAssembly.Global()` throws a `TypeError` if the type is `funcref` and you pass `undefined` as the value. Leave the value out or pass `null` instead.
 - A string that is not an integer, for example `'abc'`, throws a `SyntaxError` if the type is `i64`. In txiki.js an exported function gets 0 for `'abc'`.
 - An exported function throws a `TypeError` if you leave out an argument of type `funcref`.
 - An exported function throws a `TypeError` if it takes or returns a `v128`, which has no counterpart in JavaScript. txiki.js runs the function if you leave out such an argument, and returns `undefined` for a result of that type.
