@@ -405,6 +405,11 @@ target_include_directories(vmlib PUBLIC ${WAMR_ROOT_DIR}/core/iwasm/include)
 # The limit of the WebAssembly JS API. WAMR lowers the maximum that a module declares
 # for a table to this, by default to 1024.
 target_compile_definitions(vmlib PUBLIC WASM_TABLE_MAX_SIZE=10000000)
+# What WAMR keeps free of the native stack when it checks it, by default 3 KB, and 1 KB on Windows.
+# It has to be enough for all that runs until the next check: a WASI function (8 KB), or the
+# interpreter, whose frame has over 16 KB if clang compiles it with SIMD, and up to 76 KB if it
+# isn't optimized.
+target_compile_definitions(vmlib PUBLIC WASM_STACK_GUARD_SIZE=$<IF:$<CONFIG:Debug>,262144,65536>)
 if(WIN32)
     target_link_libraries(vmlib PUBLIC ntdll)
 endif()
