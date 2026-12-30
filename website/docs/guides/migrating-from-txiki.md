@@ -565,6 +565,7 @@ new Uint8Array(memory.buffer).set(value, offset);
 ## Command line
 
 - `neko compile` doesn't replace a file that neko didn't make, unless you name it: `neko compile server.js` fails if there is a file called `server`. Pass the name of the output, `neko compile server.js server`. The source file is never replaced.
+- In `neko eval` and in code from stdin, relative imports start from the directory that `neko` was started in, as in Node.js. In txiki.js, they start from the directory that is current when the import runs, so they change after `tjs.chdir()`.
 - `neko test` fails if `NEKO_TEST_CONCURRENCY` or `TJS_TEST_CONCURRENCY` is not a positive integer. In txiki.js, `0` runs no tests and succeeds.
 
 ## Bundling

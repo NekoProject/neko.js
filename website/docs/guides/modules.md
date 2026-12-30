@@ -20,6 +20,8 @@ File extensions are always required — there is no automatic `.js` resolution o
 
 Symbolic links are resolved, as in Node.js: a file is the same module through every link to it, and its relative imports start from the directory it is really in. This also applies to the program itself, so a link to it can be anywhere.
 
+Code that you pass to `neko eval` or to stdin is in no file. As in Node.js, its relative imports start from the directory that `neko` was started in, even after `neko.chdir()`. In the REPL, they start from the directory that is current when you enter the line.
+
 ## Standard library (`neko:`)
 
 Built-in modules are imported with the `neko:` prefix:

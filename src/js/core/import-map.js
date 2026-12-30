@@ -69,9 +69,12 @@ export function parseImportMap(mapObj, baseDir) {
     const scopes = Object.create(null);
 
     for (const [ scopeKey, scopeMap ] of Object.entries(rawScopes)) {
-        const resolvedKey = resolveValue(scopeKey, baseDir) ?? scopeKey;
+        const resolvedMap = resolveSpecifierMap(scopeMap, baseDir);
 
-        scopes[resolvedKey] = resolveSpecifierMap(scopeMap, baseDir);
+        // The name of a file is absolute, but that of compiled code can be relative, like baseDir.
+        for (const dir of [ baseDir, pathModule.resolve(baseDir ?? '') ]) {
+            scopes[resolveValue(scopeKey, dir) ?? scopeKey] = resolvedMap;
+        }
     }
 
     // As well, not instead: code compiled with a name of its own keeps it.

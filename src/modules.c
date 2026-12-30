@@ -561,35 +561,28 @@ void tjs__normalize_module_name(char *name) {
     }
 }
 
-/* Turns a real path into a name like the given one: code that compile() calls main.js imports
- * modules by relative names too. Frees the path. */
-static char *tjs__real_path_to_name(char *path, const char *like) {
-    if (!path || tjs__path_root_len(like) > 0) {
-        return path;
-    }
-
-    char *cwd = tjs__realpath(".");
-    if (!cwd) {
+/* Writes an absolute path as it looks from an absolute directory. Frees the path. */
+static char *tjs__relative_path(char *path, const char *dir) {
+    if (!path || !dir) {
         tjs__free(path);
         return NULL;
     }
 
     size_t i, common = 0;
-    for (i = 0; cwd[i] && cwd[i] == path[i]; i++) {
-        if (cwd[i] == TJS__PATHSEP) {
+    for (i = 0; dir[i] && dir[i] == path[i]; i++) {
+        if (dir[i] == TJS__PATHSEP) {
             common = i + 1;
         }
     }
 
-    const char *rest = cwd + common;
-    if (!cwd[i] && path[i] == TJS__PATHSEP) {
+    const char *rest = dir + common;
+    if (!dir[i] && path[i] == TJS__PATHSEP) {
         common = i + 1;
         rest = "";
     }
 
     /* From one drive of Windows to another, there is no relative path. */
-    if (common < tjs__path_root_len(cwd)) {
-        tjs__free(cwd);
+    if (common < tjs__path_root_len(dir)) {
         return path;
     }
 
@@ -611,8 +604,20 @@ static char *tjs__real_path_to_name(char *path, const char *like) {
         tjs__normalize_module_name(name);
     }
 
-    tjs__free(cwd);
     tjs__free(path);
+
+    return name;
+}
+
+/* Turns a real path into a name like the given one, which can be relative. Frees the path. */
+static char *tjs__real_path_to_name(char *path, const char *like) {
+    if (!path || tjs__path_root_len(like) > 0) {
+        return path;
+    }
+
+    char *cwd = tjs__realpath(".");
+    char *name = tjs__relative_path(path, cwd);
+    tjs__free(cwd);
 
     return name;
 }
@@ -639,6 +644,42 @@ static void tjs__set_module_name(JSContext *ctx, const char *path, const char *n
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
 
     JS_SetPropertyStr(ctx, qrt->module_names, path, JS_NewString(ctx, name));
+}
+
+/* A file that code with a relative name imports can import that code by such a name again. This
+ * gives the js_malloc'd directory that these names start from, or NULL for any other file. */
+static char *tjs__module_dir(JSContext *ctx, const char *name) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    JSValue value = JS_GetPropertyStr(ctx, qrt->module_dirs, name);
+    const char *dir = JS_IsString(value) ? JS_ToCString(ctx, value) : NULL;
+    char *ret = dir ? js_strdup(ctx, dir) : NULL;
+
+    JS_FreeCString(ctx, dir);
+    JS_FreeValue(ctx, value);
+
+    return ret;
+}
+
+static void tjs__set_module_dir(JSContext *ctx, const char *name, const char *dir) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    char *known = tjs__module_dir(ctx, name);
+
+    if (!known) {
+        JS_SetPropertyStr(ctx, qrt->module_dirs, name, JS_NewString(ctx, dir));
+    }
+    js_free(ctx, known);
+}
+
+static char *tjs__join_name(JSContext *ctx, const char *dir, const char *name) {
+    size_t size = strlen(dir) + 1 + strlen(name) + 1;
+    char *path = js_malloc(ctx, size);
+
+    if (path) {
+        snprintf(path, size, "%s%s%s", dir, TJS__PATHSEP_STR, name);
+        tjs__normalize_module_name(path);
+    }
+
+    return path;
 }
 
 /* Compiled code keeps the name that compile() was given, because its bytecode can run on another
@@ -693,11 +734,75 @@ static bool tjs__can_be_module_name(JSContext *ctx, const char *path) {
     return ret;
 }
 
+/* Files have absolute names, so a relative one means code that compile() was given that name for. */
+static char *tjs__known_relative_name(JSContext *ctx, const char *path) {
+    char *known = tjs__known_module_name(ctx, path);
+
+    if (known && tjs__path_root_len(known) > 0) {
+        js_free(ctx, known);
+        return NULL;
+    }
+
+    return known;
+}
+
+/* The relative name of the compiled code that a path stands for, seen from `dir`, or NULL. */
+static char *tjs__compiled_name(JSContext *ctx, const char *path, const char *dir) {
+    if (tjs__path_root_len(path) == 0) {
+        return tjs__known_relative_name(ctx, path);
+    }
+
+    char *relative = tjs__relative_path(tjs__strdup(path), dir);
+    char *ret = relative ? tjs__known_relative_name(ctx, relative) : NULL;
+    tjs__free(relative);
+
+    return ret;
+}
+
+/* The name of the module that an absolute path stands for, or NULL if there is none. `dir` is as
+ * for tjs__resolve_module_links(). */
+static char *tjs__resolve_path(JSContext *ctx, const char *path, const char *dir) {
+    char *ret = tjs__known_module_name(ctx, path);
+    if (ret) {
+        return ret;
+    }
+
+    char *real = tjs__realpath(path);
+    bool is_file = real != NULL;
+    if (!is_file) {
+        real = tjs__realpath_dirs(path);
+    }
+    if (!real || !tjs__can_be_module_name(ctx, real)) {
+        tjs__free(real);
+        return NULL;
+    }
+
+    /* Compiled code needs no file. */
+    ret = dir ? tjs__compiled_name(ctx, real, dir) : NULL;
+    if (!ret) {
+        ret = tjs__known_module_name(ctx, real);
+    }
+    if (!ret && is_file) {
+        ret = js_strdup(ctx, real);
+        tjs__set_module_name(ctx, real, real);
+    }
+    if (ret && tjs__path_root_len(ret) > 0 && strcmp(ret, path) != 0) {
+        tjs__set_module_name(ctx, path, ret);
+    }
+    tjs__free(real);
+
+    return ret;
+}
+
 /* As in Node.js, the name of a file is its real path: it is the same module through every
  * symbolic link, and its relative imports start from the directory it is really in. Takes a
  * js_malloc'd name that is normalized, and returns it or another one. `base_name` is NULL for the
- * module that a runtime starts with. */
-char *tjs__resolve_module_links(JSContext *ctx, const char *base_name, char *name) {
+ * module that a runtime starts with.
+ *
+ * A relative name starts from `dir`, or from the current directory if that is NULL. With an
+ * absolute name, `dir` is only given if the importer may mean compiled code that has a relative
+ * name: see tjs__module_dir(). */
+char *tjs__resolve_module_links(JSContext *ctx, const char *base_name, char *name, const char *dir) {
     size_t len = strlen(name);
 
     /* once.js/ must not load once.js, but not every realpath() refuses it. */
@@ -705,44 +810,46 @@ char *tjs__resolve_module_links(JSContext *ctx, const char *base_name, char *nam
         return name;
     }
 
-    /* The same import has to give the same module again, even if the link has changed. */
-    char *ret = tjs__known_module_name(ctx, name);
+    /* The same import has to give the same module again, even if the link has changed, or the
+     * current directory. */
+    char *ret = dir ? tjs__compiled_name(ctx, name, dir) : tjs__known_module_name(ctx, name);
     if (!ret && base_name) {
         /* The file may be or import the importer, which tjs__add_compiled_module() only gets to
          * know once its imports are loaded. */
         tjs__add_compiled_name(ctx, base_name);
-        ret = tjs__known_module_name(ctx, name);
+        ret = dir ? tjs__compiled_name(ctx, name, dir) : tjs__known_module_name(ctx, name);
     }
     if (ret) {
         js_free(ctx, name);
         return ret;
     }
 
-    char *real = tjs__real_path_to_name(tjs__realpath(name), name);
-    bool is_file = real != NULL;
-    if (!is_file) {
-        real = tjs__real_path_to_name(tjs__realpath_dirs(name), name);
-    }
-    if (!real || !tjs__can_be_module_name(ctx, real)) {
-        tjs__free(real);
+    bool is_relative = tjs__path_root_len(name) == 0;
+    char *cwd = is_relative && !dir ? tjs__realpath(".") : NULL;
+    const char *start = dir ? dir : cwd;
+    if (is_relative && !start) {
         return name;
     }
 
-    /* Compiled code needs no file. */
-    ret = tjs__known_module_name(ctx, real);
-    if (!ret && !is_file) {
-        tjs__free(real);
-        return name;
+    char *path = is_relative ? tjs__join_name(ctx, start, name) : js_strdup(ctx, name);
+    ret = path ? tjs__resolve_path(ctx, path, start) : NULL;
+    if (ret && start && tjs__path_root_len(ret) > 0) {
+        tjs__set_module_dir(ctx, ret, start);
     }
-    if (!ret) {
-        ret = js_strdup(ctx, real);
-        tjs__set_module_name(ctx, real, real);
-    }
-    if (ret && strcmp(ret, name) != 0) {
+    if (ret && is_relative) {
         tjs__set_module_name(ctx, name, ret);
     }
+    tjs__free(cwd);
 
-    tjs__free(real);
+    if (!ret && dir) {
+        /* The loader would look for a relative name in the current directory. */
+        ret = path;
+        path = NULL;
+    } else if (!ret) {
+        ret = name;
+        name = NULL;
+    }
+    js_free(ctx, path);
     js_free(ctx, name);
 
     return ret;
@@ -994,6 +1101,27 @@ static char *tjs__resolve_module(JSContext *ctx, const char *base_name, const ch
     return filename;
 }
 
+/* As in Node.js, the imports of code that has no file start from the directory that was current
+ * when this was called, even if the program changes it before they run. */
+JSValue tjs__capture_eval_dir(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+
+    tjs__free(qrt->eval_dir);
+    qrt->eval_dir = tjs__realpath(".");
+    if (qrt->eval_dir && !tjs__can_be_module_name(ctx, qrt->eval_dir)) {
+        tjs__free(qrt->eval_dir);
+        qrt->eval_dir = NULL;
+    }
+
+    return JS_UNDEFINED;
+}
+
+/* The names of code that has no file: of evalScript(), and of eval() and new Function(). The code
+ * from stdin goes through eval(). */
+static bool tjs__is_eval_name(const char *name) {
+    return strcmp(name, "<evalScript>") == 0 || strcmp(name, "<input>") == 0;
+}
+
 char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *name, void *opaque) {
     char *ret = tjs__resolve_module(ctx, base_name, name, opaque);
 
@@ -1006,7 +1134,23 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
         return NULL;
     }
 
-    return ret ? tjs__resolve_module_links(ctx, base_name, ret) : NULL;
+    if (!ret) {
+        return NULL;
+    }
+
+    char *dir = NULL;
+    if (tjs__path_root_len(ret) > 0) {
+        /* An absolute path always means the file, even if compiled code has its name. */
+        dir = name[0] == '.' ? tjs__module_dir(ctx, base_name) : NULL;
+    } else if (tjs__is_eval_name(base_name)) {
+        TJSRuntime *qrt = TJS_GetRuntime(ctx);
+        dir = qrt->eval_dir ? js_strdup(ctx, qrt->eval_dir) : NULL;
+    }
+
+    ret = tjs__resolve_module_links(ctx, base_name, ret, dir);
+    js_free(ctx, dir);
+
+    return ret;
 }
 
 #undef TJS__PATHSEP

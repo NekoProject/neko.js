@@ -447,6 +447,11 @@ static void tjs__bootstrap_core(JSContext *ctx, JSValue ns) {
                               JS_PROP_C_W_E);
     JS_DefinePropertyValueStr(ctx,
                               ns,
+                              "captureEvalDir",
+                              JS_NewCFunction(ctx, tjs__capture_eval_dir, "captureEvalDir", 0),
+                              JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx,
+                              ns,
                               "reportUncaught",
                               JS_NewCFunction(ctx, tjs__js_report_uncaught, "reportUncaught", 1),
                               JS_PROP_C_W_E);
@@ -738,6 +743,7 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
 
     /* loader for ES modules */
     qrt->module_names = JS_NewObjectProto(ctx, JS_NULL);
+    qrt->module_dirs = JS_NewObjectProto(ctx, JS_NULL);
     JS_SetModuleLoaderFunc2(rt, tjs_module_normalizer, tjs_module_loader, tjs_module_attr_checker, qrt);
 
     /* unhandled promise rejection tracker */
@@ -993,9 +999,11 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
 
     tjs__strv_free(qrt->ctx, qrt->preloads);
     tjs__strv_free(qrt->ctx, qrt->import_map);
+    tjs__free(qrt->eval_dir);
 
     /* Destroy the JS engine. */
     JS_FreeValue(qrt->ctx, qrt->module_names);
+    JS_FreeValue(qrt->ctx, qrt->module_dirs);
     JS_FreeValue(qrt->ctx, qrt->uncaught_error);
     JS_FreeValue(qrt->ctx, qrt->reported_error);
     JS_FreeContext(qrt->ctx);
@@ -1637,7 +1645,7 @@ JSValue TJS_EvalModule(JSContext *ctx, const char *filename, bool is_main) {
         name = js_strdup(ctx, filename);
     }
     if (name) {
-        name = tjs__resolve_module_links(ctx, NULL, name);
+        name = tjs__resolve_module_links(ctx, NULL, name, NULL);
     }
     if (!name) {
         return JS_EXCEPTION;

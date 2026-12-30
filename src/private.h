@@ -247,9 +247,16 @@ struct TJSRuntime {
      * the absolute directory of its relative paths, NULL-terminated. Inherited by Workers. */
     char **import_map;
     /* An object that maps a path to the name of the module it stands for: a symbolic link to the
-     * real path, the real path of compiled code to its own name, and each name to itself. An
-     * entry can outlive its module, or be for one that failed to load. */
+     * real path, the real path of compiled code to its own name, a relative path to the real
+     * one, and each name to itself. An entry can outlive its module, or be for one that failed
+     * to load. */
     JSValue module_names;
+    /* For the files that were imported by a relative name: the directory it started from. They
+     * may import compiled code that has a relative name. */
+    JSValue module_dirs;
+    /* Where the relative imports of code without a file start from: see tjs__capture_eval_dir().
+     * NULL if the program is a file, or if this directory can't be part of a module name. */
+    char *eval_dir;
     struct list_head pending_rejections;
     /* Self-pins of all active native handles (TJSHandlePin), so teardown can
      * drop them and let the final GC collect and close the handles. */
@@ -399,9 +406,10 @@ int tjs_module_attr_checker(JSContext *ctx, void *opaque, JSValueConst attribute
 JSModuleDef *tjs_module_loader(JSContext *ctx, const char *module_name, void *opaque, JSValueConst attributes);
 char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *name, void *opaque);
 void tjs__normalize_module_name(char *name);
-char *tjs__resolve_module_links(JSContext *ctx, const char *base_name, char *name);
+char *tjs__resolve_module_links(JSContext *ctx, const char *base_name, char *name, const char *dir);
 void tjs__add_compiled_module(JSContext *ctx, JSValueConst obj);
 JSValue tjs__real_module_name(JSContext *ctx, JSValue this_val, int argc, JSValue *argv);
+JSValue tjs__capture_eval_dir(JSContext *ctx, JSValue this_val, int argc, JSValue *argv);
 bool tjs__is_file_url(const char *s);
 char *tjs__http_url_normalize(const char *url, const char *base);
 bool tjs__http_url_is_downgrade(const char *from, const char *to);

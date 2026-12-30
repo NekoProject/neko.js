@@ -278,6 +278,8 @@ if (isBundled) {
             : [ 'eval', [ options.eval ].flat().at(-1) ];
 
         if (!command) {
+            // Before the preloads, which may change the current directory.
+            core.captureEvalDir();
             await runPreloads(preloads);
 
             if (tjs.stdin.isTerminal) {
@@ -292,6 +294,8 @@ if (isBundled) {
                 throw helpEval;
             }
 
+            // Before the preloads, which may change the current directory.
+            core.captureEvalDir();
             await runPreloads(preloads);
             core.entryName = '<evalScript>';
             await core.evalScript(expr);
