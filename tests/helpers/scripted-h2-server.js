@@ -11,8 +11,10 @@
 //   ended     whether that was all of it
 // onHeaders(req) is called when only its headers are there.
 // onReset() is called when the client has reset a stream.
+// onPing() is called for a PING of the client: the bytes it returns go in one write with the answer.
 // credit: false keeps the server from ever extending the client's send window.
 // maxStreams: how many streams the client may have open at once.
+// answerPings: false keeps the server from ever answering a PING.
 // The state it returns has resets, the streams the client reset, as { sid, error }, and
 // dataAfterEnd, how many DATA frames came for requests that had ended.
 
@@ -26,6 +28,7 @@ const HEADERS = 0x1;
 const RST_STREAM = 0x3;
 const SETTINGS = 0x4;
 const MAX_CONCURRENT_STREAMS = 0x3;
+const PING = 0x6;
 const GOAWAY = 0x7;
 const WINDOW_UPDATE = 0x8;
 const CONTINUATION = 0x9;
@@ -73,7 +76,7 @@ export const indexedName = (i, value) => [ 0x40 | i, ...string(value) ];
 export const headers = (sid, fields, end = false, code = 200) => frame(HEADERS, END_HEADERS | (end ? END_STREAM : 0), sid,
     new Uint8Array([ ...code ? [ 0x08, ...string(String(code)) ] : [], ...fields.flat() ]));
 
-export async function createScriptedH2Server({ onHeaders, onRequest, onReset, credit = true, maxStreams }) {
+export async function createScriptedH2Server({ onHeaders, onRequest, onReset, onPing, credit = true, maxStreams, answerPings = true }) {
     const server = await neko.listen('tls', '127.0.0.1', 0, { cert, key, alpn: [ 'h2' ] });
     const { readable, localPort } = await server.opened;
     const sockets = [];
@@ -140,6 +143,10 @@ export async function createScriptedH2Server({ onHeaders, onRequest, onReset, cr
 
                 if (type === SETTINGS && !(flags & ACK)) {
                     conn.send(frame(SETTINGS, ACK, 0));
+                } else if (type === PING && !(flags & ACK)) {
+                    if (answerPings) {
+                        conn.send(new Uint8Array([ ...frame(PING, ACK, 0, payload), ...onPing?.() ?? [] ]));
+                    }
                 } else if (type === HEADERS || type === CONTINUATION) {
                     if (type === HEADERS) {
                         unfinished = { sid, conn, block: [], frames: 0, ended: !!(flags & END_STREAM), bodyLen: 0 };
