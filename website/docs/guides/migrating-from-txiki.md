@@ -384,6 +384,7 @@ In code that isn't in strict mode, a function in a block is also a variable outs
 - The variable gets the value that the name has in the block when the declaration runs. After `{ x.count = 1; function x() {} }`, `x.count` is `1`. In txiki.js, `x` is a second function outside of the block, and `x.count` is `undefined`.
 - If a block declares two functions with the same name, `x` is the second one. In txiki.js, it is the first.
 - A function that is a branch of an `if` statement is not visible in the condition. After `if (typeof x === 'undefined') function x() {}`, `x` is the function. In txiki.js, it is `undefined`.
+- If the block is in a function, a declaration called `arguments` replaces the arguments object: after `{ function arguments() {} }`, `typeof arguments` is `'function'`. In txiki.js, it is `'object'`.
 - The function stays in its block if a `let`, `const` or `class` with the same name follows in a block around it: `{ { function x() {} } let x; }` doesn't declare `x` outside. In txiki.js, it does.
 
 This also applies to code that a direct `eval()` runs: `let x = 1; eval('{ function x() {} }')` leaves `x` as it is. In txiki.js, it throws a `SyntaxError`.

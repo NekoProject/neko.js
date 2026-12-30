@@ -6,6 +6,9 @@ assigned to that variable when its declaration is evaluated:
   undefined, and `{ x = 1; function x() {} } return x;` the function. Now it is the
   value that `x` has in the block
 - the second of two functions with the same name in a block was not assigned
+- nor was a function called `arguments`: `{ function arguments() {} } return arguments;`
+  returned the arguments object. Only a parameter of that name has this effect now, as
+  for other names
 - a function that is a branch of an `if` statement was in one scope with the
   condition and the other branch: `if (typeof x === 'undefined') function x() {}`
   did nothing, and in `if (0) function x() {} else if (1) function x() {}`, the
@@ -284,7 +287,7 @@ index ec1e028..de3ea0f 100644
          case OP_leave_scope:
              {
                  int scope_idx, scope = get_u16(bc_buf + pos + 1);
-@@ -37194,6 +37259,68 @@ static int add_module_variables(JSContext *ctx, JSFunctionDef *fd)
+@@ -37194,6 +37259,71 @@ static int add_module_variables(JSContext *ctx, JSFunctionDef *fd)
      return 0;
  }
  
@@ -298,8 +301,7 @@ index ec1e028..de3ea0f 100644
 +{
 +    int i, idx;
 +
-+    if (is_parameter_name(ctx, fd, name) ||
-+        (name == JS_ATOM_arguments && fd->has_arguments_binding))
++    if (is_parameter_name(ctx, fd, name))
 +        return false;
 +    for (i = 0; i < fd->var_count; i++) {
 +        JSVarDef *vd = &fd->vars[i];
@@ -342,6 +344,10 @@ index ec1e028..de3ea0f 100644
 +        if (fd->is_global_var) {
 +            if (!find_global_var(fd, name) && !add_global_var(ctx, fd, name))
 +                return -1;
++        } else if (name == JS_ATOM_arguments && fd->has_arguments_binding) {
++            /* like `var arguments`, it is the object until it is assigned */
++            if (add_arguments_var(ctx, fd) < 0)
++                return -1;
 +        } else {
 +            if (find_var(ctx, fd, name) < 0 && add_var(ctx, fd, name) < 0)
 +                return -1;
@@ -353,7 +359,7 @@ index ec1e028..de3ea0f 100644
  /* create a function object from a function definition. The function
     definition is freed. All the child functions are also created. It
     must be done this way to resolve all the variables. */
-@@ -37206,6 +37333,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+@@ -37206,6 +37336,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
      int function_size, byte_code_offset, cpool_offset;
      int closure_var_offset, vardefs_offset;
  
@@ -363,7 +369,7 @@ index ec1e028..de3ea0f 100644
      /* recompute scope linkage */
      for (scope = 0; scope < fd->scope_count; scope++) {
          fd->scopes[scope].first = -1;
-@@ -37637,9 +37767,8 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+@@ -37637,9 +37770,8 @@ static __exception int js_parse_function_decl2(JSParseState *s,
      JSContext *ctx = s->ctx;
      JSFunctionDef *fd = s->cur_func;
      bool is_expr;
@@ -374,7 +380,7 @@ index ec1e028..de3ea0f 100644
  
      is_expr = (func_type != JS_PARSE_FUNC_STATEMENT &&
                 func_type != JS_PARSE_FUNC_VAR);
-@@ -37711,13 +37840,6 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+@@ -37711,13 +37843,6 @@ static __exception int js_parse_function_decl2(JSParseState *s,
      }
  
      if (func_type == JS_PARSE_FUNC_VAR) {
@@ -388,7 +394,7 @@ index ec1e028..de3ea0f 100644
          /* Create the lexical name here so that the function closure
             contains it */
          if (fd->is_eval &&
-@@ -38141,48 +38263,17 @@ done:
+@@ -38141,48 +38266,17 @@ done:
                  }
              }
          } else if (func_type == JS_PARSE_FUNC_VAR) {
