@@ -129,7 +129,7 @@ export async function certificateVerify(side, key, transcript) {
 }
 
 // How many varints the frames without any other content have.
-const VARINTS = { 0x01: 0, 0x10: 1, 0x11: 2, 0x12: 1, 0x13: 1, 0x14: 1, 0x15: 2, 0x16: 1, 0x17: 1, 0x19: 1, 0x1e: 0 };
+const VARINTS = { 0x01: 0, 0x11: 2, 0x13: 1, 0x14: 1, 0x15: 2, 0x16: 1, 0x17: 1, 0x19: 1, 0x1e: 0 };
 
 // The frames that matter here, as [ type, first field, data ], and for a STREAM also its offset.
 export function* parseFrames(data) {
@@ -163,6 +163,8 @@ export function* parseFrames(data) {
             if (type === 0x04) {
                 next();
             }
+        } else if (type === 0x10 || type === 0x12) { // MAX_DATA, MAX_STREAMS of those with two sides
+            yield [ type, next(), none ];
         } else if (type >= 0x08 && type <= 0x0f) { // STREAM
             const id = next();
             const offset = type & 0x04 ? next() : 0;

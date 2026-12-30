@@ -39,13 +39,20 @@ function string(s, bits = 7, first = 0) {
 // A field that is not in the static table of QPACK.
 const literal = (name, value) => bytes(string(name, 3, 0x20), string(value));
 
+// Ends a stream of the client, which claims to have sent `size` bytes on it.
+export const resetStream = (id, size) =>
+    bytes(0x04, varint(id), varint(0x10c /* H3_REQUEST_CANCELLED */), varint(size));
+
+// Data of a stream, which goes on after it.
+export const streamData = (id, offset, data) => bytes(0x0e, varint(id), varint(offset), sized(data));
+
 const PACKET_DATA = 1000;
 
 // What each packet with the request has, the first one also the control stream every client has to
 // open. The fields are literals named by the static table of QPACK, but for :protocol and the
 // headers, which are not in it.
-function requestPackets(port, {
-    method = 'GET', path = '/', authority = `127.0.0.1:${port}`, protocol, headers = [], body = [],
+export function requestPackets(port, {
+    method = 'GET', path = '/', authority = `127.0.0.1:${port}`, protocol, headers = [], body = [], stream: id = 0,
 } = {}) {
     const fields = bytes(0, 0,
         0x5f, 0 /* :method */, string(method),
@@ -61,7 +68,7 @@ function requestPackets(port, {
     for (let at = 0; at < stream.length; at += PACKET_DATA) {
         packets.push(bytes(
             at ? none : bytes(0x0a, 2, 3, 0 /* control stream */, 4, 0 /* no settings */),
-            0x0e /* STREAM with an offset and a length */ | at + PACKET_DATA >= stream.length /* FIN */, 0,
+            0x0e /* STREAM with an offset and a length */ | at + PACKET_DATA >= stream.length /* FIN */, varint(id),
             varint(at), sized(stream.slice(at, at + PACKET_DATA))));
     }
 
@@ -82,6 +89,32 @@ function halfPostPackets({ count, fin = false, finish = false }) {
             fin ? bytes(0x0f /* also with an offset and FIN */, id, varint(last), sized(stream.slice(last))) : none)),
         ...finish ? packets(id => bytes(0x0e, id, varint(last - 2), sized(stream.slice(last - 2)))) : [],
     ];
+}
+
+// The limits in the transport parameters of a server's EncryptedExtensions: for the data on the whole
+// connection, for that on each stream, and for the number of streams.
+function parseLimits(m) {
+    let pos = 6;
+
+    while ((m[pos] << 8 | m[pos + 1]) !== 57 /* quic_transport_parameters */) {
+        pos += 4 + (m[pos + 2] << 8 | m[pos + 3]);
+    }
+
+    const end = pos + 4 + (m[pos + 2] << 8 | m[pos + 3]);
+    const values = {};
+
+    for (pos += 4; pos < end;) {
+        const [ id, sizeAt ] = readVarint(m, pos);
+        const [ size, start ] = readVarint(m, sizeAt);
+
+        pos = start + size;
+
+        if (id === 4 || id === 6 || id === 8) {
+            [ values[id] ] = readVarint(m, start);
+        }
+    }
+
+    return { data: values[4], perStream: values[6], streams: values[8] };
 }
 
 // What the frames (of a stream, or fields of a SETTINGS one) have, as [ type, data ].
@@ -113,10 +146,19 @@ function parseSettings(data) {
  * headers. A path of null leaves out :scheme too, as a CONNECT does. If there are halfPosts, those
  * go first (see halfPostPackets), and nobody looks at their answers.
  *
- * Returns { head, body } of the answer and the { settings } of the server by their ID, with { reset }
- * the error code instead if the server resets the stream, or 'refused' if it closes the
- * connection with a TLS alert. The request goes out right behind the client's half of the handshake,
- * so before the client can know whether the server takes its certificate.
+ * If there are resets, { count, size }, the client first ends so many streams without having sent
+ * anything on them, as one does whose uploads were given up while they waited in its queue. Each takes
+ * `size` bytes of what the server lets the client send. The client keeps to the limits of the server,
+ * and so waits for more where it has to. With `twice` each reset goes out again, as if it got lost.
+ *
+ * before(limits) returns packets of frames that go ahead of all that, whether the limits of the server,
+ * { data, perStream, streams }, allow them or not. The request is on stream 0, or on another `stream`.
+ *
+ * Returns { head, body } of the answer, the { settings } of the server by their ID and its { limits } as
+ * they are in the end, with { reset } the error code instead of an answer if the server resets the
+ * stream, or 'refused' if it closes the connection with a TLS alert. The request goes out right behind
+ * the client's half of the handshake, so before the client can know whether the server takes its
+ * certificate.
  *
  * head is the header block as it came: neko.serve encodes nothing in it, so the names and values that
  * are not in the static table of QPACK can be found in it.
@@ -156,8 +198,48 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
             extension(57, 0x0f, vec(1, scid), ...[ 4, 5, 6, 7 ].map(credit),
                 0x08, vec(1, varint(100)), 0x09, vec(1, varint(100)))));
 
-    let handshake, clientSecret, serverSecret, requestContext, appKeys;
+    let handshake, clientSecret, serverSecret, requestContext, appKeys, limits;
     let nextPacket = 0;
+    let requested = false;
+    let resets = 0;
+
+    const sendFrames = async frames =>
+        send(await seal(appKeys, bytes(0x41, dcid), nextPacket++, frames));
+
+    // Sends the request, or as many of the resets that go first as the server lets it.
+    async function sendRequest() {
+        const { count = 0, size = 0, twice = false } = request?.resets ?? {};
+        let frames = [];
+
+        // the request has a stream, too
+        while (resets < count && resets + 1 < limits.streams && (resets + 1) * size <= limits.data) {
+            const reset = resetStream(4 * ++resets, size);
+
+            frames.push(reset, twice ? reset : none);
+
+            // few packets, as those that the server has no room for would be lost
+            if (frames.length === 50) {
+                await sendFrames(bytes(...frames));
+                frames = [];
+            }
+        }
+
+        if (frames.length) {
+            await sendFrames(bytes(...frames));
+        }
+
+        if (resets < count || requested) {
+            return;
+        }
+
+        requested = true;
+
+        const halfPosts = request?.halfPosts ? halfPostPackets(request.halfPosts) : [];
+
+        for (const packet of [ ...halfPosts, ...requestPackets(port, request) ]) {
+            await sendFrames(packet);
+        }
+    }
 
     async function onMessage(m) {
         if (m[0] === 2 /* ServerHello */) {
@@ -203,13 +285,17 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
 
             await send(await seal(await packetKeys(clientSecret), longHeader(HANDSHAKE, dcid, scid, frame), 0, frame));
 
-            const halfPosts = request?.halfPosts ? halfPostPackets(request.halfPosts) : [];
-
-            for (const frames of [ ...halfPosts, ...requestPackets(port, request) ]) {
-                await send(await seal(appKeys, bytes(0x41, dcid), nextPacket++, frames));
+            for (const packet of request?.before?.({ ...limits }) ?? []) {
+                await sendFrames(packet);
             }
+
+            await sendRequest();
         } else if (m[0] !== 4 /* NewSessionTicket */) {
             transcript = bytes(transcript, m);
+
+            if (m[0] === 8 /* EncryptedExtensions */) {
+                limits = parseLimits(m);
+            }
         }
     }
 
@@ -275,6 +361,7 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
     }
 
     const streams = new Map();
+    const requestStream = request?.stream ?? 0;
     let ended = false;
     let reset;
 
@@ -307,11 +394,12 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
             return;
         }
 
-        const text = wanted => parseH3Frames(streams.get(0)?.data ?? none).filter(([ type ]) => type === wanted)
+        const text = wanted => parseH3Frames(streams.get(requestStream)?.data ?? none).filter(([ type ]) => type === wanted)
             .map(([ , data ]) => new TextDecoder().decode(data)).toArray().join('');
 
         return {
             settings: parseSettings(settings),
+            limits,
             ...reset === undefined ? { head: text(1), body: text(0) } : { reset },
         };
     }
@@ -338,7 +426,7 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
                     // Or the server stops after the first few packets of a long answer.
                     const ack = bytes(0x02, varint(pn), 0, 0, varint(pn) /* and all before */);
 
-                    await send(await seal(appKeys, bytes(0x41, dcid), nextPacket++, ack));
+                    await sendFrames(ack);
                 }
 
                 for (const [ frame, first, body, offset ] of parseFrames(frames)) {
@@ -348,9 +436,14 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
                         return 'refused';
                     } else if (frame === 0x1c || frame === 0x1d) {
                         throw new Error(`the server closed the connection with error ${first}`);
-                    } else if (frame === 0x04 && first === 0) {
+                    } else if (frame === 0x04 && first === requestStream) {
                         reset = body;
-                    } else if (frame >= 0x08 && onStream(frame, first, body, offset) && first === 0) {
+                    } else if (frame === 0x10 || frame === 0x12) {
+                        const limit = frame === 0x10 ? 'data' : 'streams';
+
+                        limits[limit] = Math.max(limits[limit], first);
+                        await sendRequest();
+                    } else if (frame >= 0x08 && onStream(frame, first, body, offset) && first === requestStream) {
                         ended = true;
                     }
                 }

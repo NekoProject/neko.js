@@ -10,7 +10,7 @@
     # test262, which git skips (`update = none`), and fails on a normal clone.
     # scripts/sync-nix-deps.sh copies the revisions from git.
     libuv = { url = "github:libuv/libuv/dd9f081cc55a4d83e2a976848d074f28ee5f34eb"; flake = false; };
-    libwebsockets = { url = "github:orz-forks/libwebsockets/dcec444dd75e6cc2fa505e50a8e543b71720c4f3"; flake = false; };
+    libwebsockets = { url = "github:orz-forks/libwebsockets/9f2eb0e7ea82c70983c1dfcbd9ec75186f09e3f4"; flake = false; };
     mbedtls = { url = "github:Mbed-TLS/mbedtls/068ff080b369adfac81509f9b57b2afabaf82dc5"; flake = false; };
     mbedtls-framework = { url = "github:Mbed-TLS/mbedtls-framework/dde0c4a0e448a0552f18817dcea633bb851fd288"; flake = false; };
     mimalloc = { url = "github:microsoft/mimalloc/a5969c54000f44cd45968e830f6482592373cb0e"; flake = false; };
