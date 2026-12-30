@@ -751,7 +751,7 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
 
     qrt->builtins.import_map_resolver = JS_UNDEFINED;
     qrt->builtins.internal_message_pipe = JS_UNDEFINED;
-    qrt->builtins.create_port_func = JS_UNDEFINED;
+    qrt->builtins.create_transferred_func = JS_UNDEFINED;
     qrt->builtins.internal_core = core;
     qrt->builtins.clone_write_func = JS_UNDEFINED;
     qrt->builtins.clone_read_func = JS_UNDEFINED;
@@ -932,8 +932,8 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     qrt->builtins.clone_read_func = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.import_map_resolver);
     qrt->builtins.import_map_resolver = JS_UNDEFINED;
-    JS_FreeValue(qrt->ctx, qrt->builtins.create_port_func);
-    qrt->builtins.create_port_func = JS_UNDEFINED;
+    JS_FreeValue(qrt->ctx, qrt->builtins.create_transferred_func);
+    qrt->builtins.create_transferred_func = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.internal_core);
     qrt->builtins.internal_core = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.internal_message_pipe);
@@ -1473,7 +1473,8 @@ int TJS_Run(TJSRuntime *qrt) {
         do {
             uv__maybe_idle(qrt);
             r = uv_run(&qrt->loop, UV_RUN_DEFAULT);
-        } while (r == 0 && JS_IsJobPending(qrt->rt) && tjs__can_run_callback(qrt));
+        } while (r == 0 && tjs__can_run_callback(qrt) &&
+                 (JS_IsJobPending(qrt->rt) || tjs__channel_ref_pending(&qrt->loop)));
 
         /* Only fire beforeunload for main runtime, not workers. */
         if (qrt->is_worker) {
@@ -1494,7 +1495,7 @@ int TJS_Run(TJSRuntime *qrt) {
         /* preventDefault was called — let the loop deal with any new work
          * the handler may have scheduled. If nothing was scheduled,
          * uv_run will return immediately and we'd spin forever, so guard. */
-        if (!JS_IsJobPending(qrt->rt) && !uv_loop_alive(&qrt->loop)) {
+        if (!JS_IsJobPending(qrt->rt) && !uv_loop_alive(&qrt->loop) && !tjs__channel_ref_pending(&qrt->loop)) {
             break;
         }
     }

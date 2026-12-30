@@ -91,12 +91,21 @@ static void channel_global_init(void) {
     init_list_head(&bc_list);
 }
 
-/* A transferred port carried inside a message: the two mailbox refs that make up
- * the port (the one it receives on and the one it sends to). Reconstructed into a
+/* What a transferred object becomes on delivery; mirrors polyfills/streams.js. */
+enum {
+    TRANSFER_PORT = 0,
+    TRANSFER_READABLE,
+    TRANSFER_WRITABLE,
+    TRANSFER_TRANSFORM, /* made from the next two objects, its sides, and without a port */
+};
+
+/* A transferred object carried inside a message: the two mailbox refs that make up
+ * its port (the one it receives on and the one it sends to). Reconstructed into a
  * fresh port on delivery. */
 typedef struct {
     TJSMailbox *rx; /* receive side */
     TJSMailbox *tx; /* send side (the peer's receive side) */
+    int32_t type;   /* TRANSFER_* */
 } TJSPortRef;
 
 typedef struct TJSChannelMsg {
@@ -162,8 +171,8 @@ static TJSChannelMsg *channel_msg_new(size_t len) {
 
 /* Serialize `value` into a message (does not enqueue it, carries no ports).
  * Runs user code: getters of `value`.
- * `ports` are the MessagePort objects in the transfer list: `value` may contain
- * them, and the receiver must read it with as many objects in the same order.
+ * `ports` are the objects in the transfer list that are not ArrayBuffers: `value` may
+ * contain them, and the receiver must read it with as many objects in the same order.
  * If `local`, the message can only be read and freed by this context, which saves
  * copying the payload.
  * Returns NULL and sets a pending exception on failure (caller reports it). */
@@ -313,6 +322,9 @@ static void mailbox_unref_sender(TJSMailbox *mb);
  * failed to deserialize): close its receive side so the former peer's sends drop,
  * then release both mailbox refs the message carried. */
 static void port_ref_destroy(TJSPortRef *ref) {
+    if (ref->type == TRANSFER_TRANSFORM) {
+        return;
+    }
     mailbox_close(ref->rx);
     mailbox_unref(ref->rx);
     mailbox_unref_sender(ref->tx);
@@ -334,6 +346,7 @@ struct TJSPort {
     TJSMailbox *tx; /* I send here (holds one ref) */
     uv_async_t async;
     TJSPortState state;
+    bool unref;         /* started, but does not keep the loop alive by itself */
     bool listed;        /* only while channel_msg_build_transfer() looks for duplicates */
     JSValue deliver_fn; /* JS (data, ports, kind) -> dispatch */
     JSValue ended_fn;   /* JS () -> the port has ended; undefined on a worker channel */
@@ -411,8 +424,8 @@ static JSValue tjs_new_port_from_ref(JSContext *ctx, TJSPortRef *ref) {
     return obj;
 }
 
-/* Turn the ports carried in `m` into MessagePort objects, consuming them from the
- * message. Returns NULL with an exception pending on failure. */
+/* Turn the ports carried in `m` into the objects that were transferred with them, consuming
+ * them from the message. Returns NULL with an exception pending on failure. */
 static JSValue *channel_msg_adopt_ports(JSContext *ctx, TJSChannelMsg *m) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     int nports = m->nports;
@@ -429,10 +442,19 @@ static JSValue *channel_msg_adopt_ports(JSContext *ctx, TJSChannelMsg *m) {
      * still to be reclaimed with the message. */
     while (m->nports > 0) {
         int i = --m->nports;
-        JSValue handle = tjs_new_port_from_ref(ctx, &m->ports[i]);
-        ports[i] = JS_IsException(handle) ? JS_EXCEPTION
-                                          : JS_Call(ctx, qrt->builtins.create_port_func, JS_UNDEFINED, 1, &handle);
-        JS_FreeValue(ctx, handle);
+        TJSPortRef *ref = &m->ports[i];
+        JSValue type = JS_NewInt32(ctx, ref->type);
+        if (ref->type == TRANSFER_TRANSFORM) {
+            JSValueConst args[] = { type, ports[i + 1], ports[i + 2] };
+            ports[i] = JS_Call(ctx, qrt->builtins.create_transferred_func, JS_UNDEFINED, countof(args), args);
+        } else {
+            JSValue handle = tjs_new_port_from_ref(ctx, ref);
+            JSValueConst args[] = { type, handle };
+            ports[i] = JS_IsException(handle)
+                           ? JS_EXCEPTION
+                           : JS_Call(ctx, qrt->builtins.create_transferred_func, JS_UNDEFINED, countof(args), args);
+            JS_FreeValue(ctx, handle);
+        }
         if (JS_IsException(ports[i])) {
             while (++i < nports) {
                 JS_FreeValue(ctx, ports[i]);
@@ -448,9 +470,9 @@ static JSValue *channel_msg_adopt_ports(JSContext *ctx, TJSChannelMsg *m) {
     return ports;
 }
 
-/* Read the message, with its ports in the places where it refers to them. Runs JS.
- * If there are any, `*pports` becomes a js_malloc'd list of the MessagePort objects,
- * in the order of the transfer list. */
+/* Read the message, with the transferred objects in the places where it refers to them. Runs
+ * JS. If there are any, `*pports` becomes a js_malloc'd list of them, in the order of the
+ * transfer list. */
 static JSValue channel_msg_read(JSContext *ctx, TJSChannelMsg *m, JSValue **pports) {
     int nports = m->nports;
     JSValue *ports = NULL;
@@ -482,8 +504,8 @@ static JSValue channel_msg_read(JSContext *ctx, TJSChannelMsg *m, JSValue **ppor
 }
 
 static void port_dispatch_one(JSContext *ctx, TJSPort *p, TJSChannelMsg *m) {
-    /* Creating the MessagePort objects runs JS, and so does reading some objects, such as
-     * a Blob. The message is dropped. */
+    /* Creating the transferred objects runs JS, and so does reading some objects, such as a
+     * Blob. The message is dropped. */
     if (!tjs__can_run_callback(TJS_GetRuntime(ctx))) {
         return;
     }
@@ -498,14 +520,25 @@ static void port_dispatch_one(JSContext *ctx, TJSPort *p, TJSChannelMsg *m) {
     JSValue data = channel_msg_read(ctx, m, &port_objs);
 
     /* The JS side treats undefined as an empty port list, so no array is allocated in
-     * the common no-transfer case. */
+     * the common no-transfer case. As in the HTML standard, only a MessagePort is in the
+     * list, not a stream. */
     JSValue ports = JS_UNDEFINED;
     if (port_objs) {
-        ports = JS_NewArrayFrom(ctx, nports, port_objs);
-        if (JS_IsException(ports)) {
-            JS_FreeValue(ctx, data);
-            data = JS_EXCEPTION;
-            ports = JS_UNDEFINED;
+        int n = 0;
+        for (int i = 0; i < nports; i++) {
+            if (m->ports[i].type == TRANSFER_PORT) {
+                port_objs[n++] = port_objs[i];
+            } else {
+                JS_FreeValue(ctx, port_objs[i]);
+            }
+        }
+        if (n > 0) {
+            ports = JS_NewArrayFrom(ctx, n, port_objs);
+            if (JS_IsException(ports)) {
+                JS_FreeValue(ctx, data);
+                data = JS_EXCEPTION;
+                ports = JS_UNDEFINED;
+            }
         }
         js_free(ctx, port_objs);
     }
@@ -588,6 +621,36 @@ static void port_async_cb(uv_async_t *handle) {
     TJSPort *p = handle->data;
     CHECK_NOT_NULL(p);
     port_drain(p);
+    if (p->unref) {
+        /* tjs__channel_ref_pending() */
+        uv_unref((uv_handle_t *) &p->async);
+    }
+}
+
+static void port_ref_pending_cb(uv_handle_t *handle, void *arg) {
+    if (handle->type != UV_ASYNC || ((uv_async_t *) handle)->async_cb != port_async_cb) {
+        return;
+    }
+    TJSPort *p = handle->data;
+    if (p->state != PORT_STARTED || !p->unref) {
+        return;
+    }
+    uv_mutex_lock(&p->rx->lock);
+    bool pending = !list_empty(&p->rx->messages);
+    uv_mutex_unlock(&p->rx->lock);
+    if (pending) {
+        uv_ref(handle);
+        uv_async_send(&p->async);
+        *(bool *) arg = true;
+    }
+}
+
+/* A port that does not keep the loop alive must still get what was sent to it. Called when
+ * nothing else keeps the loop alive; returns whether it has to go on. */
+bool tjs__channel_ref_pending(uv_loop_t *loop) {
+    bool pending = false;
+    uv_walk(loop, port_ref_pending_cb, &pending);
+    return pending;
 }
 
 static void port_async_close_cb(uv_handle_t *handle) {
@@ -705,35 +768,53 @@ static void port_post(TJSMailbox *mb, TJSChannelMsg *m) {
     uv_mutex_unlock(&mb->lock);
 }
 
+static bool transfer_type_is(JSValueConst type, int32_t expected) {
+    return JS_VALUE_GET_TAG(type) == JS_TAG_INT && JS_VALUE_GET_INT(type) == expected;
+}
+
+/* The JS that makes the lists uses functions that the program can replace, such as push(), and
+ * reading a message relies on the types. */
+static bool transfer_type_is_valid(JSValueConst *types, int64_t i, int64_t n) {
+    if (transfer_type_is(types[i], TRANSFER_TRANSFORM)) {
+        return n - i > 2 && transfer_type_is(types[i + 1], TRANSFER_READABLE) &&
+               transfer_type_is(types[i + 2], TRANSFER_WRITABLE);
+    }
+    return transfer_type_is(types[i], TRANSFER_PORT) || transfer_type_is(types[i], TRANSFER_READABLE) ||
+           transfer_type_is(types[i], TRANSFER_WRITABLE);
+}
+
 /* Serialize a value and move its transfer list into the message. Either all of the list
  * is transferred or, if this returns NULL with an exception pending, nothing.
- * argv: value, ports, portHandles, buffers
- * ports: array of MessagePort objects to transfer.
- * portHandles: array of their native MessagePortHandle objects, in the same order.
+ * argv: value, objects, types, handles, buffers, check
+ * objects: array of the objects to transfer that are not ArrayBuffers.
+ * types: array of what they become, TRANSFER_*.
+ * handles: array of their native MessagePortHandle objects, null for a TRANSFER_TRANSFORM.
  * buffers: array of ArrayBuffers to detach (content already cloned).
+ * check: undefined, or a function that throws if one of the objects can't be transferred any more.
  * local: see channel_msg_build(). */
 static TJSChannelMsg *channel_msg_build_transfer(JSContext *ctx, JSValue *argv, bool local) {
     int64_t nports = 0, nbufs = 0;
-    if (JS_GetLength(ctx, argv[1], &nports) || JS_GetLength(ctx, argv[3], &nbufs)) {
+    if (JS_GetLength(ctx, argv[1], &nports) || JS_GetLength(ctx, argv[4], &nbufs)) {
         return NULL;
     }
 
     /* Snapshot the lists up front: reading an array element can run JS (an
      * accessor), and between the checks below and the transfer no JS may run, or
      * it could pin a buffer we are about to free. */
-    int64_t nvals = 2 * nports + nbufs;
+    int64_t nvals = 3 * nports + nbufs;
     JSValue *vals = tjs__malloc(sizeof(JSValue) * (nvals + 1));
     if (!vals) {
         JS_ThrowOutOfMemory(ctx);
         return NULL;
     }
-    JSValue *ports = vals, *handles = ports + nports, *bufs = handles + nports;
+    JSValue *ports = vals, *types = ports + nports, *handles = types + nports, *bufs = handles + nports;
     for (int64_t i = 0; i < nports; i++) {
         ports[i] = JS_GetPropertyUint32(ctx, argv[1], (uint32_t) i);
-        handles[i] = JS_GetPropertyUint32(ctx, argv[2], (uint32_t) i);
+        types[i] = JS_GetPropertyUint32(ctx, argv[2], (uint32_t) i);
+        handles[i] = JS_GetPropertyUint32(ctx, argv[3], (uint32_t) i);
     }
     for (int64_t i = 0; i < nbufs; i++) {
-        bufs[i] = JS_GetPropertyUint32(ctx, argv[3], (uint32_t) i);
+        bufs[i] = JS_GetPropertyUint32(ctx, argv[4], (uint32_t) i);
     }
 
     bool moved = false;
@@ -750,6 +831,14 @@ static TJSChannelMsg *channel_msg_build_transfer(JSContext *ctx, JSValue *argv, 
         }
     }
 
+    if (!JS_IsUndefined(argv[5])) {
+        JSValue ret = JS_Call(ctx, argv[5], JS_UNDEFINED, 0, NULL);
+        if (JS_IsException(ret)) {
+            goto done;
+        }
+        JS_FreeValue(ctx, ret);
+    }
+
     /* Serialization can run user code (getters), so check everything again before
      * anything moves: either the whole list is transferred or nothing.
      *
@@ -757,6 +846,13 @@ static TJSChannelMsg *channel_msg_build_transfer(JSContext *ctx, JSValue *argv, 
      * their position, so none can be left out. */
     int64_t nlisted = 0;
     for (; nlisted < nports; nlisted++) {
+        if (!transfer_type_is_valid(types, nlisted, nports)) {
+            JS_ThrowDOMException(ctx, "DataCloneError", "The transfer list is invalid");
+            break;
+        }
+        if (JS_VALUE_GET_INT(types[nlisted]) == TRANSFER_TRANSFORM) {
+            continue;
+        }
         TJSPort *tp = tjs_port_get(ctx, handles[nlisted]);
         if (!tp) {
             break;
@@ -772,7 +868,9 @@ static TJSChannelMsg *channel_msg_build_transfer(JSContext *ctx, JSValue *argv, 
         tp->listed = true;
     }
     for (int64_t i = 0; i < nlisted; i++) {
-        tjs_port_get(ctx, handles[i])->listed = false;
+        if (JS_VALUE_GET_INT(types[i]) != TRANSFER_TRANSFORM) {
+            tjs_port_get(ctx, handles[i])->listed = false;
+        }
     }
     if (nlisted < nports) {
         goto done;
@@ -786,7 +884,11 @@ static TJSChannelMsg *channel_msg_build_transfer(JSContext *ctx, JSValue *argv, 
     }
 
     for (int64_t i = 0; i < nports; i++) {
-        port_do_transfer(tjs_port_get(ctx, handles[i]), &m->ports[m->nports++]);
+        TJSPortRef *ref = &m->ports[m->nports++];
+        *ref = (TJSPortRef){ .type = JS_VALUE_GET_INT(types[i]) };
+        if (ref->type != TRANSFER_TRANSFORM) {
+            port_do_transfer(tjs_port_get(ctx, handles[i]), ref);
+        }
     }
     for (int64_t i = 0; i < nbufs; i++) {
         JS_DetachArrayBuffer(ctx, bufs[i]);
@@ -805,7 +907,7 @@ done:
     return m;
 }
 
-/* port.postMessage(value, ports, portHandles, buffers): see channel_msg_build_transfer(). */
+/* port.postMessage(value, objects, types, handles, buffers, check): see channel_msg_build_transfer(). */
 static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSPort *p = tjs_port_get(ctx, this_val);
     if (!p) {
@@ -831,7 +933,7 @@ static JSValue tjs_port_postmessage(JSContext *ctx, JSValue this_val, int argc, 
     return ret;
 }
 
-/* core.structuredCloneWithTransfer(value, ports, portHandles, buffers): see
+/* core.structuredCloneWithTransfer(value, objects, types, handles, buffers, check): see
  * channel_msg_build_transfer(). If only reading the copy fails, the list was transferred. */
 static JSValue tjs_structured_clone_with_transfer(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSChannelMsg *m = channel_msg_build_transfer(ctx, argv, true);
@@ -898,6 +1000,23 @@ static JSValue tjs_port_stop(JSContext *ctx, JSValue this_val, int argc, JSValue
     return JS_UNDEFINED;
 }
 
+/* port.ref() and port.unref(): whether a started port keeps the loop alive. */
+static JSValue tjs_port_ref(JSContext *ctx, JSValue this_val, int argc, JSValue *argv, int magic) {
+    TJSPort *p = tjs_port_get(ctx, this_val);
+    if (!p) {
+        return JS_EXCEPTION;
+    }
+    if (p->state == PORT_STARTED) {
+        p->unref = !magic;
+        if (magic) {
+            uv_ref((uv_handle_t *) &p->async);
+        } else {
+            uv_unref((uv_handle_t *) &p->async);
+        }
+    }
+    return JS_UNDEFINED;
+}
+
 /* port.onEnded(fn): called once, when the peer is closed and nothing it sent is left. */
 static JSValue tjs_port_on_ended(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSPort *p = tjs_port_get(ctx, this_val);
@@ -929,7 +1048,9 @@ static JSValue tjs_port_close(JSContext *ctx, JSValue this_val, int argc, JSValu
 }
 
 static const JSCFunctionListEntry tjs_port_proto_funcs[] = {
-    TJS_CFUNC_DEF("postMessage", 4, tjs_port_postmessage),
+    TJS_CFUNC_DEF("postMessage", 6, tjs_port_postmessage),
+    JS_CFUNC_MAGIC_DEF("ref", 0, tjs_port_ref, 1),
+    JS_CFUNC_MAGIC_DEF("unref", 0, tjs_port_ref, 0),
     TJS_CFUNC_DEF("start", 1, tjs_port_start),
     TJS_CFUNC_DEF("stop", 0, tjs_port_stop),
     TJS_CFUNC_DEF("onEnded", 1, tjs_port_on_ended),
@@ -1278,11 +1399,13 @@ static const JSCFunctionListEntry tjs_broadcast_proto_funcs[] = {
     TJS_CFUNC_DEF("close", 0, tjs_broadcast_close),
 };
 
-/* core.setCreatePort(createPort): how to wrap a native port handle in a MessagePort. */
-static JSValue tjs_channel_set_create_port(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+/* core.setCreateTransferred(createTransferred): how to make what was transferred.
+ * createTransferred(type, handle) wraps a native port handle in the object that `type` stands
+ * for, createTransferred(TRANSFER_TRANSFORM, readable, writable) takes the two sides. */
+static JSValue tjs_channel_set_create_transferred(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
-    JS_FreeValue(ctx, qrt->builtins.create_port_func);
-    qrt->builtins.create_port_func = JS_DupValue(ctx, argv[0]);
+    JS_FreeValue(ctx, qrt->builtins.create_transferred_func);
+    qrt->builtins.create_transferred_func = JS_DupValue(ctx, argv[0]);
     return JS_UNDEFINED;
 }
 
@@ -1308,14 +1431,14 @@ void tjs__mod_channel_init(JSContext *ctx, JSValue ns) {
                               JS_PROP_C_W_E);
     JS_DefinePropertyValueStr(ctx,
                               ns,
-                              "setCreatePort",
-                              JS_NewCFunction(ctx, tjs_channel_set_create_port, "setCreatePort", 1),
+                              "setCreateTransferred",
+                              JS_NewCFunction(ctx, tjs_channel_set_create_transferred, "setCreateTransferred", 1),
                               JS_PROP_C_W_E);
     JS_DefinePropertyValueStr(
         ctx,
         ns,
         "structuredCloneWithTransfer",
-        JS_NewCFunction(ctx, tjs_structured_clone_with_transfer, "structuredCloneWithTransfer", 4),
+        JS_NewCFunction(ctx, tjs_structured_clone_with_transfer, "structuredCloneWithTransfer", 6),
         JS_PROP_C_W_E);
     JS_DefinePropertyValueStr(ctx,
                               ns,

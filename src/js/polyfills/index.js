@@ -29,7 +29,7 @@ import './wasm.js';
 import './worker.js';
 import './ws.js';
 
-import 'web-streams-polyfill/polyfill';
+import './streams.js';
 import './compression-streams.js';
 import './ws-stream.js';
 import './eventsource.js';

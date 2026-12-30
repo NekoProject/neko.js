@@ -34,15 +34,15 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 | [queueMicrotask](https://developer.mozilla.org/en-US/docs/Web/API/queueMicrotask) | |
 | [setTimeout, setInterval](https://developer.mozilla.org/en-US/docs/Web/API/setTimeout) | As in Node.js, a delay below 1 ms or above 2147483647 ms counts as 1 ms |
 | [Storage API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Storage_API) | `localStorage` persists to SQLite at `$NEKO_HOME/localStorage.db`, or stays in memory when that file cannot be used; `sessionStorage` is in-memory |
-| [Streams API](https://developer.mozilla.org/en-US/docs/Web/API/Streams_API) | |
-| [structuredClone](https://developer.mozilla.org/en-US/docs/Web/API/structuredClone) | Transferables: `ArrayBuffer`, `MessagePort` |
+| [Streams API](https://developer.mozilla.org/en-US/docs/Web/API/Streams_API) | Streams can be sent to a Worker: see [Transferring streams](#transferring-streams) |
+| [structuredClone](https://developer.mozilla.org/en-US/docs/Web/API/structuredClone) | Transferables: `ArrayBuffer`, `MessagePort`, `ReadableStream`, `WritableStream`, `TransformStream` |
 | [URL](https://developer.mozilla.org/en-US/docs/Web/API/URL) | |
 | [URLPattern](https://developer.mozilla.org/en-US/docs/Web/API/URLPattern) | |
 | [URLSearchParams](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams) | |
 | [WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly) | Interpreter-based ([WAMR](https://github.com/bytecodealliance/wasm-micro-runtime)); some [limitations](#webassembly) |
 | [WebSocket](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket) | [Extensions](#websocket--websocketstream-headers) |
 | [WebSocketStream](https://developer.mozilla.org/en-US/docs/Web/API/WebSocketStream) | [Extensions](#websocket--websocketstream-headers) |
-| [Web Workers](https://developer.mozilla.org/en-US/docs/Web/API/Worker) | Structured-clone messaging with transferables (`ArrayBuffer`, `MessagePort`). As in Node.js, a Worker ends once it has nothing left to do; a `message` listener keeps it running |
+| [Web Workers](https://developer.mozilla.org/en-US/docs/Web/API/Worker) | Structured-clone messaging with transferables (`ArrayBuffer`, `MessagePort`, `ReadableStream`, `WritableStream`, `TransformStream`). As in Node.js, a Worker ends once it has nothing left to do; a `message` listener keeps it running |
 | [XMLHttpRequest](https://developer.mozilla.org/en-US/docs/Web/API/XMLHttpRequest) | |
 
 ## HTTP connections
@@ -98,6 +98,42 @@ For a URL like `https://user:password@example.com/`, as in Node.js:
 `XMLHttpRequest` answers a 401 in the same way. This also works for a user name and password given to `open()`.
 
 An `Authorization` header that you set yourself is sent from the start, and the user name and password are not used.
+
+## Transferring streams
+
+You can send a `ReadableStream`, `WritableStream` or `TransformStream` to a Worker or through a `MessagePort`. List it in `transfer` as well:
+
+```js
+// main.js
+const worker = new Worker('./worker.js');
+const file = await neko.open('data.txt', 'r');
+
+worker.postMessage(file.readable, [ file.readable ]);
+```
+
+```js
+// worker.js
+self.onmessage = async ({ data: stream }) => {
+    for await (const chunk of stream) {
+        console.log(chunk.length);
+    }
+};
+```
+
+The Worker gets a new stream that is connected to yours, and yours is locked. The file is still read in the main thread, which sends each chunk to the Worker when the Worker asks for it. So the thread that a stream comes from has to keep running.
+
+If you no longer want to read a stream that you got, call `cancel()`. Before you end a Worker, cancel or close the streams that it shares with other threads. Neither side is told when the other one is gone:
+
+- `read()` never returns. The program can still end.
+- The original stream stays locked, and its `cancel()` or `abort()` is not called. A file or connection behind it can stay open.
+
+These limits are the same in Node.js:
+
+- Each chunk is copied, so it can't contain a function or a `MessagePort`. If a chunk can't be copied, both streams fail with a `DataCloneError`.
+- The copy of a byte stream is an ordinary `ReadableStream`. `getReader({ mode: 'byob' })` throws a `TypeError`.
+- The copy has neither the methods of a subclass nor the properties that your program has added. For example, the copy of the `stdout` of a process that you started with `neko.spawn()` has no `text()`. Use `new Response(stream).text()` instead.
+- A stream that you have sent doesn't keep its thread running. A Worker that sends one needs something else that does, such as a `message` listener.
+- While a program waits for a `read()`, it keeps running, even if the original stream never has another chunk.
 
 ## Web Crypto (SubtleCrypto)
 

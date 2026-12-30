@@ -2,6 +2,7 @@ import core from 'tjs:internal/core';
 
 import { registerCloneable } from './cloneable.js';
 import { defineEventAttribute, fireEvent, hasListeners, observeListeners } from './event-target';
+import { TRANSFER_PORT, getSides, getStreamType, isLocked, receiveStream, sendStream } from './streams.js';
 import { weakRefTo } from './weak-objects.js';
 
 // Guards the constructor: ports are only minted internally (MessageChannel or on
@@ -24,16 +25,16 @@ const DELIVER_ERROR = 2;
  */
 let cloneWithTransfer;
 
+const noTransfer = [];
+
 function normalizeTransfer(transferOrOptions) {
     if (Array.isArray(transferOrOptions)) {
         return transferOrOptions;
     }
 
     if (transferOrOptions && typeof transferOrOptions === 'object') {
-        return transferOrOptions.transfer ?? [];
+        return transferOrOptions.transfer;
     }
-
-    return [];
 }
 
 class MessagePort extends EventTarget {
@@ -151,20 +152,61 @@ class MessagePort extends EventTarget {
         return typeof t === 'object' && t !== null && #handle in t && t instanceof MessagePort;
     }
 
+    static #see(list, t) {
+        if (list.seen.has(t)) {
+            throw new DOMException('A transferable was listed more than once', 'DataCloneError');
+        }
+
+        list.seen.add(t);
+    }
+
+    static #addStream(list, stream, type) {
+        MessagePort.#see(list, stream);
+
+        const sides = getSides(stream, type);
+
+        list.objects.push(stream);
+        list.types.push(type);
+
+        if (sides) {
+            // As in Node.js, the message can also contain the sides.
+            list.handles.push(null);
+
+            for (const side of sides) {
+                MessagePort.#addStream(list, side, getStreamType(side));
+            }
+        } else {
+            const [ ours, theirs ] = core.channelNew();
+
+            list.handles.push(theirs);
+            list.streams ??= [];
+            list.streams.push({ stream, type, ours, theirs });
+        }
+    }
+
     // Check a transfer list and sort it into what the native side takes. `sourcePort` (if
     // any) cannot appear in its own transfer list.
     static #sortTransfer(transfer, sourcePort) {
-        const ports = [];
-        const portHandles = [];
-        const buffers = [];
-        const seen = new Set();
+        const list = {
+            objects: [],
+            types: [],
+            handles: [],
+            buffers: [],
+            seen: new Set(),
+            // Only if there are any.
+            streams: undefined,
+            check: undefined
+        };
 
         for (const t of transfer) {
-            if (seen.has(t)) {
-                throw new DOMException('A transferable was listed more than once', 'DataCloneError');
+            const streamType = getStreamType(t);
+
+            if (streamType !== undefined) {
+                MessagePort.#addStream(list, t, streamType);
+                continue;
             }
 
-            seen.add(t);
+            MessagePort.#see(list, t);
 
             if (MessagePort.#isPort(t)) {
                 if (t === sourcePort) {
@@ -177,8 +219,9 @@ class MessagePort extends EventTarget {
                     throw new DOMException('A transferred port is detached', 'DataCloneError');
                 }
 
-                ports.push(t);
-                portHandles.push(h);
+                list.objects.push(t);
+                list.types.push(TRANSFER_PORT);
+                list.handles.push(h);
             } else if (core.isArrayBuffer(t)) {
                 // Also covers buffers pinned by an in-flight native write. The
                 // native side re-checks after serialization, since a getter can
@@ -191,29 +234,63 @@ class MessagePort extends EventTarget {
                     throw new DOMException('Cannot transfer the buffer of a WebAssembly.Memory', 'DataCloneError');
                 }
 
-                buffers.push(t);
+                list.buffers.push(t);
             } else {
                 throw new DOMException('Value is not transferable', 'DataCloneError');
             }
         }
 
-        return { ports, portHandles, buffers };
+        if (list.streams) {
+            // The native side calls it after serialization, since a getter can lock a stream.
+            list.check = () => {
+                for (const { stream, type } of list.streams) {
+                    if (isLocked(stream, type)) {
+                        throw new DOMException('A locked stream cannot be transferred', 'DataCloneError');
+                    }
+                }
+            };
+
+            list.check();
+        }
+
+        return list;
     }
 
-    // Post `message` on a native port handle, transferring the ports and ArrayBuffers
-    // in the transfer list. Shared by MessagePort.postMessage and the Worker channel.
+    // Detach the ports that the native side has transferred, and connect the streams.
+    static #finishTransfer({ objects, types, streams }) {
+        for (let i = 0; i < objects.length; i++) {
+            if (types[i] === TRANSFER_PORT && objects[i].#handle?.isTransferred()) {
+                MessagePort.#detach(objects[i]);
+            }
+        }
+
+        if (streams) {
+            for (const { stream, type, ours, theirs } of streams) {
+                if (theirs.isTransferred()) {
+                    sendStream(stream, type, ours);
+                }
+            }
+        }
+    }
+
+    // Post `message` on a native port handle, transferring what is in the transfer list.
+    // Shared by MessagePort.postMessage and the Worker channel.
     static postMessageWithTransfer(handle, message, transferOrOptions, sourcePort) {
         const transfer = normalizeTransfer(transferOrOptions);
-        const { ports, portHandles, buffers } = MessagePort.#sortTransfer(transfer, sourcePort);
+
+        // The native side must never get a list of the program, which can change while it is read.
+        if (transfer === undefined || transfer === null) {
+            handle.postMessage(message, noTransfer, noTransfer, noTransfer, noTransfer);
+
+            return;
+        }
+
+        const list = MessagePort.#sortTransfer(transfer, sourcePort);
 
         // The native side serializes first, so a clone failure throws before
-        // anything is transferred. On success the transferred ports' underlying
-        // handles have been neutered, so neuter the JS wrappers too.
-        handle.postMessage(message, ports, portHandles, buffers);
-
-        for (const port of ports) {
-            MessagePort.#detach(port);
-        }
+        // anything is transferred.
+        handle.postMessage(message, list.objects, list.types, list.handles, list.buffers, list.check);
+        MessagePort.#finishTransfer(list);
     }
 
     static {
@@ -225,17 +302,14 @@ class MessagePort extends EventTarget {
         });
 
         cloneWithTransfer = (value, transfer) => {
-            const { ports, portHandles, buffers } = MessagePort.#sortTransfer(transfer, null);
+            const list = MessagePort.#sortTransfer(transfer, null);
 
             try {
-                return core.structuredCloneWithTransfer(value, ports, portHandles, buffers);
+                return core.structuredCloneWithTransfer(
+                    value, list.objects, list.types, list.handles, list.buffers, list.check);
             } finally {
-                // Reading the copy can fail after the ports were transferred.
-                for (const port of ports) {
-                    if (port.#handle?.isTransferred()) {
-                        MessagePort.#detach(port);
-                    }
-                }
+                // Reading the copy can fail after they were transferred.
+                MessagePort.#finishTransfer(list);
             }
         };
     }
@@ -262,6 +336,10 @@ Object.defineProperty(messagePortProto, 'onmessage', {
 
 function createPort(handle) {
     return new MessagePort(kCtor, handle);
+}
+
+function createTransferred(type, handleOrReadable, writable) {
+    return type === TRANSFER_PORT ? createPort(handleOrReadable) : receiveStream(type, handleOrReadable, writable);
 }
 
 const postMessageWithTransfer = MessagePort.postMessageWithTransfer;
@@ -292,9 +370,9 @@ class MessageChannel {
     }
 }
 
-// The native side needs the ports of a message before it can read the message, which
-// can refer to them.
-core.setCreatePort(createPort);
+// The native side needs what was transferred with a message before it can read the message,
+// which can refer to it.
+core.setCreateTransferred(createTransferred);
 
 // Exposed on the internal core object so the worker bootstrap (a separate bundle)
 // can post with transfers.
