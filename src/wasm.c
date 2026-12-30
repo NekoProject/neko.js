@@ -2955,6 +2955,18 @@ static JSValue tjs_wasm_getfuncwrapper(JSContext *ctx, JSValue this_val, int arg
     return i->func_wrappers ? JS_DupValue(ctx, i->func_wrappers[idx]) : JS_UNDEFINED;
 }
 
+/* The length and the name that the JS-API requires, whatever JS made the function from. */
+static bool tjs__wasm_describe_func(JSContext *ctx, TJSWasmInstance *i, uint32_t idx, JSValue fn) {
+    const WASMFuncType *type = tjs__wasm_func_type(&((WASMModuleInstance *) i->module_inst)->e->functions[idx]);
+    JSValue length = JS_NewUint32(ctx, type->param_count);
+    if (JS_DefinePropertyValueStr(ctx, fn, "length", length, JS_PROP_CONFIGURABLE) < 0) {
+        return false;
+    }
+
+    JSValue name = JS_ToString(ctx, JS_NewUint32(ctx, idx));
+    return !JS_IsException(name) && JS_DefinePropertyValueStr(ctx, fn, "name", name, JS_PROP_CONFIGURABLE) >= 0;
+}
+
 /* setFuncWrapper(instance, index, fn): what JS sees as this function from now on. */
 static JSValue tjs_wasm_setfuncwrapper(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSWasmInstance *i = tjs_wasm_instance_get(ctx, argv[0]);
@@ -2967,7 +2979,7 @@ static JSValue tjs_wasm_setfuncwrapper(JSContext *ctx, JSValue this_val, int arg
         return JS_EXCEPTION;
     }
 
-    if (!tjs__wasm_set_func_wrapper(ctx, i, idx, argv[2])) {
+    if (!tjs__wasm_describe_func(ctx, i, idx, argv[2]) || !tjs__wasm_set_func_wrapper(ctx, i, idx, argv[2])) {
         return JS_EXCEPTION;
     }
 
