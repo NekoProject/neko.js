@@ -119,13 +119,18 @@ export class WASI {
         return { [this.#version]: this.#wasiImport };
     }
 
-    // Returns the native instance.
+    // Returns the native instance. Throws if start() and initialize() cannot run this one.
     #checkInstance(instance) {
         const nativeInstance = this.#nativeInstances.get(instance);
 
         if (!nativeInstance) {
             throw new Error('WASI was not bound to this instance; ' +
                 'pass wasi.getImportObject() or wasi.wasiImport to WebAssembly.Instance');
+        }
+
+        // As Node.js requires. WAMR itself doesn't need the name.
+        if (!(instance.exports.memory instanceof WebAssembly.Memory)) {
+            throw new TypeError('WASI module does not export a memory with the name "memory"');
         }
 
         return nativeInstance;
@@ -138,7 +143,7 @@ export class WASI {
 
         const { _start, _initialize } = instance.exports;
 
-        if (!_start) {
+        if (typeof _start !== 'function') {
             throw new TypeError('WASI entrypoint not found');
         }
 

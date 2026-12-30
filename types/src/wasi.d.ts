@@ -111,8 +111,8 @@ declare module 'neko:wasi' {
          * return). When `returnOnExit` is `false`, the process is terminated
          * with that code and this function does not return.
          *
-         * Throws a `TypeError` if the module has no `_start`, or also exports
-         * `_initialize`.
+         * Throws a `TypeError` if the module has no `_start`, also exports
+         * `_initialize`, or does not export its memory as `memory`.
          */
         start(instance: WebAssembly.Instance): number;
 
@@ -121,8 +121,8 @@ declare module 'neko:wasi' {
          * module may rely on this, for example for the constructors of a C++ program, so
          * call it before any other export.
          *
-         * Throws a `TypeError` if the module exports `_start`. A `WASI` object can start
-         * or initialize only one instance.
+         * Throws a `TypeError` if the module exports `_start`, or does not export its
+         * memory as `memory`. A `WASI` object can start or initialize only one instance.
          */
         initialize(instance: WebAssembly.Instance): void;
     }

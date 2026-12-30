@@ -1832,13 +1832,30 @@ static JSValue tjs__wasm_result_to_js(JSContext *ctx, wasm_valkind_t type, const
     }
 }
 
+/* Whether the call that has just failed did so because the module called proc_exit(). */
+static bool tjs__wasi_take_exit_code(TJSWasmInstance *i, uint32_t *p_code) {
+    const char *exception = wasm_runtime_get_exception(i->module_inst);
+    /* All of it: the name of an import can be in the message of another exception. */
+    if (!exception || strcmp(exception, "Exception: " TJS__WASI_EXIT) != 0) {
+        return false;
+    }
+
+    *p_code = tjs__wasm_state(i->ctx)->wasi_exit_code;
+    wasm_runtime_clear_exception(i->module_inst);
+    return true;
+}
+
 /* Funcrefs are what the JS layer has instead of a function: see tjs__wasm_funcref_arg for the
- * arguments, and tjs__wasm_funcref_to_js for the results. */
+ * arguments, and tjs__wasm_funcref_to_js for the results.
+ *
+ * If p_exit_code is not NULL, proc_exit() is no error: it sets the code, and this returns
+ * undefined. */
 static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
                                         TJSWasmInstance *inst,
                                         wasm_function_inst_t func,
                                         int argc,
-                                        JSValue *argv) {
+                                        JSValue *argv,
+                                        uint32_t *p_exit_code) {
     const WASMFuncType *type = tjs__wasm_func_type(func);
     if (tjs__wasm_has_type(type, VALUE_TYPE_V128)) {
         return JS_ThrowTypeError(ctx, "JS cannot call a function that takes or returns a v128");
@@ -1898,7 +1915,8 @@ static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
     tjs__wasm_leave(ctx, inst, previous);
 
     if (!ok) {
-        ret = tjs__wasm_throw(ctx, inst, "call failed");
+        bool has_exited = p_exit_code && tjs__wasi_take_exit_code(inst, p_exit_code);
+        ret = has_exited ? JS_UNDEFINED : tjs__wasm_throw(ctx, inst, "call failed");
     } else if (result_count == 0) {
         ret = JS_UNDEFINED;
     } else if (result_count == 1) {
@@ -1943,7 +1961,7 @@ static JSValue tjs_wasm_callfunction(JSContext *ctx, JSValue this_val, int argc,
     }
     JS_FreeCString(ctx, fname);
 
-    return tjs__call_wasm_func_inst(ctx, i, func, argc - 1, argv + 1);
+    return tjs__call_wasm_func_inst(ctx, i, func, argc - 1, argv + 1, NULL);
 }
 
 static JSValue tjs_wasm_moduleexports(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -3466,7 +3484,7 @@ static JSValue tjs_wasm_callfuncbyindex(JSContext *ctx, JSValue this_val, int ar
     WASMModuleInstance *module_inst = (WASMModuleInstance *) i->module_inst;
     wasm_function_inst_t func = (wasm_function_inst_t) &module_inst->e->functions[func_idx];
 
-    return tjs__call_wasm_func_inst(ctx, i, func, argc - 2, argv + 2);
+    return tjs__call_wasm_func_inst(ctx, i, func, argc - 2, argv + 2, NULL);
 }
 
 static JSValue tjs_wasm_runwasistart(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -3475,23 +3493,21 @@ static JSValue tjs_wasm_runwasistart(JSContext *ctx, JSValue this_val, int argc,
         return JS_EXCEPTION;
     }
 
-    wasm_function_inst_t start = wasm_runtime_lookup_wasi_start_function(i->module_inst);
+    /* wasm_runtime_lookup_wasi_start_function() takes only the type that WASI prescribes, and
+     * reads that of an imported function from the wrong struct. */
+    wasm_function_inst_t start = wasm_runtime_lookup_function(i->module_inst, "_start");
     if (!start) {
         return tjs_throw_wasm_error(ctx, "RuntimeError", "WASI entrypoint not found");
     }
 
-    if (tjs__wasm_run(ctx, i, start)) {
-        return JS_NewUint32(ctx, 0);
+    uint32_t exit_code = 0;
+    JSValue ret = tjs__call_wasm_func_inst(ctx, i, start, 0, NULL, &exit_code);
+    if (JS_IsException(ret)) {
+        return ret;
     }
+    JS_FreeValue(ctx, ret);
 
-    const char *exception = wasm_runtime_get_exception(i->module_inst);
-    /* All of it: the name of an import can be in the message of another exception. */
-    if (exception && strcmp(exception, "Exception: " TJS__WASI_EXIT) == 0) {
-        wasm_runtime_clear_exception(i->module_inst);
-        return JS_NewUint32(ctx, tjs__wasm_state(ctx)->wasi_exit_code);
-    }
-
-    return tjs__wasm_throw(ctx, i, "_start failed");
+    return JS_NewUint32(ctx, exit_code);
 }
 
 /* getWasiFunctionNames(): what buildInstance can link. */
