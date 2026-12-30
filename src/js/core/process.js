@@ -2,6 +2,14 @@ import core from 'tjs:internal/core';
 
 const kPipes = Symbol('pipes');
 
+// Keep as much unread output as Node.js. By default, a stream counts chunks and would stop reading
+// after a single short line. The pipe itself holds only a few hundred lines on Linux, however short
+// they are, and a process that finds it full has to wait.
+const outputStrategy = {
+    highWaterMark: 64 * 1024,
+    size: chunk => chunk.byteLength
+};
+
 function silentClose(handle) {
     try {
         handle.close();
@@ -85,7 +93,7 @@ class ProcessReadableStream extends ReadableStream {
                 handle.onread = null;
                 silentClose(handle);
             }
-        });
+        }, outputStrategy);
     }
 
     arrayBuffer() {

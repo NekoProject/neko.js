@@ -526,6 +526,8 @@ On Windows, `neko.spawn()` throws an `EINVAL` error for `.bat` and `.cmd` files 
 
 The pipes of a child process stay open until it exits, as in Node.js, also those that your program no longer refers to. In txiki.js, garbage collection closes them. The child can then end with `SIGPIPE` when it writes, or sees the end of its `stdin`. If you relied on that end, close the stream yourself with `proc.stdin.close()`, or a child such as `cat` keeps running, and your program with it.
 
+As in Node.js, neko.js keeps up to 64 KiB of output that your program has not read yet, for each of `stdout` and `stderr`. txiki.js keeps only one chunk, which can be a single line, so a child that prints many short lines has to wait much earlier. While less than 64 KiB is waiting, a process that the child has left running in the background keeps your program running too, as long as it holds the pipe open. In txiki.js, that ends with the first output.
+
 As in Node.js, `neko.spawn()` throws a `TypeError` if the program, an argument, `cwd` or a name or value in `env` contains a null byte (`\0`). So does `neko.exec()`. In txiki.js, the child process gets only what is before it.
 
 ## Stdout and stderr

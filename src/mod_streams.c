@@ -198,7 +198,10 @@ static void uv__stream_read_cb(uv_stream_t *handle, ssize_t nread, const uv_buf_
             args[1] = tjs_new_error(ctx, nread);
         }
     } else {
-        args[0] = TJS_NewUint8Array(ctx, s->read.buf, nread);
+        /* Usually less arrives than the 64 KiB that libuv suggests to allocate. Give back the rest:
+         * a stream can hold many short chunks until the program reads them. */
+        uint8_t *data = js_realloc_rt(JS_GetRuntime(ctx), s->read.buf, nread);
+        args[0] = TJS_NewUint8Array(ctx, data ? data : s->read.buf, nread);
         args[1] = JS_UNDEFINED;
         s->read.buf = NULL;
     }
