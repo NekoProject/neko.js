@@ -334,6 +334,10 @@ It also checks the delay, which has to be an integer from 0 to 4294967295 (about
 
 As in the standard, the name of a mark or measure is always a string: `performance.mark(1).name` is `'1'`. In txiki.js it is the number `1`. Compare it with a string. A symbol can't be a name.
 
+`performance.getEntriesByType()` and `performance.getEntriesByName()` return the entries in the order of their `startTime`. txiki.js returns them in the order they were created, so a measure can now come before one that was created earlier. The last entry is not always the newest: to use the one you just created, take the return value of `mark()` or `measure()`.
+
+`performance.getEntriesByName()` uses its second argument, the type: `getEntriesByName('a', 'mark')` returns no measures. txiki.js ignores it.
+
 ## Top-level await
 
 As in Node.js, a program exits with 13 and a warning if it ends while a top-level `await` is still waiting, because the rest of it never ran. txiki.js exits with 0. If such an `await` is there on purpose, call `neko.exit()` instead.

@@ -111,14 +111,30 @@ function measure(name, startOrOptions, endMark) {
     return measure;
 }
 
-function getEntriesByType(type) {
-    return entries.filter(entry => entry.entryType === type);
+function selectEntries(predicate) {
+    // As in Node.js, marks come before measures with the same startTime.
+    return entries.filter(predicate).sort((a, b) =>
+        a.startTime - b.startTime || (b.entryType === 'mark') - (a.entryType === 'mark'));
 }
 
-function getEntriesByName(name) {
+function getEntries() {
+    return selectEntries(() => true);
+}
+
+function getEntriesByType(type) {
+    return selectEntries(entry => entry.entryType === type);
+}
+
+function getEntriesByName(name, type) {
     name = `${name}`;
 
-    return entries.filter(entry => entry.name === name);
+    if (type === undefined) {
+        return selectEntries(entry => entry.name === name);
+    }
+
+    type = `${type}`;
+
+    return selectEntries(entry => entry.name === name && entry.entryType === type);
 }
 
 function clearMarks(name) {
@@ -154,6 +170,13 @@ Object.defineProperty(globalThis.performance, 'measure', {
     configurable: false,
     writable: false,
     value: measure
+});
+
+Object.defineProperty(globalThis.performance, 'getEntries', {
+    enumerable: true,
+    configurable: false,
+    writable: false,
+    value: getEntries
 });
 
 Object.defineProperty(globalThis.performance, 'getEntriesByType', {
