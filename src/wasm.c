@@ -3063,6 +3063,39 @@ static JSValue tjs_wasm_getfuncrefpositions(JSContext *ctx, JSValue this_val, in
     return obj;
 }
 
+/* matchesFuncImport(module, importIndex, instance, index): whether a function has the type
+ * that the module declares for this one of its function imports. */
+static JSValue tjs_wasm_matchesfuncimport(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSWasmModule *m = tjs_wasm_module_get(ctx, argv[0]);
+    if (!m) {
+        return JS_EXCEPTION;
+    }
+
+    /* JS counts the imports with Module.imports(), which a program can replace. */
+    uint32_t import_idx;
+    if (JS_ToUint32(ctx, &import_idx, argv[1])) {
+        return JS_EXCEPTION;
+    }
+    const WASMModule *module = (const WASMModule *) m->module;
+    if (import_idx >= module->import_function_count) {
+        return JS_FALSE;
+    }
+
+    TJSWasmInstance *i = tjs_wasm_instance_get(ctx, argv[2]);
+    if (!i) {
+        return JS_EXCEPTION;
+    }
+
+    uint32_t idx;
+    if (!tjs__wasm_to_func_index(ctx, i, argv[3], &idx)) {
+        return JS_EXCEPTION;
+    }
+
+    const WASMFuncType *declared = module->import_functions[import_idx].u.function.func_type;
+    const WASMFuncType *actual = tjs__wasm_func_type(&((WASMModuleInstance *) i->module_inst)->e->functions[idx]);
+    return JS_NewBool(ctx, wasm_type_equal(declared, actual, NULL, 0));
+}
+
 /* What a funcref is for the JS layer: null, the function that it sees, or, if it hasn't
  * seen it yet, [instance, index]: it then makes one and calls setFuncWrapper. */
 static JSValue tjs__wasm_funcref_to_js(JSContext *ctx, uint32_t ref) {
@@ -3583,6 +3616,7 @@ static const JSCFunctionListEntry tjs_wasm_funcs[] = {
     TJS_CFUNC_DEF("getTableInfo", 2, tjs_wasm_gettableinfo),
     TJS_CFUNC_DEF("getWasiFunctionNames", 0, tjs_wasm_getwasifunctionnames),
     TJS_CFUNC_DEF("growMemory", 2, tjs_wasm_growmemory),
+    TJS_CFUNC_DEF("matchesFuncImport", 4, tjs_wasm_matchesfuncimport),
     TJS_CFUNC_DEF("moduleExports", 1, tjs_wasm_moduleexports),
     TJS_CFUNC_DEF("moduleImports", 1, tjs_wasm_moduleimports),
     TJS_CFUNC_DEF("newGlobal", 4, tjs_wasm_newglobal),

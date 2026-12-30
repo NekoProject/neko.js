@@ -359,7 +359,14 @@ class Instance {
                 } else {
                     funcs[funcIndex] = value;
 
-                    if (funcRefs.has(value)) {
+                    const ref = funcRefs.get(value);
+
+                    if (ref) {
+                        if (!wasm.matchesFuncImport(nativeModule, funcIndex, ref.instance, ref.index)) {
+                            throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name}: ` +
+                                'imported function does not match the expected type');
+                        }
+
                         wrappers[funcIndex] = value;
                     }
                 }
