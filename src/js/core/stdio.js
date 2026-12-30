@@ -190,8 +190,8 @@ class StdioWritableStream extends WritableStream {
             });
         } else {
             // createHandle() makes the writes to these blocking, so they have finished or failed when
-            // handle.write() returns. Waiting for onwrite could take forever: libuv never calls it
-            // when the pipe was opened for overlapped I/O.
+            // handle.write() returns. Waiting for onwrite would only hold back what console.log() prints,
+            // and neko.exit() would lose it.
             const isBlockingPipe = type === 'pipe' && core.platform === 'windows';
             let pendingWrite;
 

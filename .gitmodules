@@ -2,6 +2,7 @@
 	path = deps/libuv
 	url = https://github.com/libuv/libuv
 	branch = v1.x
+	ignore = dirty
 [submodule "deps/quickjs"]
 	path = deps/quickjs
 	url = https://github.com/quickjs-ng/quickjs.git

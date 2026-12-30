@@ -21,6 +21,7 @@
     "test-native-error-class.js",
     "test-sab-alignment.js",
     "test-sqlite-load-extension.js",
+    "test-stdio-overlapped-pipe*.js",
     "test-worker-ffi-classes.js"
   ]
 }

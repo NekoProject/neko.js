@@ -1,0 +1,59 @@
+Finish a blocking write to a pipe that was opened for overlapped I/O (Windows).
+
+uv__pipe_write_data() waits for such a write, but then
+- never completes the request: the low bit of hEvent keeps the completion port from
+  being notified, and nothing else queues the request. The write callback doesn't run,
+  and the loop stays alive forever
+- ignores the result, so a write that fails while it waits, for example because the
+  reader has closed the pipe, counts as successful
+
+Now it returns the error and queues the request, as for a pipe that isn't overlapped.
+
+Upstream has the same code in c0a9148a (v1.x, 2026-12-30).
+
+diff --git a/src/win/pipe.c b/src/win/pipe.c
+index 5b45fee..1da2b1e 100644
+--- a/src/win/pipe.c
++++ b/src/win/pipe.c
+@@ -1871,27 +1871,27 @@ static int uv__pipe_write_data(uv_loop_t* loop,
+       return err;
+     }
+ 
+-    if (result) {
+-      /* Request completed immediately. */
+-      req->u.io.queued_bytes = 0;
+-    } else {
+-      /* Request queued by the kernel. */
+-      req->u.io.queued_bytes = write_buf.len;
+-      handle->write_queue_size += req->u.io.queued_bytes;
+-      if (WaitForSingleObject(req->event_handle, INFINITE) !=
+-          WAIT_OBJECT_0) {
+-        err = GetLastError();
+-        CloseHandle(req->event_handle);
+-        req->event_handle = NULL;
+-        return err;
+-      }
++    if (!result &&
++        WaitForSingleObject(req->event_handle, INFINITE) != WAIT_OBJECT_0) {
++      err = GetLastError();
++      CloseHandle(req->event_handle);
++      req->event_handle = NULL;
++      return err;
+     }
+     CloseHandle(req->event_handle);
+     req->event_handle = NULL;
+ 
++    /* The kernel has stored the result in the overlapped structure. */
++    if (!REQ_SUCCESS(req))
++      return GET_REQ_ERROR(req);
++
++    req->u.io.queued_bytes = 0;
++
+     REGISTER_HANDLE_REQ(loop, handle);
+     handle->reqs_pending++;
+     handle->stream.conn.write_reqs_pending++;
++    /* The low bit of hEvent kept the completion port from being notified. */
++    uv__insert_pending_req(loop, (uv_req_t*) req);
+     return 0;
+   } else {
+     result = WriteFile(handle->handle,
