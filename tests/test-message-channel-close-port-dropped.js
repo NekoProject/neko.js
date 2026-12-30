@@ -21,6 +21,10 @@ const lose = {
         outer.port2.close();
     },
     'no reference'() {},
+    'no reference, and its listener was removed'(port) {
+        port.onmessage = () => {};
+        port.onmessage = null;
+    },
 };
 
 await Promise.all(Object.entries(lose).map(([ name, lose ]) => new Promise((resolve, reject) => {

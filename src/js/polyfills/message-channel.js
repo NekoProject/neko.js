@@ -10,7 +10,7 @@ import { weakRefTo } from './weak-objects.js';
 const kCtor = Symbol('kCtor');
 
 // A port must stay alive while it can still get an event, even if user code keeps no
-// reference to it: while it is started, or has a listener for 'close'.
+// reference to it: while it receives messages, or has a listener for 'close'.
 const listeningPorts = new Set();
 
 // Delivery kind passed to the native port's start() callback; mirrors
@@ -24,6 +24,14 @@ const DELIVER_ERROR = 2;
  * @type {(value: any, transfer: object[]) => any}
  */
 let cloneWithTransfer;
+
+/**
+ * Start a port that was never started. Unlike start(), this leaves one alone that has lost
+ * its listeners since.
+ *
+ * @type {(port: MessagePort) => void}
+ */
+let startOnce;
 
 const noTransfer = [];
 
@@ -40,7 +48,10 @@ function normalizeTransfer(transferOrOptions) {
 class MessagePort extends EventTarget {
     // The native MessagePort handle backing this port; null once detached.
     #handle;
+    // start() was called, or `onmessage` was set.
     #started;
+    // Messages are delivered. A started port that lost its last listener for them does not.
+    #receiving;
     // The 'close' event was dispatched. Happens once, also if both sides are closed.
     #closed;
 
@@ -54,6 +65,7 @@ class MessagePort extends EventTarget {
         core.markUncloneable(this);
         this.#handle = handle;
         this.#started = false;
+        this.#receiving = false;
         this.#closed = false;
 
         observeListeners(this, MessagePort.#onListeners);
@@ -73,28 +85,12 @@ class MessagePort extends EventTarget {
     }
 
     start() {
-        if (this.#started || this.#closed) {
-            return;
-        }
-
-        if (!this.#handle) {
+        if (!this.#handle || this.#closed) {
             return;
         }
 
         this.#started = true;
-        MessagePort.#pin(this);
-        this.#handle.start((data, ports, kind) => {
-            if (kind === DELIVER_MESSAGE_ERROR) {
-                fireEvent(this, new MessageEvent('messageerror', {}));
-
-                return;
-            }
-
-            fireEvent(this, new MessageEvent('message', {
-                data,
-                ports
-            }));
-        });
+        MessagePort.#receive(this);
     }
 
     close() {
@@ -132,17 +128,59 @@ class MessagePort extends EventTarget {
         }
     }
 
+    static #receive(port) {
+        const handle = port.#handle;
+
+        if (!port.#receiving) {
+            port.#receiving = true;
+            MessagePort.#pin(port);
+            handle.start((data, ports, kind) => {
+                if (kind === DELIVER_MESSAGE_ERROR) {
+                    fireEvent(port, new MessageEvent('messageerror', {}));
+
+                    return;
+                }
+
+                fireEvent(port, new MessageEvent('message', {
+                    data,
+                    ports
+                }));
+            });
+        }
+
+        // As in Node.js, start() alone does not keep the program running.
+        if (hasListeners(port, 'message')) {
+            handle.ref();
+        } else {
+            handle.unref();
+        }
+    }
+
+    static #stopReceiving(port) {
+        port.#receiving = false;
+        port.#handle.stop();
+        MessagePort.#pin(port);
+    }
+
     static #pin(port) {
-        if (port.#handle && !port.#closed && (port.#started || hasListeners(port, 'close'))) {
+        if (port.#handle && !port.#closed && (port.#receiving || hasListeners(port, 'close'))) {
             listeningPorts.add(port);
         } else {
             listeningPorts.delete(port);
         }
     }
 
-    static #onListeners(port, eventName) {
+    static #onListeners(port, eventName, listening) {
         if (eventName === 'close') {
             MessagePort.#pin(port);
+        } else if (eventName === 'message' && port.#started && port.#handle && !port.#closed) {
+            // As in Node.js, messages wait in the port once the last listener for them is
+            // removed, until there is one again.
+            if (listening) {
+                MessagePort.#receive(port);
+            } else {
+                MessagePort.#stopReceiving(port);
+            }
         }
     }
 
@@ -294,6 +332,12 @@ class MessagePort extends EventTarget {
     }
 
     static {
+        startOnce = port => {
+            if (!port.#started) {
+                port.start();
+            }
+        };
+
         // A port of the transfer list is not written, so it doesn't get here.
         registerCloneable(object => {
             if (#handle in object) {
@@ -320,8 +364,8 @@ const messagePortProto = MessagePort.prototype;
 defineEventAttribute(messagePortProto, 'message');
 defineEventAttribute(messagePortProto, 'messageerror');
 
-// Per the spec, setting the `onmessage` IDL attribute implicitly starts the port
-// (unlike addEventListener('message'), which does not).
+// Per the spec, setting the `onmessage` IDL attribute for the first time implicitly starts
+// the port (unlike addEventListener('message'), which does not).
 const onmessageDescriptor = Object.getOwnPropertyDescriptor(messagePortProto, 'onmessage');
 
 Object.defineProperty(messagePortProto, 'onmessage', {
@@ -330,7 +374,7 @@ Object.defineProperty(messagePortProto, 'onmessage', {
     get: onmessageDescriptor.get,
     set(listener) {
         onmessageDescriptor.set.call(this, listener);
-        this.start();
+        startOnce(this);
     }
 });
 

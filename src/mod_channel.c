@@ -997,6 +997,11 @@ static JSValue tjs_port_stop(JSContext *ctx, JSValue this_val, int argc, JSValue
     uv_unref((uv_handle_t *) &p->async);
     p->state = PORT_OPEN;
 
+    /* That of a MessagePort refers to it. Without the cycle, a port that nobody listens on
+     * any more is closed as soon as its last reference is gone, not by some later GC. */
+    JS_FreeValue(ctx, p->deliver_fn);
+    p->deliver_fn = JS_UNDEFINED;
+
     return JS_UNDEFINED;
 }
 

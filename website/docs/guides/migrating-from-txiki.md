@@ -484,6 +484,10 @@ After `self.close()`, only the callback that called it goes on to its end. In tx
 
 As in Node.js, a `MessagePort` with a `message` listener stops keeping the program running once the other port is closed, or the Worker that has it has ended. In txiki.js, it does so until you close that port, too.
 
+As in Node.js, a `MessagePort` only keeps the program running while it has a `message` listener. In txiki.js, a started port does so until you close it, even without one. If you have called `start()` only to keep the program running, add a `message` listener.
+
+After the last `message` listener of a `MessagePort` is removed, or has run with `once: true`, new messages wait for the next one, as they do in Node.js. In txiki.js, they are lost.
+
 ## SQLite
 
 A query that reads an integer above 2<sup>53</sup> - 1, or below the negative of that, throws a `RangeError`: a `number` can't hold it exactly, and txiki.js returns a different value without saying so. Read such values as `bigint` with the [`readBigInts`](/docs/api/neko-sqlite) option.

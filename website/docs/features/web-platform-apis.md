@@ -15,7 +15,7 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 | [atob / btoa](https://developer.mozilla.org/en-US/docs/Web/API/btoa) | Base64 encode/decode |
 | [Blob](https://developer.mozilla.org/en-US/docs/Web/API/Blob) | |
 | [BroadcastChannel](https://developer.mozilla.org/en-US/docs/Web/API/BroadcastChannel) | Cross-worker pub/sub messaging. An open channel keeps a Worker running, but not the main program |
-| [Channel Messaging API](https://developer.mozilla.org/en-US/docs/Web/API/Channel_Messaging_API) | `MessageChannel` / `MessagePort`, transferable across workers. As in Node.js, both ports get a `close` event when either of them is closed |
+| [Channel Messaging API](https://developer.mozilla.org/en-US/docs/Web/API/Channel_Messaging_API) | `MessageChannel` / `MessagePort`, transferable across workers. As in Node.js, both ports get a `close` event when either of them is closed, and a port only keeps the program running while it has a `message` listener |
 | [CompressionStream](https://developer.mozilla.org/en-US/docs/Web/API/CompressionStream) / [DecompressionStream](https://developer.mozilla.org/en-US/docs/Web/API/DecompressionStream) | Formats: `gzip`, `deflate`, `deflate-raw` |
 | [Console](https://developer.mozilla.org/en-US/docs/Web/API/Console) | |
 | [Crypto](https://developer.mozilla.org/en-US/docs/Web/API/Crypto) | Includes [SubtleCrypto](#web-crypto-subtlecrypto) |
