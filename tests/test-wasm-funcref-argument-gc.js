@@ -1,6 +1,6 @@
-// An instance can store a funcref that it gets as an argument where the garbage collector
-// doesn't see it. So it keeps the function alive, but both can still be collected together
-// (NJS-384).
+// An instance can store a funcref that it gets as an argument in its tables and globals, where
+// the garbage collector doesn't see it. These keep the function alive, but both instances can
+// still be collected together (NJS-384).
 
 import assert from 'neko:assert';
 

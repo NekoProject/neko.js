@@ -1,13 +1,14 @@
-Let the host number the externrefs, and tell it where they are, so that it can
-free a value that no WASM code can get at any more. WAMR gave each value a
-number that lasted as long as the instance, and looked for it in a list of all
-values of the process for each argument and result.
+Tell the host where externrefs and funcrefs are stored, so that it can free a
+value or an instance that no WASM code can get at any more, and let it number
+the externrefs. WAMR gave each value a number that lasted as long as the
+instance, and looked for it in a list of all values of the process for each
+argument and result. It has no idea which instances a funcref needs.
 
 - wasm_externref_obj2ref() and wasm_externref_ref2obj() only convert between the
   pointers of the public API and the numbers in globals, tables and frames. The
   host passes its number as the pointer, and NULL for a null reference. WAMR's
   own list stays empty.
-- The host counts in how many globals and table elements each number is. It
+- The host counts in how many globals and table elements each reference is. It
   stores the value of global.set itself, and is told about the elements before
   and after they are written: by table.set, table.fill, table.copy, table.init
   and table.grow, and by element segments, which can overwrite what an imported
@@ -24,11 +25,11 @@ Upstream has no such interface.
 
 --- a/core/iwasm/common/wasm_runtime_common.c
 +++ b/core/iwasm/common/wasm_runtime_common.c
-@@ -6534,94 +6534,29 @@
+@@ -6543,94 +6543,29 @@
      return ok;
  }
  
-+WASMHostExternrefs wasm_host_externrefs;
++WASMHostStoredRefs wasm_host_stored_refs;
 +
  bool
  wasm_externref_obj2ref(WASMModuleInstanceCommon *module_inst, void *extern_obj,
@@ -132,7 +133,7 @@ Upstream has no such interface.
  
 --- a/core/iwasm/interpreter/wasm_interp_fast.c
 +++ b/core/iwasm/interpreter/wasm_interp_fast.c
-@@ -2001,7 +2001,13 @@
+@@ -2004,7 +2004,13 @@
                      goto got_exception;
                  }
  
@@ -146,20 +147,21 @@ Upstream has no such interface.
                  HANDLE_OP_END();
              }
  
-@@ -3669,7 +3675,11 @@
+@@ -3672,7 +3678,12 @@
                  addr1 = GET_OFFSET();
                  /* clang-format off */
  #if WASM_ENABLE_GC == 0
 -                *(int32 *)global_addr = frame_lp[addr1];
-+                if (global->type == VALUE_TYPE_EXTERNREF)
-+                    wasm_host_externrefs.set_global(
-+                        module, (uint32 *)global_addr, frame_lp[addr1]);
++                if (wasm_is_host_stored_ref(global->type))
++                    wasm_host_stored_refs.set_global(module, global->type,
++                                                     (uint32 *)global_addr,
++                                                     frame_lp[addr1]);
 +                else
 +                    *(int32 *)global_addr = frame_lp[addr1];
  #else
                  if (!wasm_is_type_reftype(global->type))
                      *(int32 *)global_addr = frame_lp[addr1];
-@@ -5348,7 +5358,9 @@
+@@ -5351,7 +5362,9 @@
  
                          table_elems = tbl_inst->elems + d;
                          init_values = tbl_seg_init_values + s;
@@ -170,7 +172,7 @@ Upstream has no such interface.
                          SYNC_ALL_TO_FRAME();
  #endif
                          for (i = 0; i < n; i++) {
-@@ -5379,6 +5391,9 @@
+@@ -5382,6 +5395,9 @@
                              }
  #endif
                          }
@@ -180,7 +182,7 @@ Upstream has no such interface.
  
                          break;
                      }
-@@ -5419,6 +5434,9 @@
+@@ -5422,6 +5438,9 @@
                              goto got_exception;
                          }
  
@@ -190,7 +192,7 @@ Upstream has no such interface.
                          /* if s >= d, copy from front to back */
                          /* if s < d, copy from back to front */
                          /* merge all together */
-@@ -5431,6 +5449,9 @@
+@@ -5434,6 +5453,9 @@
                                           + offsetof(WASMTableInstance, elems)
                                           + s * sizeof(table_elem_type_t),
                                       (uint32)(n * sizeof(table_elem_type_t)));
@@ -200,7 +202,7 @@ Upstream has no such interface.
                          break;
                      }
                      case WASM_OP_TABLE_GROW:
-@@ -5457,6 +5478,12 @@
+@@ -5460,6 +5482,12 @@
                              PUSH_I32(-1);
                          }
                          else {
@@ -213,7 +215,7 @@ Upstream has no such interface.
                              PUSH_I32(orig_tbl_sz);
                          }
  
-@@ -5501,9 +5528,17 @@
+@@ -5504,9 +5532,17 @@
                              goto got_exception;
                          }
  
@@ -255,36 +257,40 @@ Upstream has no such interface.
      /* Initialize the thread related data */
 --- a/core/iwasm/interpreter/wasm_runtime.h
 +++ b/core/iwasm/interpreter/wasm_runtime.h
-@@ -714,6 +714,35 @@
+@@ -714,6 +714,39 @@
      return (mode & 0x3) == 0x3;
  }
  
 +#if WASM_ENABLE_GC == 0
 +/* Provided by the host, which counts in how many globals and table elements each
-+   externref is. Called while no other code can look at them. */
-+typedef struct WASMHostExternrefs {
-+    /* Store ref in a global of module_inst. */
-+    void (*set_global)(WASMModuleInstance *module_inst, uint32 *global_addr,
-+                       uint32 ref);
++   externref and funcref is. Called while no other code can look at them. */
++typedef struct WASMHostStoredRefs {
++    /* Store ref in a global of this type, which module_inst has or imports. */
++    void (*set_global)(WASMModuleInstance *module_inst, uint8 type,
++                       uint32 *global_addr, uint32 ref);
 +    /* These elements are about to be overwritten, or have been written. */
 +    void (*release_elems)(WASMTableInstance *table, uint32 start, uint32 count);
 +    void (*retain_elems)(WASMTableInstance *table, uint32 start, uint32 count);
-+} WASMHostExternrefs;
++} WASMHostStoredRefs;
 +
-+extern WASMHostExternrefs wasm_host_externrefs;
++extern WASMHostStoredRefs wasm_host_stored_refs;
++
++static inline bool
++wasm_is_host_stored_ref(uint8 type)
++{
++    return type == VALUE_TYPE_EXTERNREF || type == VALUE_TYPE_FUNCREF;
++}
 +
 +static inline void
 +wasm_release_elems(WASMTableInstance *table, uint32 start, uint32 count)
 +{
-+    if (table->elem_type == VALUE_TYPE_EXTERNREF)
-+        wasm_host_externrefs.release_elems(table, start, count);
++    wasm_host_stored_refs.release_elems(table, start, count);
 +}
 +
 +static inline void
 +wasm_retain_elems(WASMTableInstance *table, uint32 start, uint32 count)
 +{
-+    if (table->elem_type == VALUE_TYPE_EXTERNREF)
-+        wasm_host_externrefs.retain_elems(table, start, count);
++    wasm_host_stored_refs.retain_elems(table, start, count);
 +}
 +#endif
 +

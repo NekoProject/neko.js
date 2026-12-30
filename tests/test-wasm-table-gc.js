@@ -1,6 +1,5 @@
-// A table has numbers for functions and values, which the garbage collector can't see. So
-// whoever can get at such a number keeps what it stands for alive, and all of them are
-// collected together (NJS-89).
+// A table has numbers for functions and values, which the garbage collector can't see. So the
+// table keeps what they stand for alive, and all of them are collected together (NJS-89).
 
 import assert from 'neko:assert';
 

@@ -194,28 +194,9 @@ The following are **not** currently supported:
 - **Reference types in imported functions** — `externref` / `funcref` as parameters or results of JS-backed imported functions.
 - **A `memory.buffer` of 2 GiB or more** — the memory itself can grow to 4 GiB and the module can use all of it, but reading `buffer` throws a `RangeError` from 2 GiB on.
 
-A `Table` of `funcref` keeps every instance that has imported or exported it in memory, for as long as the table itself is in use. That includes instances whose functions are no longer in the table. If your program keeps creating instances, give them a new table from time to time.
+A function in a `Table` or a `Global` keeps the instance that it belongs to in memory. Once you replace the function, the instance can be garbage collected, unless something else still uses it.
 
-A mutable `Global` of type `funcref` also keeps instances in memory once a module has imported or exported it:
-
-- Every instance that has imported it, even if the instance has never stored a function there.
-- Every instance whose function JS has stored there, even if the function has been replaced since.
-
-How long they stay depends on where the `Global` comes from:
-
-- If you create it with `new WebAssembly.Global()`, they stay for as long as the `Global` itself is in use.
-- If a module exports it, they stay for as long as the instance that exports it is in use. It is not enough to drop the `Global` object: if you still use a function of the exporting instance, for example, all of them stay.
-
-An instance that you still use also keeps the mutable `Global` that it has imported, and with it all of these instances.
-
-An instance also keeps every instance whose functions you pass to it as a `funcref` argument, for as long as it is in use itself.
-
-A function that itself takes or returns a `funcref` keeps more. The following stay for as long as the instance of this function is in use, even if you have dropped them:
-
-- Every `Table` and every mutable `Global` in which JS has stored the function, once a module has imported or exported them, together with the instances that they keep.
-- Every instance that got the function as an argument or as an immutable global import.
-
-An immutable `Global` with any other function does not keep the instances that import it, and neither does a `Global` of another type.
+If you replace the function while a WebAssembly function is running, for example in a JS function that the module imports, the instance stays until the outermost WebAssembly call has returned.
 
 A memory reserves address space for its `maximum`, or for 4 GiB if it has none, so that it doesn't move when it grows. Tools such as `top` count this as virtual memory. It takes up no RAM. If the address space is limited, for example with `ulimit -v`, the memory may not be able to grow to its `maximum`.
 
