@@ -410,6 +410,8 @@ Without such a variable, `x` always stays the function. Assigning to it does not
 
 Assigning to a `const` before its declaration has run throws a `ReferenceError`, like for `let`: `x = 3; const x = 8;`. In txiki.js, it is a `TypeError`. Once the declaration has run, it is a `TypeError` in both.
 
+In a `with` statement, assigning to a `let` or `class` too early throws a `ReferenceError` as well: `with ({}) { x = 6; } let x = 1;`. In txiki.js, this only throws if `x` is declared at the top level of a script.
+
 ## Variables called `arguments`
 
 A parameter or variable called `arguments` replaces the arguments object, as in Node.js. In txiki.js, `arguments` can still be the object if the code calls `eval()` directly:
