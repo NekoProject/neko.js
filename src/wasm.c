@@ -1532,9 +1532,7 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
     }
 
     /* Call the JS function */
-    JSValue global_obj = JS_GetGlobalObject(ctx);
-    ret = JS_Call(ctx, func, global_obj, param_count, js_args);
-    JS_FreeValue(ctx, global_obj);
+    ret = JS_Call(ctx, func, JS_UNDEFINED, param_count, js_args);
 
     for (uint32_t i = 0; i < param_count; i++) {
         JS_FreeValue(ctx, js_args[i]);
