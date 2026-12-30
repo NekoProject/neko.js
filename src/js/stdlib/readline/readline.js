@@ -711,10 +711,8 @@ class ReadlineInterface {
             len--;
         }
 
-        // Insert the common part beyond what's already typed.
-        for (let k = s.length; k < len; k++) {
-            this.#insert(tab[0][k]);
-        }
+        // Insert the common part beyond what's already typed. All at once, so undo removes all of it.
+        this.#insert(tab[0].slice(s.length, len));
 
         // If double-tab and multiple completions, display them.
         if (this.#lastFun === 'completion' && tab.length >= 2) {
