@@ -21,8 +21,8 @@ const newTable = () => new Table({ element: 'anyfunc', initial: 1 });
 for (const name of [ 'env', '', 'js', 'wasi_unstable', 'wasi_snapshot_preview1' ]) {
     const module = newModule(name);
 
-    assert.throws(() => new Instance(module), LinkError, `"${name}": no import object`);
-    assert.throws(() => new Instance(module, {}), LinkError, `"${name}": no namespace`);
+    assert.throws(() => new Instance(module), TypeError, `"${name}": no import object`);
+    assert.throws(() => new Instance(module, {}), TypeError, `"${name}": no namespace`);
     assert.throws(() => new Instance(module, { [name]: {} }), LinkError, `"${name}": no table`);
     assert.eq(new Instance(module, { [name]: { t: newTable() } }).exports.size(), 1, `"${name}": a table`);
 }

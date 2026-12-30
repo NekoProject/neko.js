@@ -325,7 +325,8 @@ class Instance {
             : undefined);
     }
 
-    constructor(module, importObject = {}) {
+    // The default has no prototype, because a module can import from names like "constructor".
+    constructor(module, importObject = { __proto__: null }) {
         core.markUncloneable(this);
 
         const nativeModule = getNativeModule(module);
@@ -365,8 +366,9 @@ class Instance {
             const globalIndex = imp.kind === 'global' ? globalCount++ : undefined;
             const tableIndex = imp.kind === 'table' ? tableCount++ : undefined;
 
-            if (!ns || typeof ns !== 'object') {
-                throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name} module not found`);
+            if (ns === null || (typeof ns !== 'object' && typeof ns !== 'function')) {
+                throw new TypeError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name}: ` +
+                    'module is not an object or function');
             }
 
             const value = ns[imp.name];

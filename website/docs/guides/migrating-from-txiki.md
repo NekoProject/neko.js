@@ -524,7 +524,7 @@ Instantiating a module runs its start function and nothing else. If the module i
 
 Some programs that work in txiki.js throw an error, as they do in Node.js:
 
-- The instantiation throws a `LinkError` if the module imports WASI functions and you do not pass them under the name that it imports, `wasi_snapshot_preview1` or `wasi_unstable`. In txiki.js the module gets them anyway, and can read the stdin of your program and write to its stdout.
+- The instantiation throws a `TypeError` if the module imports WASI functions and you do not pass them under the name that it imports, `wasi_snapshot_preview1` or `wasi_unstable`. In txiki.js the module gets them anyway, and can read the stdin of your program and write to its stdout.
 - The instantiation throws a `LinkError` if the module imports a WASI function that is not on the object you pass, because `neko:wasi` does not have it or because you left it out of a copy of `wasi.wasiImport`. In txiki.js the module still gets a function that you left out, and one that does not exist is only an error when the module calls it.
 - The instantiation throws a `LinkError` if you pass a function of another instance and the module declares it with other parameter or result types. txiki.js calls the function anyway, for example with 0 for a missing argument.
 - The instantiation throws a `LinkError` if the module imports a table and you do not pass a `Table`, or one that does not match the declaration. It needs the same element type and at least as many elements. If the module declares a maximum, that of the table must not be larger or missing.
@@ -545,6 +545,7 @@ Some programs that work in txiki.js throw an error, as they do in Node.js:
 - A call throws the error if the result of an imported function cannot be converted to the declared type, for example a `BigInt` for an `i32`, or `undefined` for an `i64`. txiki.js continues with 0 or `NaN`.
 - A call throws a `TypeError` if an imported function returns a number for an `i64`. Return a `BigInt` instead, for example `5n` or `BigInt(Date.now())`. txiki.js takes the number, but keeps only its lower 32 bits: `2 ** 32 + 3` becomes 3.
 - A call throws a `TypeError` if the module declares several results for an imported function and the function does not return an array, or another iterable, of exactly that many values. In txiki.js the module gets the return value as the first result, and arbitrary values for the others.
+- The instantiation throws a `TypeError`, and not a `LinkError`, if you leave out the import object, or if it lacks a whole namespace that the module imports from. For `(import "env" "log" (func))` that is `env`. If only `log` is missing, you still get a `LinkError`.
 - The instantiation throws a `RuntimeError`, and not a `LinkError`, if the start function of the module fails, or if a data or element segment does not fit into the memory or table.
 - `wasi.start()` and `neko run` throw a `TypeError` if a WASI module exports both `_start` and `_initialize`. txiki.js runs both.
 - `wasi.start()` throws a `RuntimeError`, and not an `Error`, if the module traps.

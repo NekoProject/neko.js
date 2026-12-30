@@ -76,7 +76,7 @@ try {
     await WebAssembly.instantiate(data, {});
     assert.ok(false, 'should have thrown');
 } catch (e) {
-    assert.ok(e instanceof WebAssembly.LinkError, 'missing module throws LinkError');
+    assert.ok(e instanceof TypeError, 'missing module throws TypeError');
 }
 
 // Import validation: missing import function.

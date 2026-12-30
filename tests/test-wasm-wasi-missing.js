@@ -24,15 +24,19 @@ const names = [ 'wasi_unstable', 'wasi_snapshot_preview1' ];
 for (const name of [ ...names, 'wasi_ephemeral_nn' ]) {
     const module = newModule(name);
 
-    assert.throws(() => new Instance(module), LinkError, `${name}: no import object`);
+    assert.throws(() => new Instance(module), TypeError, `${name}: no import object`);
 
-    for (const ns of [ undefined, null, {}, { sched_yield: null }, { sched_yield: 1 } ]) {
+    for (const ns of [ undefined, null ]) {
+        assert.throws(() => new Instance(module, { [name]: ns }), TypeError, `${name}: no namespace`);
+    }
+
+    for (const ns of [ {}, { sched_yield: null }, { sched_yield: 1 } ]) {
         assert.throws(() => new Instance(module, { [name]: ns }), LinkError, `${name}: nothing to call`);
     }
 
     const error = await instantiate(module, {}).then(() => null, e => e);
 
-    assert.ok(error instanceof LinkError, `${name}: instantiate() fails, too`);
+    assert.ok(error instanceof TypeError, `${name}: instantiate() fails, too`);
     assert.ok(error.message.includes(`#${name}#sched_yield`), error.message);
 }
 
@@ -46,7 +50,7 @@ for (const version of names) {
         assert.eq(new Instance(module, { [name]: wasi.wasiImport }).exports.run(), 0);
 
         if (name !== version) {
-            assert.throws(() => new Instance(module, wasi.getImportObject()), LinkError, `${version} is not ${name}`);
+            assert.throws(() => new Instance(module, wasi.getImportObject()), TypeError, `${version} is not ${name}`);
         }
     }
 }

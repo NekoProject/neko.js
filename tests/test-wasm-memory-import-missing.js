@@ -31,8 +31,7 @@ assert.throws(() => new WebAssembly.Instance(module, { env: {} }), LinkError, 'n
     ]));
     const wasi_snapshot_preview1 = { m: new WebAssembly.Memory({ initial: 1 }) };
 
-    // Node.js throws a TypeError for a missing module, and we a LinkError.
-    assert.throws(() => new WebAssembly.Instance(wasi, {}), /wasi_snapshot_preview1/, 'no WASI module');
+    assert.throws(() => new WebAssembly.Instance(wasi, {}), TypeError, 'no WASI module');
     assert.throws(() => new WebAssembly.Instance(wasi, { wasi_snapshot_preview1: {} }), LinkError, 'no memory in it');
 
     new Uint8Array(wasi_snapshot_preview1.m.buffer)[0] = 8;

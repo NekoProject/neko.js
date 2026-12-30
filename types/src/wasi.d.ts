@@ -100,7 +100,7 @@ declare module 'neko:wasi' {
         /**
          * Returns an import object with {@link WASI.wasiImport} under the name of the
          * {@link WASIOptions.version}. The module has to import that name, otherwise its
-         * instantiation throws a `LinkError`.
+         * instantiation throws a `TypeError`.
          */
         getImportObject(): Record<string, Record<string, Function>>;
 
