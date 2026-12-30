@@ -3598,6 +3598,10 @@ static const JSCFunctionListEntry tjs_wasm_instance_funcs[] = {
 };
 
 void tjs__wasm_global_init(void) {
+    /* By default, WAMR also logs warnings, for example about modules that Node.js accepts
+     * silently. The reason why a module can't be loaded is in the exception. */
+    wasm_runtime_set_log_level(WASM_LOG_LEVEL_FATAL);
+
     wasm_host_refs.resolve_func = tjs__wasm_resolve_func;
     wasm_host_refs.enlarge_table = tjs__wasm_enlarge_table;
     wasm_host_externrefs.set_global = tjs__wasm_set_externref_global;

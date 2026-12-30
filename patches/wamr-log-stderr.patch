@@ -1,0 +1,79 @@
+Write WAMR's messages to stderr. stdout belongs to the program, which may write something there
+that another program parses.
+
+tjs__wasm_global_init turns off everything that goes through bh_log() below the level "fatal",
+as nobody but us could make use of it. What os_printf() writes directly has no level, for example
+when listen() fails on Windows. A failed assertion of a Debug build is fatal, so that it is still
+reported.
+
+--- a/core/shared/platform/darwin/platform_init.c
++++ b/core/shared/platform/darwin/platform_init.c
+@@ -23,7 +23,7 @@
+ 
+     va_start(ap, format);
+ #ifndef BH_VPRINTF
+-    ret += vprintf(format, ap);
++    ret += vfprintf(stderr, format, ap);
+ #else
+     ret += BH_VPRINTF(format, ap);
+ #endif
+@@ -36,7 +36,7 @@
+ os_vprintf(const char *format, va_list ap)
+ {
+ #ifndef BH_VPRINTF
+-    return vprintf(format, ap);
++    return vfprintf(stderr, format, ap);
+ #else
+     return BH_VPRINTF(format, ap);
+ #endif
+--- a/core/shared/platform/linux/platform_init.c
++++ b/core/shared/platform/linux/platform_init.c
+@@ -23,7 +23,7 @@
+ 
+     va_start(ap, format);
+ #ifndef BH_VPRINTF
+-    ret += vprintf(format, ap);
++    ret += vfprintf(stderr, format, ap);
+ #else
+     ret += BH_VPRINTF(format, ap);
+ #endif
+@@ -36,7 +36,7 @@
+ os_vprintf(const char *format, va_list ap)
+ {
+ #ifndef BH_VPRINTF
+-    return vprintf(format, ap);
++    return vfprintf(stderr, format, ap);
+ #else
+     return BH_VPRINTF(format, ap);
+ #endif
+--- a/core/shared/platform/windows/platform_init.c
++++ b/core/shared/platform/windows/platform_init.c
+@@ -43,7 +43,7 @@
+ 
+     va_start(ap, format);
+ #ifndef BH_VPRINTF
+-    ret += vprintf(format, ap);
++    ret += vfprintf(stderr, format, ap);
+ #else
+     ret += BH_VPRINTF(format, ap);
+ #endif
+@@ -56,7 +56,7 @@
+ os_vprintf(const char *format, va_list ap)
+ {
+ #ifndef BH_VPRINTF
+-    return vprintf(format, ap);
++    return vfprintf(stderr, format, ap);
+ #else
+     return BH_VPRINTF(format, ap);
+ #endif
+--- a/core/shared/utils/bh_assert.c
++++ b/core/shared/utils/bh_assert.c
+@@ -18,7 +18,7 @@
+     if (!expr_string)
+         expr_string = "NULL EXPR_STRING";
+ 
+-    LOG_ERROR("\nASSERTION FAILED: %s, at file %s, line %d\n", expr_string,
++    LOG_FATAL("\nASSERTION FAILED: %s, at file %s, line %d\n", expr_string,
+               file_name, line_number);
+ 
+     abort();
