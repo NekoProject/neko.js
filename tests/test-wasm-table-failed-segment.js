@@ -1,11 +1,11 @@
 // If an element or data segment of a module doesn't fit, there is no instance, and a table
 // that it would have imported has none of its functions (NJS-89).
 //
-// Node.js differs: it throws a RuntimeError, and keeps the functions of earlier segments.
+// Node.js differs: it keeps the functions of earlier segments.
 
 import assert from 'neko:assert';
 
-const { Instance, LinkError, Memory, Table } = WebAssembly;
+const { Instance, Memory, RuntimeError, Table } = WebAssembly;
 
 // (module (type $number (func (result i32)))
 //         (import "env" "t" (table $t 3 funcref))
@@ -60,7 +60,7 @@ for (const [ name, module ] of Object.entries({ elements, data })) {
     t.set(2, call);
 
     for (let i = 0; i < 3; i++) {
-        assert.throws(() => new Instance(module, { env: { t, m: new Memory({ initial: 1 }) } }), LinkError, name);
+        assert.throws(() => new Instance(module, { env: { t, m: new Memory({ initial: 1 }) } }), RuntimeError, name);
         assert.is(t.get(0), null, `${name}: no function of the instance is left`);
         assert.is(t.get(2), call, `${name}: other functions stay`);
     }

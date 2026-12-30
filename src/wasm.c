@@ -2559,6 +2559,13 @@ static bool tjs__wasm_run(JSContext *ctx, TJSWasmInstance *i, wasm_function_inst
     return ok;
 }
 
+/* Whether instantiating failed because an active segment doesn't fit. That is a trap, not a
+ * link error, and only WAMR's message tells them apart. */
+static bool tjs__wasm_is_segment_trap(const char *error) {
+    return strcmp(error, "WASM module instantiate failed: out of bounds memory access") == 0 ||
+           strcmp(error, "WASM module instantiate failed: out of bounds table access") == 0;
+}
+
 /*
  * buildInstance(module, funcs, globals, memory, tables, wasiOptions, wrappers)
  *
@@ -2635,7 +2642,9 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
         /* An element segment may have fitted, but not the next one. */
         tjs__wasm_clear_tables(ctx, i);
         JS_FreeValue(ctx, obj);
-        return tjs_throw_wasm_error(ctx, "LinkError", error_buf);
+        return tjs_throw_wasm_error(ctx,
+                                    tjs__wasm_is_segment_trap(error_buf) ? "RuntimeError" : "LinkError",
+                                    error_buf);
     }
 
     i->module = m;
