@@ -120,6 +120,24 @@ static JSValue tjs_isUndetachableArrayBuffer(JSContext *ctx, JSValue this_val, i
     return JS_NewBool(ctx, JS_IsUndetachableArrayBuffer(argv[0]) == 1);
 }
 
+/* undefined if the value is not a promise. Does not mark a rejection as handled. */
+static JSValue tjs_promiseState(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    switch (JS_PromiseState(ctx, argv[0])) {
+        case JS_PROMISE_PENDING:
+            return JS_NewString(ctx, "pending");
+        case JS_PROMISE_FULFILLED:
+            return JS_NewString(ctx, "fulfilled");
+        case JS_PROMISE_REJECTED:
+            return JS_NewString(ctx, "rejected");
+        default:
+            return JS_UNDEFINED;
+    }
+}
+
+static JSValue tjs_promiseResult(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    return JS_PromiseResult(ctx, argv[0]);
+}
+
 static JSValue tjs_exepath(JSContext *ctx, JSValue this_val) {
     char buf[1024];
     size_t size = sizeof(buf);
@@ -201,6 +219,8 @@ static const JSCFunctionListEntry tjs_sys_funcs[] = {
     TJS_CFUNC_DEF("isArrayBuffer", 1, tjs_isArrayBuffer),
     TJS_CFUNC_DEF("isImmutableArrayBuffer", 1, tjs_isImmutableArrayBuffer),
     TJS_CFUNC_DEF("isUndetachableArrayBuffer", 1, tjs_isUndetachableArrayBuffer),
+    TJS_CFUNC_DEF("promiseState", 1, tjs_promiseState),
+    TJS_CFUNC_DEF("promiseResult", 1, tjs_promiseResult),
     TJS_CFUNC_MAGIC_DEF("stdoutPrint", 1, tjs_print, 0),
     TJS_CFUNC_MAGIC_DEF("stderrPrint", 1, tjs_print, 1),
     TJS_CGETSET_DEF("exePath", tjs_exepath, NULL),

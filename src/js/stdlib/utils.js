@@ -23,6 +23,8 @@
 // OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
 // USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+import core from 'tjs:internal/core';
+
 function extend(origin, add) {
     // Don't do anything if add isn't an object
     if (!add || !isObject(add)) {
@@ -295,7 +297,13 @@ function formatValue(ctx, value, recurseTimes) {
         base = ' ' + formatError(value);
     }
 
-    if (keys.length === 0 && (!array || value.length === 0)) {
+    const promiseState = core.promiseState(value);
+
+    if (promiseState) {
+        braces = [ 'Promise {', '}' ];
+    }
+
+    if (keys.length === 0 && (!array || value.length === 0) && !promiseState) {
         return braces[0] + base + braces[1];
     }
 
@@ -303,7 +311,7 @@ function formatValue(ctx, value, recurseTimes) {
         if (isRegExp(value)) {
             return ctx.stylize(RegExp.prototype.toString.call(value), 'regexp');
         } else {
-            return ctx.stylize('[Object]', 'special');
+            return ctx.stylize(promiseState ? '[Promise]' : '[Object]', 'special');
         }
     }
 
@@ -317,6 +325,10 @@ function formatValue(ctx, value, recurseTimes) {
         output = keys.map(function(key) {
             return formatProperty(ctx, value, recurseTimes, visibleKeys, key, array);
         });
+    }
+
+    if (promiseState) {
+        output.unshift(formatPromise(ctx, value, promiseState, recurseTimes));
     }
 
     ctx.seen.pop();
@@ -406,6 +418,24 @@ function formatArray(ctx, value, recurseTimes, visibleKeys, keys) {
     return output;
 }
 
+function formatPromise(ctx, value, state, recurseTimes) {
+    if (state === 'pending') {
+        return ctx.stylize('<pending>', 'special');
+    }
+
+    const result = formatNested(ctx, core.promiseResult(value), recurseTimes).replaceAll('\n', '\n  ');
+
+    return state === 'rejected' ? ctx.stylize('<rejected>', 'special') + ' ' + result : result;
+}
+
+function formatNested(ctx, value, recurseTimes) {
+    if (ctx.seen.indexOf(value) >= 0) {
+        return ctx.stylize('[Circular]', 'special');
+    }
+
+    return formatValue(ctx, value, recurseTimes === null ? null : recurseTimes - 1);
+}
+
 function formatKey(ctx, key, visible) {
     let str = visible ? '' : '[';
 
@@ -442,26 +472,18 @@ function formatProperty(ctx, value, recurseTimes, visibleKeys, key, array) {
     }
 
     if (!str) {
-        if (ctx.seen.indexOf(desc.value) < 0) {
-            if (recurseTimes === null) {
-                str = formatValue(ctx, desc.value, null);
-            } else {
-                str = formatValue(ctx, desc.value, recurseTimes - 1);
-            }
+        str = formatNested(ctx, desc.value, recurseTimes);
 
-            if (str.indexOf('\n') > -1) {
-                if (array) {
-                    str = str.split('\n').map(function(line) {
-                        return '  ' + line;
-                    }).join('\n').slice(2);
-                } else {
-                    str = '\n' + str.split('\n').map(function(line) {
-                        return '   ' + line;
-                    }).join('\n');
-                }
+        if (str.indexOf('\n') > -1) {
+            if (array) {
+                str = str.split('\n').map(function(line) {
+                    return '  ' + line;
+                }).join('\n').slice(2);
+            } else {
+                str = '\n' + str.split('\n').map(function(line) {
+                    return '   ' + line;
+                }).join('\n');
             }
-        } else {
-            str = ctx.stylize('[Circular]', 'special');
         }
     }
 
