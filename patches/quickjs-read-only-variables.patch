@@ -1,0 +1,160 @@
+Throw a TypeError when strict code assigns to the name of a function expression that is
+not strict itself. The name is read-only, but outside of strict code an assignment to
+it is ignored (InstantiateOrdinaryFunctionExpression creates a binding that is not
+strict, see SetMutableBinding). QuickJS only looked at the function that has the name:
+`(function f() { (() => { 'use strict'; f = 5; })(); })()` did nothing.
+
+A class is always strict code, also the parts of it that belong to the function around
+it, such as `class { [f = 5]() {} }`. That is what is_strict_mode of a scope is for.
+
+In a `with` statement, an assignment creates its reference before it evaluates the
+value, and it may not assign at all (`f ||= 5`). So the reference throws when it is
+used: its property is not writable.
+
+Upstream has the same bug (2605c2af).
+
+diff --git a/quickjs.c b/quickjs.c
+index ce8c7dc..176e6db 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -788,6 +788,7 @@ typedef struct JSVarScope {
+     int first;   /* index into fd->vars of the last variable in this scope */
+     uint8_t has_using : 1; /* scope has using declarations */
+     uint8_t is_await_using : 1; /* scope has await using declarations */
++    uint8_t is_strict_mode : 1; /* also true for a class in sloppy code */
+     int using_label_catch; /* label for catch handler (-1 if none) */
+     int using_label_end;   /* label for end of disposal block (-1 if none) */
+ } JSVarScope;
+@@ -10646,6 +10647,12 @@ retry:
+                spaces. */
+             if (p->class_id == JS_CLASS_MODULE_NS)
+                 goto read_only_prop;
++            /* only the objects of OP_make_loc_ref and OP_make_var_ref_ref
++               refer to variables that are read-only */
++            if (unlikely(!(prs->flags & JS_PROP_WRITABLE))) {
++                JS_ThrowTypeErrorReadOnly(ctx, JS_PROP_THROW, prop);
++                goto fail;
++            }
+             set_value(ctx, pr->u.var_ref->pvalue, val);
+             return true;
+         } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
+@@ -19168,6 +19175,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 JSProperty *pr;
+                 JSAtom atom;
+                 int idx;
++                bool is_read_only = false;
+                 atom = get_u32(pc);
+                 idx = get_u16(pc + 4);
+                 pc += 6;
+@@ -19175,14 +19183,23 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 if (unlikely(JS_IsException(sp[-1])))
+                     goto exception;
+                 if (opcode == OP_make_var_ref_ref) {
++                    JSClosureVar *cv = &b->closure_var[idx];
++                    is_read_only = cv->is_const ||
++                        cv->var_kind == JS_VAR_FUNCTION_NAME;
+                     var_ref = var_refs[idx];
+                     JS_REF_COUNT(var_ref)++;
+                 } else {
++                    if (opcode == OP_make_loc_ref) {
++                        JSVarDef *vd = &b->vardefs[b->arg_count + idx];
++                        is_read_only = vd->is_const ||
++                            vd->var_kind == JS_VAR_FUNCTION_NAME;
++                    }
+                     var_ref = get_var_ref(ctx, sf, idx, opcode == OP_make_arg_ref);
+                     if (!var_ref)
+                         goto exception;
+                 }
+                 pr = add_property(ctx, JS_VALUE_GET_OBJ(sp[-1]), atom,
++                                  is_read_only ? JS_PROP_VARREF :
+                                   JS_PROP_WRITABLE | JS_PROP_VARREF);
+                 if (!pr) {
+                     free_var_ref(rt, var_ref);
+@@ -24486,6 +24503,7 @@ static int push_scope(JSParseState *s) {
+         fd->scopes[scope].first = fd->scope_first;
+         fd->scopes[scope].has_using = 0;
+         fd->scopes[scope].is_await_using = 0;
++        fd->scopes[scope].is_strict_mode = fd->is_strict_mode;
+         fd->scopes[scope].using_label_catch = -1;
+         fd->scopes[scope].using_label_end = -1;
+         emit_op(s, OP_enter_scope);
+@@ -34122,9 +34140,10 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+     int label_done;
+     JSFunctionDef *fd;
+     JSVarDef *vd;
+-    bool is_pseudo_var, is_arg_scope;
++    bool is_pseudo_var, is_arg_scope, is_strict_mode, is_read_only;
+ 
+     label_done = -1;
++    is_strict_mode = s->is_strict_mode || s->scopes[scope_level].is_strict_mode;
+ 
+     /* XXX: could be simpler to use a specific function to
+        resolve the pseudo variables */
+@@ -34192,11 +34211,11 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+         }
+     }
+     if (var_idx >= 0) {
+-        if ((op == OP_scope_put_var || op == OP_scope_make_ref) &&
+-            !(var_idx & ARGUMENT_VAR_OFFSET) &&
+-            s->vars[var_idx].is_const) {
+-            /* only happens when assigning a function expression name
+-               in strict mode */
++        is_read_only = !(var_idx & ARGUMENT_VAR_OFFSET) &&
++            (s->vars[var_idx].is_const ||
++             (is_strict_mode &&
++              s->vars[var_idx].var_kind == JS_VAR_FUNCTION_NAME));
++        if (op == OP_scope_put_var && is_read_only) {
+             dbuf_putc(bc, OP_throw_error);
+             dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
+             dbuf_putc(bc, JS_THROW_VAR_RO);
+@@ -34207,7 +34226,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+            can be used with a closure (module global variable case). */
+         switch (op) {
+         case OP_scope_make_ref:
+-            if (!(var_idx & ARGUMENT_VAR_OFFSET) &&
++            if (!(var_idx & ARGUMENT_VAR_OFFSET) && !is_read_only &&
+                 s->vars[var_idx].var_kind == JS_VAR_FUNCTION_NAME) {
+                 /* Create a dummy object reference for the func_var */
+                 dbuf_putc(bc, OP_object);
+@@ -34218,7 +34237,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+                 dbuf_putc(bc, OP_push_atom_value);
+                 dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
+             } else
+-            if (label_done == -1 && can_opt_put_ref_value(bc_buf, ls->pos)) {
++            if (label_done == -1 && !is_read_only &&
++                can_opt_put_ref_value(bc_buf, ls->pos)) {
+                 int get_op;
+                 if (var_idx & ARGUMENT_VAR_OFFSET) {
+                     get_op = OP_get_arg;
+@@ -34436,8 +34456,10 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+         }
+         if (idx >= 0) {
+         has_idx:
+-            if ((op == OP_scope_put_var || op == OP_scope_make_ref) &&
+-                s->closure_var[idx].is_const) {
++            is_read_only = s->closure_var[idx].is_const ||
++                (is_strict_mode &&
++                 s->closure_var[idx].var_kind == JS_VAR_FUNCTION_NAME);
++            if (op == OP_scope_put_var && is_read_only) {
+                 dbuf_putc(bc, OP_throw_error);
+                 dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
+                 dbuf_putc(bc, JS_THROW_VAR_RO);
+@@ -34445,7 +34467,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+             }
+             switch (op) {
+             case OP_scope_make_ref:
+-                if (s->closure_var[idx].var_kind == JS_VAR_FUNCTION_NAME) {
++                if (!is_read_only &&
++                    s->closure_var[idx].var_kind == JS_VAR_FUNCTION_NAME) {
+                     /* Create a dummy object reference for the func_var */
+                     dbuf_putc(bc, OP_object);
+                     dbuf_putc(bc, OP_get_var_ref);
+@@ -34455,7 +34478,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+                     dbuf_putc(bc, OP_push_atom_value);
+                     dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
+                 } else
+-                if (label_done == -1 &&
++                if (label_done == -1 && !is_read_only &&
+                     can_opt_put_ref_value(bc_buf, ls->pos)) {
+                     int get_op;
+                     if (s->closure_var[idx].is_lexical)

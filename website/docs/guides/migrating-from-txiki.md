@@ -402,7 +402,7 @@ In `(function x() { … })`, a variable, parameter or function called `x` inside
 
 The same goes for a variable that `eval('var x = 4')` declares.
 
-Without such a variable, `x` always stays the function. Assigning to it does nothing, or throws a `TypeError` if the function is in strict mode. In txiki.js, an assignment replaces it if it is in a nested function that calls `eval()` directly, or in the code that this `eval()` runs.
+Without such a variable, `x` always stays the function. Assigning to it does nothing, or throws a `TypeError` if the assignment is in strict mode. In txiki.js, an assignment replaces it if it is in a nested function that calls `eval()` directly, or in the code that this `eval()` runs. An assignment in strict mode does nothing there if the function `x` isn't in strict mode itself.
 
 ## import.meta.url
 
