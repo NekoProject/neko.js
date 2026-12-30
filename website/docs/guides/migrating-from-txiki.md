@@ -524,6 +524,8 @@ Only letters name a drive. In txiki.js, `isAbsolute('_:/x')` is `true` too.
 
 On Windows, `neko.spawn()` throws an `EINVAL` error for `.bat` and `.cmd` files such as `npm.cmd`, as Node.js does. txiki.js runs them, together with any command contained in the arguments. See [how to run a batch file](child-processes.md#running-a-batch-file-on-windows).
 
+The pipes of a child process stay open until it exits, as in Node.js, also those that your program no longer refers to. In txiki.js, garbage collection closes them. The child can then end with `SIGPIPE` when it writes, or sees the end of its `stdin`. If you relied on that end, close the stream yourself with `proc.stdin.close()`, or a child such as `cat` keeps running, and your program with it.
+
 As in Node.js, `neko.spawn()` throws a `TypeError` if the program, an argument, `cwd` or a name or value in `env` contains a null byte (`\0`). So does `neko.exec()`. In txiki.js, the child process gets only what is before it.
 
 ## Stdout and stderr

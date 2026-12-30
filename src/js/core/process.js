@@ -1,5 +1,7 @@
 import core from 'tjs:internal/core';
 
+const kPipes = Symbol('pipes');
+
 function silentClose(handle) {
     try {
         handle.close();
@@ -218,6 +220,11 @@ export function spawn(args, options) {
     opts.onexit = resolve;
 
     const proc = core.spawn(args, opts);
+
+    // While the process runs, its native object is never collected. As in Node.js, neither are its
+    // pipes: the GC would close them, which the process sees as the end of its stdin, or as an error
+    // when it writes.
+    proc[kPipes] = [ stdin, stdout, stderr ];
 
     return new Subprocess(proc, promise, stdin, stdout, stderr);
 }
