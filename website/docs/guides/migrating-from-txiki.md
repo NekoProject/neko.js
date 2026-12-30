@@ -31,6 +31,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [Functions in blocks](#functions-in-blocks)
 - [`import.meta.url`](#importmetaurl)
 - [HTTP imports](#http-imports)
+- [Text imports](#text-imports)
 - [Workers](#workers)
 - [SQLite](#sqlite)
 - [Files](#files)
@@ -401,6 +402,10 @@ Code that removes `file://` from the URL gets the escaped path, and doesn't find
 ## HTTP imports
 
 Importing an `https:` URL fails if the server redirects to an `http:` URL. A module that was loaded over HTTPS can't import from an `http:` URL either. txiki.js loads both, although anyone on the network can replace code that arrives over plain HTTP. Change the URL to the final `https:` one. If the server has no HTTPS, import its `http:` URL from a file of your own.
+
+## Text imports
+
+As in Node.js, an import with `type: 'text'` drops the byte order mark that some editors on Windows write at the start of a file. In txiki.js, the string starts with `\uFEFF`. To see whether a file has one, import it with `type: 'bytes'`.
 
 ## Workers
 

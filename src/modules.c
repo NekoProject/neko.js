@@ -146,9 +146,11 @@ JSModuleDef *tjs_module_loader(JSContext *ctx, const char *module_name, void *op
     static const char tjs_prefix[] = "tjs:";
     static const char neko_prefix[] = "neko:";
     static const char tjs_internal_prefix[] = "tjs:internal/";
+    static const char bom[] = "\xef\xbb\xbf";
 
     JSModuleDef *m;
     JSValue val;
+    size_t bom_len;
     int r;
     int type;
     bool use_realpath = false;
@@ -212,6 +214,9 @@ JSModuleDef *tjs_module_loader(JSContext *ctx, const char *module_name, void *op
     /* Add null termination, required by JS_Eval / JS_ParseJSON. */
     tbuf_putc(&dbuf, '\0');
 
+    /* As in Node.js, neither JSON nor text gets the byte order mark. JS_Eval takes it as white space. */
+    bom_len = strncmp((char *) dbuf.buf, bom, strlen(bom)) == 0 ? strlen(bom) : 0;
+
     /* Now load the module for real. */
     switch (type) {
         case JS_IMPORT_TYPE_JS:
@@ -221,16 +226,11 @@ JSModuleDef *tjs_module_loader(JSContext *ctx, const char *module_name, void *op
                           module_name,
                           JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
             break;
-        case JS_IMPORT_TYPE_JSON: {
-            /* A byte order mark is white space in JavaScript, so JS_Eval accepts it, but not in JSON. */
-            static const char bom[] = "\xef\xbb\xbf";
-            size_t skip = strncmp((char *) dbuf.buf, bom, strlen(bom)) == 0 ? strlen(bom) : 0;
-
-            val = JS_ParseJSON(ctx, (char *) dbuf.buf + skip, dbuf.size - 1 - skip, module_name);
+        case JS_IMPORT_TYPE_JSON:
+            val = JS_ParseJSON(ctx, (char *) dbuf.buf + bom_len, dbuf.size - 1 - bom_len, module_name);
             break;
-        }
         case JS_IMPORT_TYPE_TEXT:
-            val = JS_NewStringLen(ctx, (char *) dbuf.buf, dbuf.size - 1);
+            val = JS_NewStringLen(ctx, (char *) dbuf.buf + bom_len, dbuf.size - 1 - bom_len);
             break;
         case JS_IMPORT_TYPE_BYTES:
             val = TJS_NewUint8Array(ctx, dbuf.buf, dbuf.size - 1);

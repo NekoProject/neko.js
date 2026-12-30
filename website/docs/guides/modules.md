@@ -87,6 +87,8 @@ import template from './template.html' with { type: 'text' };
 import query from './query.sql' with { type: 'text' };
 ```
 
+The file is read as UTF-8. A byte order mark at its start is not part of the string.
+
 ### Bytes
 
 ```javascript
