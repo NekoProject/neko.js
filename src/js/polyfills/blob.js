@@ -215,7 +215,7 @@ class Blob {
         const decoder = new TextDecoder();
         const partsStr = [];
 
-        for await (const part of this.stream()) {
+        for (const part of flattenParts(this.#parts)) {
             partsStr.push(decoder.decode(part, { stream: true }));
         }
 
@@ -233,9 +233,7 @@ class Blob {
      * @return {Promise<ArrayBuffer>}
      */
     async arrayBuffer () {
-        const { buffer } = await this.#read();
-
-        return buffer;
+        return this.#read().buffer;
     }
 
     /**
@@ -249,14 +247,15 @@ class Blob {
     }
 
     // Not bytes() itself, which a caller may have replaced with a polyfill
-    // built on arrayBuffer().
-    async #read () {
-        const data = new Uint8Array(this.size);
+    // built on arrayBuffer(). Like text(), it must not use size and stream(),
+    // which a subclass can override.
+    #read () {
+        const data = new Uint8Array(this.#size);
         let offset = 0;
 
-        for await (const chunk of this.stream()) {
-            data.set(chunk, offset);
-            offset += chunk.length;
+        for (const part of flattenParts(this.#parts)) {
+            data.set(part, offset);
+            offset += part.length;
         }
 
         return data;

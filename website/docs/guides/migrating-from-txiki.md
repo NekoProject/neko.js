@@ -124,7 +124,9 @@ As in Node.js, `response.blob()` and `request.blob()` parse and normalize the `C
 
 As in Node.js, `structuredClone()` and `postMessage()` copy a `Blob` or `File` itself, without the properties your program added to it and without the fields of a subclass. In txiki.js the copy is a plain object that has only those. Send them next to the `Blob`: `postMessage({ blob, id: blob.id })`.
 
-As in Node.js, a `Blob` made from other ones contains their real bytes, also if a subclass overrides `stream()` or `slice()`. txiki.js calls these methods to read the inner `Blob`. To use what they return, read it first: `new Blob([ await new Response(part.stream()).bytes() ])`.
+As in Node.js, `text()` and `arrayBuffer()` read the real bytes of a `Blob`, also if a subclass overrides `stream()` or `size`. In txiki.js they return what `stream()` gives. To get that, call `new Response(blob.stream()).text()`, or override `text()` and `arrayBuffer()` too.
+
+In the same way, a `Blob` made from other ones contains their real bytes, also if a subclass overrides `stream()` or `slice()`. txiki.js calls these methods to read the inner `Blob`. To use what they return, read it first: `new Blob([ await new Response(part.stream()).bytes() ])`.
 
 ## FormData
 
