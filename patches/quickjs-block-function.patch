@@ -119,21 +119,23 @@ index ec1e028..de3ea0f 100644
          }
          break;
      case TOK_WHILE:
-@@ -35144,6 +35153,24 @@ static bool code_match(CodeContext *s, int pos, ...)
+@@ -35144,6 +35153,26 @@ static bool code_match(CodeContext *s, int pos, ...)
      return ret;
  }
  
 +/* Where a `var` in eval code creates its variable. Returns the index of the
 +   closure variable that already has this name, or else of the object that holds
 +   the variables that eval() adds to a function, or -1 for the global object. The
-+   parameter of a catch clause does not count as such a variable (annex B.3.4). */
++   parameter of a catch clause does not count as such a variable (annex B.3.4), and
++   neither do parameters outside of the scope of the body. */
 +static int find_eval_var(JSFunctionDef *s, JSAtom name)
 +{
 +    int idx;
 +
 +    for (idx = 0; idx < s->closure_var_count; idx++) {
 +        JSClosureVar *cv = &s->closure_var[idx];
-+        if ((cv->var_name == name && cv->var_kind != JS_VAR_CATCH) ||
++        if ((cv->var_name == name && cv->var_kind != JS_VAR_CATCH &&
++             cv->var_kind != JS_VAR_PARAMETER) ||
 +            cv->var_name == JS_ATOM__var_ ||
 +            cv->var_name == JS_ATOM__arg_var_)
 +            return idx;

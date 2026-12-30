@@ -437,6 +437,19 @@ In a function whose parameters have default values, `var arguments` in the body 
 
 Without such a variable, the default values and the body share one `arguments`, so an assignment in one changes the other. In txiki.js, they don't if the function calls `eval()` directly.
 
+## Variables with the name of a parameter
+
+If the parameters have default values, destructuring or `...`, a variable that a direct `eval()` declares hides the parameter of the same name, as in Node.js:
+
+```js
+(function (x = 3) {
+    eval('var x');
+    return x; // undefined; in txiki.js: 3
+})();
+```
+
+After `delete x`, `x` is the parameter again. In txiki.js, `delete x` does nothing here, because `eval()` uses the parameter instead of declaring a variable.
+
 ## import.meta.url
 
 As in Node.js, spaces, `#`, `?`, `%`, letters outside ASCII and some other characters of the path are escaped. For `/my app/main.js`, the URL is `file:///my%20app/main.js`; in txiki.js it is `file:///my app/main.js`. On Windows, it is `file:///C:/app/main.js` instead of `file://C:\app\main.js`.
