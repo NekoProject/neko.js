@@ -54,7 +54,6 @@ typedef struct {
     char *protocol;
     /* Why we refused the server's answer, if we did. */
     const char *refusal;
-    char extensions[256];
     /* Custom request headers (parallel arrays). */
     JSValue header_names;
     JSValue header_values;
@@ -221,11 +220,13 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
             if (w->closing.started) {
                 return -1;
             }
-            /* Capture negotiated protocol and extensions while headers are still available.
+            /* Capture negotiated protocol while headers are still available.
              * lws releases the header table before CLIENT_ESTABLISHED fires. */
             w->protocol = copy_header(wsi, WSI_TOKEN_PROTOCOL);
-            if (lws_hdr_copy(wsi, w->extensions, sizeof(w->extensions), WSI_TOKEN_EXTENSIONS) <= 0) {
-                w->extensions[0] = '\0';
+            /* We offer no extensions. lws is built without them, so it does not check this. */
+            if (lws_hdr_total_length(wsi, WSI_TOKEN_EXTENSIONS) > 0) {
+                w->refusal = "HS: EXT: unknown ext";
+                return -1;
             }
             /* lws refuses a subprotocol that we did not offer, but takes an answer without
              * one, and one that names several. No name has a comma in it. */
@@ -623,11 +624,8 @@ static JSValue tjs_ws_bufferedamount_get(JSContext *ctx, JSValue this_val) {
 }
 
 static JSValue tjs_ws_extensions_get(JSContext *ctx, JSValue this_val) {
-    TJSWs *w = tjs_ws_get(ctx, this_val);
-    if (!w) {
-        return JS_EXCEPTION;
-    }
-    return JS_NewString(ctx, w->extensions);
+    /* A server that chooses one is refused, as we offer none. */
+    return JS_NewString(ctx, "");
 }
 
 static const JSCFunctionListEntry tjs_ws_proto_funcs[] = {

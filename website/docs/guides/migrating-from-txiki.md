@@ -231,6 +231,7 @@ As in Node.js, the stored items are properties: `in` and `Object.keys()` find th
 - A handshake that is answered with a redirect fails. Connect to the final URL.
 - Subprotocols have to be tokens, such as `chat.v1`, and different from each other. Otherwise the constructor throws a `SyntaxError`.
 - If you ask for subprotocols and the server doesn't choose one of them, the connection fails with an `error` event. In txiki.js it opens, and `protocol` is empty.
+- If the server chooses an extension such as `permessage-deflate`, the connection fails with an `error` event, because neko.js never asks for one. In txiki.js it opens. A server may only choose an extension that the client asked for, so this has to be fixed on the server.
 - `WebSocket` sends no `Origin` header, and neither does `fetch()`. If the server asks for one, set it: `new WebSocket(url, { headers: { Origin: 'https://example.com' } })`.
 - When the connection is lost, there is an `error` event and the close code is `1006`; in txiki.js it is `1005`, without an `error` event. The `closed` promise of a `WebSocketStream` rejects then.
 - In an `error` event, `readyState` is already `CLOSED`. In txiki.js it is still `CONNECTING`. To find out whether the connection was ever open, remember that the `open` event came.

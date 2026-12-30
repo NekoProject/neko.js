@@ -1962,7 +1962,7 @@ declare global {
          * aborting it closes the connection.
          */
         writable: WritableStream<string | ArrayBuffer | ArrayBufferView | Blob>;
-        /** The extensions the server selected, or an empty string. */
+        /** Always an empty string: neko.js does not support any extensions. */
         extensions: string;
         /** The subprotocol the server selected, or an empty string if none was offered. */
         protocol: string;
