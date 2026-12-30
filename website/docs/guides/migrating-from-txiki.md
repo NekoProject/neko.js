@@ -187,6 +187,7 @@ As in Node.js:
 - `postMessage()` throws a `DataCloneError` for a value that can't be copied, as `structuredClone()` does. In txiki.js it throws a `TypeError`. Check `error.name === 'DataCloneError'`. For a value that is nested too deeply, `structuredClone()` throws a `RangeError`; in txiki.js it throws a `DataCloneError`.
 - `structuredClone()` throws a `DataCloneError` if an object is in the `transfer` list twice, as `postMessage()` does. In txiki.js, an `ArrayBuffer` can be listed twice. To remove duplicates, pass `[...new Set(list)]`.
 - Properties with a symbol as their key are not copied. Use a string.
+- A symbol as a value, also inside an object, an array or a `Map`, throws a `DataCloneError`. In txiki.js it is copied. Send a string instead.
 - The copy of a frozen array is not frozen. In txiki.js, the copy that `structuredClone()` makes can't be changed. Call `Object.freeze()` on the copy if you need that.
 - A `CryptoKey` is copied as a key, without the properties your program added to it. In txiki.js the copy is a plain object that has only those. Send them next to the key: `postMessage({ key, kid: key.kid })`.
 - A `WebAssembly.Module` is copied as a module, so a Worker can instantiate one that you have compiled already. The Worker compiles it again.

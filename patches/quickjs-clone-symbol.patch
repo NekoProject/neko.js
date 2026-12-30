@@ -1,0 +1,21 @@
+Without JS_WRITE_OBJ_BYTECODE, JS_WriteObject() makes a structured clone, which can't
+contain a symbol. Throw for one, as for a function. The error becomes a DataCloneError in
+quickjs-clone-getters.patch, which also leaves out properties with a symbol as their key.
+
+Upstream copies symbols on purpose (c25aad7b), also without that option.
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..e3f7c87 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -39272,6 +39272,10 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+     case JS_TAG_SYMBOL:
+         {
+             JSAtomStruct *p = JS_VALUE_GET_PTR(obj);
++            if (!s->allow_bytecode) {
++                JS_ThrowTypeError(s->ctx, "symbols can't be cloned");
++                goto fail;
++            }
+             if (p->atom_type != JS_ATOM_TYPE_GLOBAL_SYMBOL && p->atom_type != JS_ATOM_TYPE_SYMBOL) {
+                 JS_ThrowTypeError(s->ctx, "unsupported symbol type");
+                 goto fail;
