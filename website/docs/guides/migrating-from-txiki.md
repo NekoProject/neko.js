@@ -408,6 +408,30 @@ Without such a variable, `x` always stays the function. Assigning to it does not
 
 Assigning to a `const` before its declaration has run throws a `ReferenceError`, like for `let`: `x = 3; const x = 8;`. In txiki.js, it is a `TypeError`. Once the declaration has run, it is a `TypeError` in both.
 
+## Variables called `arguments`
+
+A parameter or variable called `arguments` replaces the arguments object, as in Node.js. In txiki.js, `arguments` can still be the object if the code calls `eval()` directly:
+
+```js
+(function (arguments) {
+    eval('');
+    return arguments; // 4; in txiki.js: the arguments object
+})(4);
+```
+
+The same goes for a variable that `eval('var arguments = 4')` declares.
+
+In a function whose parameters have default values, `var arguments` in the body is a different variable from the `arguments` in the default values:
+
+```js
+(function (get = () => typeof arguments) {
+    var arguments = 4;
+    return get(); // 'object'; in txiki.js: 'number'
+})();
+```
+
+Without such a variable, the default values and the body share one `arguments`, so an assignment in one changes the other. In txiki.js, they don't if the function calls `eval()` directly.
+
 ## import.meta.url
 
 As in Node.js, spaces, `#`, `?`, `%`, letters outside ASCII and some other characters of the path are escaped. For `/my app/main.js`, the URL is `file:///my%20app/main.js`; in txiki.js it is `file:///my app/main.js`. On Windows, it is `file:///C:/app/main.js` instead of `file://C:\app\main.js`.
