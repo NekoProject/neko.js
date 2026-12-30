@@ -16,6 +16,7 @@ core.defineEventAttribute(Object.getPrototypeOf(self), 'error');
 
 core.workerRunPreloads = async (preloads, evalEntry) => {
     for (const preload of preloads) {
+        core.entryName = preload;
         await import(preload);
     }
 

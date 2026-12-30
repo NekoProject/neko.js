@@ -1124,6 +1124,7 @@ static void broadcast_do_close(TJSBroadcast *bc) {
         return;
     }
     bc->closed = true;
+    uv_unref((uv_handle_t *) &bc->async);
 
     uv_mutex_lock(&bc_lock);
     list_del(&bc->link);
@@ -1198,11 +1199,15 @@ static JSValue tjs_broadcast_new(JSContext *ctx, JSValue this_val, int argc, JSV
 
     CHECK_EQ(uv_async_init(tjs_get_loop(ctx), &bc->async, broadcast_async_cb), 0);
     bc->async.data = bc;
-    /* An open BroadcastChannel must not, on its own, keep the event loop alive: a
-     * program that never calls close() must still be able to exit. Keep the async
-     * unref'd; buffered messages are still delivered while the loop is running for
-     * other reasons. */
-    uv_unref((uv_handle_t *) &bc->async);
+    /* An open BroadcastChannel must not, on its own, keep the main program running: one
+     * that never calls close() must still be able to exit. Buffered messages are still
+     * delivered while the loop is running for other reasons.
+     *
+     * It does keep a worker running, as in Node.js, because a worker may be there only
+     * for what arrives on it. */
+    if (!TJS_GetRuntime(ctx)->is_worker) {
+        uv_unref((uv_handle_t *) &bc->async);
+    }
 
     uv_mutex_lock(&bc_lock);
     list_add(&bc->link, &bc_list);

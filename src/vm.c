@@ -695,6 +695,7 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
     JS_SetRuntimeOpaque(rt, qrt);
     JS_SetContextOpaque(ctx, qrt);
     qrt->uncaught_error = JS_UNINITIALIZED;
+    qrt->entry_promise = JS_UNDEFINED;
     qrt->reported_error = JS_UNINITIALIZED;
 
     /* Set memory limit */
@@ -1429,7 +1430,7 @@ static bool tjs__fire_beforeunload(TJSRuntime *qrt) {
 /* The exit code of Node.js for this. */
 #define TJS__EXIT_UNSETTLED_TOP_LEVEL_AWAIT 13
 
-/* run-main sets core.entryName to the user's module that it evaluates next. */
+/* core.entryName is the user's module that was evaluated last. */
 static void tjs__warn_unsettled_top_level_await(TJSRuntime *qrt) {
     JSContext *ctx = qrt->ctx;
     JSValue entry = JS_GetPropertyStr(ctx, qrt->builtins.internal_core, "entryName");
@@ -1448,20 +1449,17 @@ static void tjs__warn_unsettled_top_level_await(TJSRuntime *qrt) {
 /* main loop which calls the user JS callbacks */
 int TJS_Run(TJSRuntime *qrt) {
     int ret = 0;
-    /* Of run-main, which awaits the program. */
-    JSValue main_promise = JS_UNDEFINED;
 
     CHECK_EQ(uv_prepare_start(&qrt->jobs.prepare, uv__prepare_cb), 0);
     uv_unref((uv_handle_t *) &qrt->jobs.prepare);
     CHECK_EQ(uv_check_start(&qrt->jobs.check, uv__check_cb), 0);
     uv_unref((uv_handle_t *) &qrt->jobs.check);
 
-    /* Use the async handle to keep the worker alive even when there is nothing to do. */
-    if (!qrt->is_worker) {
-        uv_unref((uv_handle_t *) &qrt->stop);
+    uv_unref((uv_handle_t *) &qrt->stop);
 
+    if (!qrt->is_worker) {
         /* If we are running the main interpreter, run the entrypoint. */
-        ret = tjs__eval_bytecode(qrt->ctx, tjs__run_main, tjs__run_main_size, true, &main_promise);
+        ret = tjs__eval_bytecode(qrt->ctx, tjs__run_main, tjs__run_main_size, true, &qrt->entry_promise);
     }
 
     if (ret != 0) {
@@ -1470,10 +1468,12 @@ int TJS_Run(TJSRuntime *qrt) {
 
     int r;
     for (;;) {
+        /* A runtime that has stopped doesn't run its jobs any more, but can still get new
+         * ones: freeing an object queues one if a FinalizationRegistry watches it. */
         do {
             uv__maybe_idle(qrt);
             r = uv_run(&qrt->loop, UV_RUN_DEFAULT);
-        } while (r == 0 && JS_IsJobPending(qrt->rt) && !tjs__has_uncaught_error(qrt));
+        } while (r == 0 && JS_IsJobPending(qrt->rt) && tjs__can_run_callback(qrt));
 
         /* Only fire beforeunload for main runtime, not workers. */
         if (qrt->is_worker) {
@@ -1506,13 +1506,14 @@ int TJS_Run(TJSRuntime *qrt) {
             tjs_dump_error1(qrt->ctx, qrt->uncaught_error);
         }
         ret = 1;
-    } else if (JS_PromiseState(qrt->ctx, main_promise) == JS_PROMISE_PENDING) {
+    } else if (JS_PromiseState(qrt->ctx, qrt->entry_promise) == JS_PROMISE_PENDING && tjs__can_run_callback(qrt)) {
         /* Nothing is left that could settle it, so the program ends before its end. */
         tjs__warn_unsettled_top_level_await(qrt);
         ret = TJS__EXIT_UNSETTLED_TOP_LEVEL_AWAIT;
     }
 
-    JS_FreeValue(qrt->ctx, main_promise);
+    JS_FreeValue(qrt->ctx, qrt->entry_promise);
+    qrt->entry_promise = JS_UNDEFINED;
 
     return ret;
 }

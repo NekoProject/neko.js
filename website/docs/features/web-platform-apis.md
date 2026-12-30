@@ -14,7 +14,7 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 | [AbortController](https://developer.mozilla.org/en-US/docs/Web/API/AbortController) / [AbortSignal](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal) | Includes static `AbortSignal.abort()`, `timeout()`, `any()` |
 | [atob / btoa](https://developer.mozilla.org/en-US/docs/Web/API/btoa) | Base64 encode/decode |
 | [Blob](https://developer.mozilla.org/en-US/docs/Web/API/Blob) | |
-| [BroadcastChannel](https://developer.mozilla.org/en-US/docs/Web/API/BroadcastChannel) | Cross-worker pub/sub messaging |
+| [BroadcastChannel](https://developer.mozilla.org/en-US/docs/Web/API/BroadcastChannel) | Cross-worker pub/sub messaging. An open channel keeps a Worker running, but not the main program |
 | [Channel Messaging API](https://developer.mozilla.org/en-US/docs/Web/API/Channel_Messaging_API) | `MessageChannel` / `MessagePort`, transferable across workers. As in Node.js, both ports get a `close` event when either of them is closed |
 | [CompressionStream](https://developer.mozilla.org/en-US/docs/Web/API/CompressionStream) / [DecompressionStream](https://developer.mozilla.org/en-US/docs/Web/API/DecompressionStream) | Formats: `gzip`, `deflate`, `deflate-raw` |
 | [Console](https://developer.mozilla.org/en-US/docs/Web/API/Console) | |
@@ -42,7 +42,7 @@ neko.js implements a number of Web Platform APIs to provide a familiar environme
 | [WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly) | Interpreter-based ([WAMR](https://github.com/bytecodealliance/wasm-micro-runtime)); some [limitations](#webassembly) |
 | [WebSocket](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket) | [Extensions](#websocket--websocketstream-headers) |
 | [WebSocketStream](https://developer.mozilla.org/en-US/docs/Web/API/WebSocketStream) | [Extensions](#websocket--websocketstream-headers) |
-| [Web Workers](https://developer.mozilla.org/en-US/docs/Web/API/Worker) | Structured-clone messaging with transferables (`ArrayBuffer`, `MessagePort`) |
+| [Web Workers](https://developer.mozilla.org/en-US/docs/Web/API/Worker) | Structured-clone messaging with transferables (`ArrayBuffer`, `MessagePort`). As in Node.js, a Worker ends once it has nothing left to do; a `message` listener keeps it running |
 | [XMLHttpRequest](https://developer.mozilla.org/en-US/docs/Web/API/XMLHttpRequest) | |
 
 ## HTTP connections

@@ -181,6 +181,9 @@ struct TJSRuntime {
      * Node.js, it stops the runtime once that JS is done: see tjs__stop_with_reported.
      * JS_UNINITIALIZED when there is none. */
     JSValue reported_error;
+    /* Of the program's module, or of run-main, which awaits it: pending while a top-level
+     * await is waiting. */
+    JSValue entry_promise;
     /* Whether the parent has been told about the error that is stopping this worker. */
     bool error_posted;
 #ifdef TJS_HAVE_WASM

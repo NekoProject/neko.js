@@ -144,8 +144,12 @@ typedef struct {
 } TJSWorker;
 
 static JSValue worker_eval(JSContext *ctx, int argc, JSValue *argv) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    CHECK_NOT_NULL(qrt);
     const char *specifier;
     JSValue ret;
+
+    JS_SetPropertyStr(ctx, qrt->builtins.internal_core, "entryName", JS_DupValue(ctx, argv[0]));
 
     specifier = tjs_to_cstring_without_nul(ctx, argv[0], "path");
     if (!specifier) {
@@ -167,7 +171,8 @@ static JSValue worker_eval(JSContext *ctx, int argc, JSValue *argv) {
         goto error;
     }
 
-    JS_FreeValue(ctx, ret);
+    JS_FreeValue(ctx, qrt->entry_promise);
+    qrt->entry_promise = ret;
 
     return JS_UNDEFINED;
 
@@ -175,7 +180,6 @@ error:
     tjs__handle_uncaught(ctx);
 
     /* A listener of a preload may have handled it, but there is no program to go on with. */
-    TJSRuntime *qrt = TJS_GetRuntime(ctx);
     qrt->closing = true;
     TJS_Stop(qrt);
 
@@ -205,9 +209,9 @@ static JSValue worker_preload_and_eval(JSContext *ctx, int argc, JSValue *argv) 
 
     JSValue args[2] = { preloads, JS_NewCFunctionData(ctx, worker_eval_after_preloads, 0, 0, 2, argv) };
     JSValue run = JS_GetPropertyStr(ctx, qrt->builtins.internal_core, "workerRunPreloads");
-    JSValue ret = JS_Call(ctx, run, JS_UNDEFINED, 2, args);
+    /* Until the entry module is evaluated. */
+    qrt->entry_promise = JS_Call(ctx, run, JS_UNDEFINED, 2, args);
 
-    JS_FreeValue(ctx, ret);
     JS_FreeValue(ctx, run);
     JS_FreeValue(ctx, args[1]);
     JS_FreeValue(ctx, args[0]);
@@ -377,13 +381,21 @@ static void worker_exit_cb(uv_async_t *handle) {
         return;
     }
 
+    if (w->wrt) {
+        worker_reap(w);
+        /* An open BroadcastChannel doesn't keep the main program running, and the loop may have
+         * passed it before the last message arrived. It has arrived now, so go on once the
+         * loop has looked at all channels again. */
+        uv_async_send(&w->exit_async);
+        return;
+    }
+
     /* The flush runs JS that may call terminate() (dropping the pin); hold the
      * wrapper, and so w->msg_port, until we are done. */
     JSContext *ctx = w->realm;
     JSRuntime *rt = JS_GetRuntime(ctx);
     JSValue obj = JS_DupValue(ctx, w->pin.obj);
 
-    worker_reap(w);
     tjs__channel_port_flush(rt, w->msg_port);
     tjs__channel_port_unref(rt, w->msg_port);
     tjs__handle_unpin(ctx, &w->pin);

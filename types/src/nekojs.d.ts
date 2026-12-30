@@ -2040,6 +2040,9 @@ declare global {
     * neko.js adds `Symbol.dispose` to {@link Worker}, so
     * `using w = new Worker(url)` terminates the worker at scope exit.
     *
+    * As in Node.js, a worker ends once it has nothing left to do. A `message`
+    * listener or an open `BroadcastChannel` in the worker keeps it running.
+    *
     * An uncaught error ends the worker and fires an `ErrorEvent` on this
     * object. Before that, the worker gets an event of its own, and nothing
     * reaches this object if a listener there calls `preventDefault()`:

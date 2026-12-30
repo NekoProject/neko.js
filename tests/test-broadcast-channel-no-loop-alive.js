@@ -3,7 +3,7 @@ import path from 'tjs:path';
 
 // An open (never-closed) BroadcastChannel must not keep its runtime's event loop
 // alive: a program that forgets to close() one must still exit instead of hanging
-// (matches Node, which unrefs BroadcastChannel).
+// (unlike in Node, where it keeps running).
 
 const args = [
     tjs.exePath, 'run',

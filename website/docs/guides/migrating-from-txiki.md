@@ -409,6 +409,10 @@ As in Node.js, an import with `type: 'text'` drops the byte order mark that some
 
 ## Workers
 
+As in Node.js, a Worker ends once it has nothing left to do: its module has run, and there is no timer, request, server or `message` listener that could still call its code. In txiki.js, it runs until you call `terminate()` or `self.close()`, and keeps the program running until then. If the Worker is still waiting at a top-level `await` when it ends, there is a warning on stderr.
+
+An open `BroadcastChannel` keeps a Worker running, as in Node.js, so close it when you are done. It doesn't keep the main program running.
+
 As in Node.js, `neko.exit()` in a Worker ends only that Worker; in txiki.js it ends the whole program. To end the program, post a message to the main script and call `neko.exit()` there.
 
 An uncaught error, also in an event listener, ends the Worker. If the Worker object has no `error` listener, it is an uncaught error of the script that started the Worker, too, and ends the program with exit code 1. In txiki.js the program goes on.
