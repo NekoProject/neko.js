@@ -1,0 +1,49 @@
+Open the files of a preopened directory on its own drive. On Windows, WAMR joins
+the path of the directory and the name of the file, but asked Windows for that
+path without the drive, "\pre" for "C:\pre". Windows then looked on the current
+drive: a module could not open its files when the program was started from
+another one, or got the file with the same path there. Directories on a network
+share, and in a volume that is mounted in a folder, had the same problem.
+
+The size of the buffer is now given in characters, as Windows expects. It was
+twice the real size, so a long path was written past the end.
+
+diff --git a/core/shared/platform/windows/win_file.c b/core/shared/platform/windows/win_file.c
+--- a/core/shared/platform/windows/win_file.c
++++ b/core/shared/platform/windows/win_file.c
+@@ -135,16 +135,18 @@
+ static __wasi_errno_t
+ get_handle_filepath(HANDLE handle, wchar_t *buf, DWORD buf_size)
+ {
+-    DWORD bufsize_in_chars = buf_size * (sizeof(wchar_t) / sizeof(char));
+     DWORD size = GetFinalPathNameByHandleW(
+-        handle, buf, bufsize_in_chars, FILE_NAME_NORMALIZED | VOLUME_NAME_NONE);
++        handle, buf, buf_size, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+ 
+-    if (size > bufsize_in_chars)
++    if (size >= buf_size)
+         return __WASI_ENAMETOOLONG;
+ 
+     if (size == 0)
+         return convert_windows_error_code(GetLastError());
+ 
++    // In a path that starts with \\?\, "/" and ".." have no special meaning.
++    PathCchStripPrefix(buf, buf_size);
++
+     return __WASI_ESUCCESS;
+ }
+ 
+@@ -166,9 +168,11 @@
+ get_absolute_filepath(HANDLE handle, const char *relative_path,
+                       wchar_t *absolute_path, size_t buf_len)
+ {
+-    wchar_t handle_path[PATH_MAX];
++    // Windows returns \\server as \\?\UNC\server, and C: as \\?\C:
++    wchar_t handle_path[PATH_MAX + 6];
+ 
+-    __wasi_errno_t error = get_handle_filepath(handle, handle_path, PATH_MAX);
++    __wasi_errno_t error =
++        get_handle_filepath(handle, handle_path, PATH_MAX + 6);
+ 
+     if (error != __WASI_ESUCCESS)
+         return error;
