@@ -409,6 +409,7 @@ void tjs__strv_free(JSContext *ctx, char **strv);
 int tjs_module_attr_checker(JSContext *ctx, void *opaque, JSValueConst attributes);
 JSModuleDef *tjs_module_loader(JSContext *ctx, const char *module_name, void *opaque, JSValueConst attributes);
 char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *name, void *opaque);
+bool tjs__is_builtin_module(const char *name);
 void tjs__normalize_module_name(char *name);
 char *tjs__resolve_module_links(JSContext *ctx, const char *base_name, char *name, const char *dir);
 void tjs__add_compiled_module(JSContext *ctx, JSValueConst obj);

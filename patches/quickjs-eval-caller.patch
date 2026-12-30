@@ -1,0 +1,182 @@
+Let import() in the code of eval() and new Function() start from the module that
+called them, as the specification says and as in Node.js: JS_SetBuiltinModuleFunc().
+
+QuickJS names this code <input>, which stays so in stack traces. import() asked the
+host for a module that <input> imports, so the host could not know where a relative
+specifier starts. The code now also keeps the name of its caller.
+
+Some callers are written in JS but belong to the host. import() in the code of the
+program must not get their privileges, e.g. if the program passes `eval` as a callback
+to them. So the host says which modules are its own, and they are skipped.
+
+Upstream has the same bug (2605c2a).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..b4c4566 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -407,6 +407,7 @@ struct JSRuntime {
+     void *module_loader_opaque;
+     JSDynamicImportFunc *dynamic_import;
+     void *dynamic_import_opaque;
++    JSIsBuiltinModuleFunc *is_builtin_module;
+     /* timestamp for internal use in module evaluation */
+     int64_t module_async_evaluation_next_timestamp;
+ 
+@@ -888,6 +889,8 @@ typedef struct JSFunctionBytecode {
+     int col_num;
+     int source_len;
+     int pc2line_len;
++    JSAtom caller_name; /* code of eval() and new Function(): the script or
++                           module that called them, or JS_ATOM_NULL */
+     uint8_t *pc2line_buf;
+     char *source;
+ } JSFunctionBytecode;
+@@ -22388,6 +22391,7 @@ typedef struct JSFunctionDef {
+ 
+     /* pc2line table */
+     JSAtom filename;
++    JSAtom caller_name; /* see JSFunctionBytecode */
+     int line_num;
+     int col_num;
+     DynBuf pc2line;
+@@ -30577,6 +30581,11 @@ void JS_SetDynamicImportFunc(JSRuntime *rt, JSDynamicImportFunc *func,
+     rt->dynamic_import_opaque = opaque;
+ }
+ 
++void JS_SetBuiltinModuleFunc(JSRuntime *rt, JSIsBuiltinModuleFunc *is_builtin)
++{
++    rt->is_builtin_module = is_builtin;
++}
++
+ void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
+                                 JSModuleNormalizeFunc2 *module_normalize)
+ {
+@@ -31729,6 +31738,11 @@ static int js_link_module(JSContext *ctx, JSModuleDef *m)
+     return 0;
+ }
+ 
++static JSAtom js_script_or_module_name(const JSFunctionBytecode *b)
++{
++    return b->caller_name != JS_ATOM_NULL ? b->caller_name : b->filename;
++}
++
+ /* return JS_ATOM_NULL if the name cannot be found. Only works with
+    not striped bytecode functions. */
+ JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels)
+@@ -31736,9 +31750,6 @@ JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels)
+     JSStackFrame *sf;
+     JSFunctionBytecode *b;
+     JSObject *p;
+-    /* XXX: currently we just use the filename of the englobing
+-       function. It does not work for eval(). Need to add a
+-       ScriptOrModule info in JSFunctionBytecode */
+     sf = ctx->rt->current_stack_frame;
+     if (!sf)
+         return JS_ATOM_NULL;
+@@ -31753,7 +31764,43 @@ JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels)
+     if (!js_class_has_bytecode(p->class_id))
+         return JS_ATOM_NULL;
+     b = p->u.func.function_bytecode;
+-    return JS_DupAtom(ctx, b->filename);
++    return JS_DupAtom(ctx, js_script_or_module_name(b));
++}
++
++/* The script or module that called eval() or new Function(). As in the
++   specification, this is the innermost caller that has one: native functions
++   have none, and builtin modules count as native. JS_ATOM_NULL if there is
++   none, e.g. in promise.then(eval). Return -1 if exception. */
++static int js_get_caller_name(JSContext *ctx, JSAtom *pname)
++{
++    JSRuntime *rt = ctx->rt;
++    JSStackFrame *sf;
++
++    *pname = JS_ATOM_NULL;
++    for(sf = rt->current_stack_frame; sf != NULL; sf = sf->prev_frame) {
++        JSFunctionBytecode *b = JS_GetFunctionBytecode(sf->cur_func);
++        JSAtom name;
++
++        if (!b)
++            continue;
++        name = js_script_or_module_name(b);
++        if (name == JS_ATOM_NULL)
++            continue; /* stripped, such as Array.fromAsync() */
++        if (rt->is_builtin_module) {
++            const char *str = JS_AtomToCString(ctx, name);
++            bool is_builtin;
++
++            if (!str)
++                return -1;
++            is_builtin = rt->is_builtin_module(str);
++            JS_FreeCString(ctx, str);
++            if (is_builtin)
++                continue;
++        }
++        *pname = JS_DupAtom(ctx, name);
++        break;
++    }
++    return 0;
+ }
+ 
+ JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m)
+@@ -33071,6 +33118,8 @@ static JSFunctionDef *js_new_function_def(JSContext *ctx,
+     fd->body_scope = -1;
+ 
+     fd->filename = JS_NewAtom(ctx, filename);
++    if (parent)
++        fd->caller_name = JS_DupAtom(ctx, parent->caller_name);
+     fd->line_num = line_num;
+     fd->col_num = col_num;
+ 
+@@ -33171,6 +33220,7 @@ static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd)
+         js_free(ctx, fd->scopes);
+ 
+     JS_FreeAtom(ctx, fd->filename);
++    JS_FreeAtom(ctx, fd->caller_name);
+     dbuf_free(&fd->pc2line);
+ 
+     js_free(ctx, fd->source);
+@@ -37166,6 +37216,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+        JSFunctionBytecode structure, avoiding allocation overhead
+      */
+     b->filename = fd->filename;
++    b->caller_name = fd->caller_name;
+     b->line_num = fd->line_num;
+     b->col_num = fd->col_num;
+ 
+@@ -37246,6 +37297,7 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
+ 
+     JS_FreeAtomRT(rt, b->func_name);
+     JS_FreeAtomRT(rt, b->filename);
++    JS_FreeAtomRT(rt, b->caller_name);
+     js_free_rt(rt, b->pc2line_buf);
+     js_free_rt(rt, b->source);
+ 
+@@ -38276,6 +38328,10 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
+     }
+     fd->is_strict_mode = is_strict_mode;
+     fd->func_name = JS_DupAtom(ctx, JS_ATOM__eval_);
++    if (eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT) {
++        if (js_get_caller_name(ctx, &fd->caller_name))
++            goto fail;
++    }
+     if (b) {
+         if (add_closure_variables(ctx, fd, b, scope_idx))
+             goto fail;
+diff --git a/quickjs.h b/quickjs.h
+index d0f8a7f..dc26e79 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1265,6 +1265,12 @@ JS_EXTERN void JS_SetModuleLoaderFunc2(JSRuntime *rt,
+ JS_EXTERN void JS_SetDynamicImportFunc(JSRuntime *rt, JSDynamicImportFunc *func,
+                                        void *opaque);
+ 
++/* In the code of eval() and new Function(), import() resolves modules for the script or
++   module that called them. It never does so for a module whose name 'is_builtin' accepts, but
++   for the caller of that one: 'eval' can be passed to a builtin module as a callback. */
++typedef bool JSIsBuiltinModuleFunc(const char *module_name);
++JS_EXTERN void JS_SetBuiltinModuleFunc(JSRuntime *rt, JSIsBuiltinModuleFunc *is_builtin);
++
+ /* Set an attributes-aware module normalizer. Call after JS_SetModuleLoaderFunc2. */
+ JS_EXTERN void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
+                                           JSModuleNormalizeFunc2 *module_normalize);

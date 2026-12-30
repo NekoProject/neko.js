@@ -1041,6 +1041,10 @@ static char *tjs__module_name(JSContext *ctx, const char *name) {
     return ret;
 }
 
+bool tjs__is_builtin_module(const char *name) {
+    return strncmp(name, "tjs:", 4) == 0;
+}
+
 static bool tjs__is_internal_module(const char *name) {
     return strncmp(name, "tjs:internal/", 13) == 0;
 }
@@ -1055,15 +1059,16 @@ static char *tjs__resolve_module(JSContext *ctx,
                                  const char *name,
                                  void *opaque,
                                  bool *is_mapped) {
-    bool from_builtin = strncmp(base_name, "tjs:", 4) == 0;
+    bool from_builtin = tjs__is_builtin_module(base_name);
     char *filename, *p;
 
     /* Modules under the tjs:internal/ namespace are only importable from
      * other tjs: modules (the bundled polyfills/bootstrap/run-main/
      * run-repl/worker-bootstrap bundles, the stdlib tjs: modules, and the
      * synthesized internal modules — all of which carry a 'tjs:' module
-     * name). User code must never get such a name: compile() refuses it, and
-     * a file that is run goes by its absolute path. */
+     * name). User code must never get such a name: compile() refuses it, a
+     * file that is run goes by its absolute path, and QuickJS never takes a
+     * builtin module for the caller of eval() (JS_SetBuiltinModuleFunc). */
     if (tjs__is_internal_module(name)) {
         if (!from_builtin) {
             tjs__throw_internal_module(ctx, name);
@@ -1173,8 +1178,8 @@ JSValue tjs__capture_eval_dir(JSContext *ctx, JSValue this_val, int argc, JSValu
     return JS_UNDEFINED;
 }
 
-/* The names of code that has no file: of evalScript(), and of eval() and new Function(). The code
- * from stdin goes through eval(). */
+/* The names of code that has no file: of evalScript(), and of eval() and new Function() if no module
+ * called them. The code from stdin goes through eval(). */
 static bool tjs__is_eval_name(const char *name) {
     return strcmp(name, "<evalScript>") == 0 || strcmp(name, "<input>") == 0;
 }

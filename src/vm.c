@@ -748,6 +748,7 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
     qrt->module_dirs = JS_NewObjectProto(ctx, JS_NULL);
     qrt->module_imports = JS_NewObjectProto(ctx, JS_NULL);
     JS_SetModuleLoaderFunc2(rt, tjs_module_normalizer, tjs_module_loader, tjs_module_attr_checker, qrt);
+    JS_SetBuiltinModuleFunc(rt, tjs__is_builtin_module);
 
     /* unhandled promise rejection tracker */
     JS_SetHostPromiseRejectionTracker(rt, tjs__promise_rejection_tracker, NULL);

@@ -31,6 +31,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [Names declared twice](#names-declared-twice)
 - [Functions in blocks](#functions-in-blocks)
 - [`import.meta.url`](#importmetaurl)
+- [Imports in `eval()` and `new Function()`](#imports-in-eval-and-new-function)
 - [HTTP imports](#http-imports)
 - [Text imports](#text-imports)
 - [Workers](#workers)
@@ -455,6 +456,12 @@ After `delete x`, `x` is the parameter again. In txiki.js, `delete x` does nothi
 As in Node.js, spaces, `#`, `?`, `%`, letters outside ASCII and some other characters of the path are escaped. For `/my app/main.js`, the URL is `file:///my%20app/main.js`; in txiki.js it is `file:///my app/main.js`. On Windows, it is `file:///C:/app/main.js` instead of `file://C:\app\main.js`.
 
 Code that removes `file://` from the URL gets the escaped path, and doesn't find the file. Use `import.meta.path` or `import.meta.dirname`.
+
+## Imports in eval() and new Function()
+
+In code that a module passes to `eval()` or `new Function()`, `import()` works as in that module, as in Node.js. Relative imports start from the directory of the module, or from its URL if it came over HTTP, and the scopes of an import map apply. In txiki.js, relative imports start from the current directory: `eval('import("./x.js")')` in `app/main.js` loads `x.js` instead of `app/x.js` if you run `tjs run app/main.js`.
+
+To import a file from the current directory, use an absolute path: `eval('import(neko.cwd + "/x.js")')`.
 
 ## HTTP imports
 
