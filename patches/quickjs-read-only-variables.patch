@@ -1,20 +1,29 @@
-Throw a TypeError when strict code assigns to the name of a function expression that is
-not strict itself. The name is read-only, but outside of strict code an assignment to
-it is ignored (InstantiateOrdinaryFunctionExpression creates a binding that is not
-strict, see SetMutableBinding). QuickJS only looked at the function that has the name:
-`(function f() { (() => { 'use strict'; f = 5; })(); })()` did nothing.
+Throw the right error when code assigns to a variable that is read-only, or not
+initialized yet.
 
-A class is always strict code, also the parts of it that belong to the function around
-it, such as `class { [f = 5]() {} }`. That is what is_strict_mode of a scope is for.
+Strict code that assigns to the name of a function expression gets a TypeError, also if
+the function is not strict itself. Outside of strict code such an assignment is ignored
+(InstantiateOrdinaryFunctionExpression creates a binding that is not strict, see
+SetMutableBinding). QuickJS only looked at the function that has the name:
+`(function f() { (() => { 'use strict'; f = 5; })(); })()` did nothing. A class is
+always strict code, also the parts of it that belong to the function around it, such as
+`class { [f = 5]() {} }`. That is what is_strict_mode of a scope is for.
+
+Before a `const` is initialized, assigning to it is a ReferenceError, as for `let`:
+`x = 3; const x = 8;` threw a TypeError. So did a class that assigns to its own name
+too early: `class C { [C = 5]() {} }`. An import stays a TypeError, because its binding
+is initialized from the start (CreateImportBinding). A direct eval() cannot tell an
+import from a `const` and throws a ReferenceError for both.
 
 In a `with` statement, an assignment creates its reference before it evaluates the
-value, and it may not assign at all (`f ||= 5`). So the reference throws when it is
-used: its property is not writable.
+value, and it may not assign at all (`x ||= 5`). So the reference throws when it is
+used: its property is not writable. QuickJS threw as soon as it created the reference
+to a `const`, and did not notice at all that a `let` was not initialized.
 
-Upstream has the same bug (2605c2af).
+Upstream has the same bugs (2605c2af).
 
 diff --git a/quickjs.c b/quickjs.c
-index ce8c7dc..176e6db 100644
+index ce8c7dc..ac412f8 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -788,6 +788,7 @@ typedef struct JSVarScope {
@@ -25,12 +34,16 @@ index ce8c7dc..176e6db 100644
      int using_label_catch; /* label for catch handler (-1 if none) */
      int using_label_end;   /* label for end of disposal block (-1 if none) */
  } JSVarScope;
-@@ -10646,6 +10647,12 @@ retry:
+@@ -10646,6 +10647,16 @@ retry:
                 spaces. */
              if (p->class_id == JS_CLASS_MODULE_NS)
                  goto read_only_prop;
 +            /* only the objects of OP_make_loc_ref and OP_make_var_ref_ref
-+               refer to variables that are read-only */
++               refer to variables that are uninitialized or read-only */
++            if (unlikely(JS_IsUninitialized(*pr->u.var_ref->pvalue))) {
++                JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
++                goto fail;
++            }
 +            if (unlikely(!(prs->flags & JS_PROP_WRITABLE))) {
 +                JS_ThrowTypeErrorReadOnly(ctx, JS_PROP_THROW, prop);
 +                goto fail;
@@ -38,7 +51,7 @@ index ce8c7dc..176e6db 100644
              set_value(ctx, pr->u.var_ref->pvalue, val);
              return true;
          } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
-@@ -19168,6 +19175,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19168,6 +19179,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  JSProperty *pr;
                  JSAtom atom;
                  int idx;
@@ -46,7 +59,7 @@ index ce8c7dc..176e6db 100644
                  atom = get_u32(pc);
                  idx = get_u16(pc + 4);
                  pc += 6;
-@@ -19175,14 +19183,23 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19175,14 +19187,23 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  if (unlikely(JS_IsException(sp[-1])))
                      goto exception;
                  if (opcode == OP_make_var_ref_ref) {
@@ -70,7 +83,7 @@ index ce8c7dc..176e6db 100644
                                    JS_PROP_WRITABLE | JS_PROP_VARREF);
                  if (!pr) {
                      free_var_ref(rt, var_ref);
-@@ -24486,6 +24503,7 @@ static int push_scope(JSParseState *s) {
+@@ -24486,6 +24507,7 @@ static int push_scope(JSParseState *s) {
          fd->scopes[scope].first = fd->scope_first;
          fd->scopes[scope].has_using = 0;
          fd->scopes[scope].is_await_using = 0;
@@ -78,19 +91,35 @@ index ce8c7dc..176e6db 100644
          fd->scopes[scope].using_label_catch = -1;
          fd->scopes[scope].using_label_end = -1;
          emit_op(s, OP_enter_scope);
-@@ -34122,9 +34140,10 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34122,9 +34144,11 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
      int label_done;
      JSFunctionDef *fd;
      JSVarDef *vd;
 -    bool is_pseudo_var, is_arg_scope;
-+    bool is_pseudo_var, is_arg_scope, is_strict_mode, is_read_only;
++    bool is_pseudo_var, is_arg_scope, is_strict_mode, is_read_only, is_import;
  
      label_done = -1;
 +    is_strict_mode = s->is_strict_mode || s->scopes[scope_level].is_strict_mode;
++    is_import = false;
  
      /* XXX: could be simpler to use a specific function to
         resolve the pseudo variables */
-@@ -34192,11 +34211,11 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34138,14 +34162,6 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+     for (idx = s->scopes[scope_level].first; idx >= 0;) {
+         vd = &s->vars[idx];
+         if (vd->var_name == var_name) {
+-            if (op == OP_scope_put_var || op == OP_scope_make_ref) {
+-                if (vd->is_const) {
+-                    dbuf_putc(bc, OP_throw_error);
+-                    dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
+-                    dbuf_putc(bc, JS_THROW_VAR_RO);
+-                    goto done;
+-                }
+-            }
+             var_idx = idx;
+             break;
+         } else
+@@ -34192,11 +34208,16 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
          }
      }
      if (var_idx >= 0) {
@@ -104,10 +133,15 @@ index ce8c7dc..176e6db 100644
 +             (is_strict_mode &&
 +              s->vars[var_idx].var_kind == JS_VAR_FUNCTION_NAME));
 +        if (op == OP_scope_put_var && is_read_only) {
++            if (s->vars[var_idx].is_lexical) {
++                /* it is a ReferenceError before the declaration */
++                dbuf_putc(bc, OP_get_loc_check);
++                dbuf_put_u16(bc, var_idx);
++            }
              dbuf_putc(bc, OP_throw_error);
              dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
              dbuf_putc(bc, JS_THROW_VAR_RO);
-@@ -34207,7 +34226,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34207,7 +34228,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
             can be used with a closure (module global variable case). */
          switch (op) {
          case OP_scope_make_ref:
@@ -116,7 +150,7 @@ index ce8c7dc..176e6db 100644
                  s->vars[var_idx].var_kind == JS_VAR_FUNCTION_NAME) {
                  /* Create a dummy object reference for the func_var */
                  dbuf_putc(bc, OP_object);
-@@ -34218,7 +34237,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34218,7 +34239,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                  dbuf_putc(bc, OP_push_atom_value);
                  dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
              } else
@@ -126,7 +160,30 @@ index ce8c7dc..176e6db 100644
                  int get_op;
                  if (var_idx & ARGUMENT_VAR_OFFSET) {
                      get_op = OP_get_arg;
-@@ -34436,8 +34456,10 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34305,14 +34327,6 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+         for (idx = fd->scopes[scope_level].first; idx >= 0;) {
+             vd = &fd->vars[idx];
+             if (vd->var_name == var_name) {
+-                if (op == OP_scope_put_var || op == OP_scope_make_ref) {
+-                    if (vd->is_const) {
+-                        dbuf_putc(bc, OP_throw_error);
+-                        dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
+-                        dbuf_putc(bc, JS_THROW_VAR_RO);
+-                        goto done;
+-                    }
+-                }
+                 var_idx = idx;
+                 break;
+             } else if (vd->var_name == JS_ATOM__with_ && !is_pseudo_var) {
+@@ -34397,6 +34411,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+                 } else {
+                     idx = idx1;
+                 }
++                is_import = (cv->closure_type == JS_CLOSURE_MODULE_IMPORT);
+                 goto has_idx;
+             } else if ((cv->var_name == JS_ATOM__var_ ||
+                         cv->var_name == JS_ATOM__arg_var_ ||
+@@ -34436,8 +34451,16 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
          }
          if (idx >= 0) {
          has_idx:
@@ -136,10 +193,16 @@ index ce8c7dc..176e6db 100644
 +                (is_strict_mode &&
 +                 s->closure_var[idx].var_kind == JS_VAR_FUNCTION_NAME);
 +            if (op == OP_scope_put_var && is_read_only) {
++                /* an import is read-only even while the variable of the
++                   other module is not initialized */
++                if (s->closure_var[idx].is_lexical && !is_import) {
++                    dbuf_putc(bc, OP_get_var_ref_check);
++                    dbuf_put_u16(bc, idx);
++                }
                  dbuf_putc(bc, OP_throw_error);
                  dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
                  dbuf_putc(bc, JS_THROW_VAR_RO);
-@@ -34445,7 +34467,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34445,7 +34468,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
              }
              switch (op) {
              case OP_scope_make_ref:
@@ -149,7 +212,7 @@ index ce8c7dc..176e6db 100644
                      /* Create a dummy object reference for the func_var */
                      dbuf_putc(bc, OP_object);
                      dbuf_putc(bc, OP_get_var_ref);
-@@ -34455,7 +34478,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34455,7 +34479,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                      dbuf_putc(bc, OP_push_atom_value);
                      dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
                  } else
