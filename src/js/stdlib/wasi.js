@@ -10,12 +10,6 @@ const wasm = core.wasm;
 
 const SUPPORTED_WASI_VERSIONS = [ 'wasi_unstable', 'wasi_snapshot_preview1' ];
 
-// Hand-off key between this module and the WebAssembly.Instance polyfill, which
-// live in separate bundles. A global-registry symbol lets both sides obtain the
-// same key without a shared import. The value behind it is only a pair of thin
-// invoker closures; the real logic stays in the #private methods they call.
-const kWasiHooks = Symbol.for('tjs.wasi.hooks');
-
 const functionNames = wasm.getWasiFunctionNames();
 
 function validateFd(value, name) {
@@ -44,9 +38,7 @@ export class WASI {
     #started = false;
     #options;
     #version;
-    // The native instance of every WebAssembly.Instance that was created with our imports.
-    #nativeInstances = new WeakMap();
-    #wasiImport;
+    #wasiImport = {};
 
     constructor(options = {}) {
         core.markUncloneable(this);
@@ -88,19 +80,10 @@ export class WASI {
             returnOnExit
         };
 
-        // What the polyfill uses to read our #private options and to drive postInstantiate.
-        const hooks = Object.freeze({
-            getOptions: () => this.#options,
-            postInstantiate: (instance, nativeInstance) => this.#postInstantiate(instance, nativeInstance),
-        });
-
-        // The hooks are also here for start() of a module that imports none of the functions.
-        this.#wasiImport = { [kWasiHooks]: hooks };
-
         for (const name of functionNames) {
             const fn = newWasiFunction(name);
 
-            core.wasiFunctions.set(fn, { hooks, name });
+            core.wasiFunctions.set(fn, { options: this.#options, name });
             this.#wasiImport[name] = fn;
         }
     }
@@ -109,21 +92,16 @@ export class WASI {
         return this.#wasiImport;
     }
 
-    // Called after instantiation; stores the raw instance handle so start()
-    // can drive _start() natively.
-    #postInstantiate(instance, nativeInstance) {
-        this.#nativeInstances.set(instance, nativeInstance);
-    }
-
     getImportObject() {
         return { [this.#version]: this.#wasiImport };
     }
 
     // Returns the native instance. Throws if start() and initialize() cannot run this one.
     #checkInstance(instance) {
-        const nativeInstance = this.#nativeInstances.get(instance);
+        const found = core.getWasmInstance(instance);
 
-        if (!nativeInstance) {
+        // As in Node.js, one without any WASI function needs nothing from us.
+        if (!found || (found.wasiOptions && found.wasiOptions !== this.#options)) {
             throw new Error('WASI was not bound to this instance; ' +
                 'pass wasi.getImportObject() or wasi.wasiImport to WebAssembly.Instance');
         }
@@ -133,7 +111,7 @@ export class WASI {
             throw new TypeError('WASI module does not export a memory with the name "memory"');
         }
 
-        return nativeInstance;
+        return found.instance;
     }
 
     start(instance) {

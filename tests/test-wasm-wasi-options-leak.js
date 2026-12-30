@@ -25,9 +25,14 @@ async function rssMiB() {
     return parseInt(out.trim(), 10) / 1024;
 }
 
-// (module (memory (export "memory") 1))
+// Only a module that imports a WASI function gets the options.
+// (module (import "wasi_snapshot_preview1" "proc_exit" (func (param i32)))
+//         (memory (export "memory") 1))
 const module = new WebAssembly.Module(new Uint8Array([
     0, 97, 115, 109, 1, 0, 0, 0,
+    1, 5, 1, 96, 1, 127, 0,
+    2, 36, 1, 22, 119, 97, 115, 105, 95, 115, 110, 97, 112, 115, 104, 111, 116, 95, 112, 114, 101, 118,
+    105, 101, 119, 49, 9, 112, 114, 111, 99, 95, 101, 120, 105, 116, 0, 0,
     5, 3, 1, 0, 1,
     7, 10, 1, 6, 109, 101, 109, 111, 114, 121, 2, 0,
 ]));

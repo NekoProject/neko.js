@@ -4,15 +4,7 @@ import { registerCloneable } from './cloneable.js';
 
 const wasm = core.wasm;
 
-// Symbol-keyed hook table that tjs:wasi attaches to its import namespace. Shared
-// via the global registry since the WASI implementation lives in another bundle.
-const kWasiHooks = Symbol.for('tjs.wasi.hooks');
-
-function getWasiHooks(ns) {
-    return ns && typeof ns === 'object' ? ns[kWasiHooks] : undefined;
-}
-
-// The { hooks, name } of every function that tjs:wasi has put on a `wasiImport`. WAMR
+// The { options, name } of every function that tjs:wasi has put on a `wasiImport`. WAMR
 // implements them, so an import that gets one is linked by its name. Not a property of the
 // function, because a Proxy around it would have that as well and never be called.
 const wasiFunctions = new WeakMap();
@@ -298,16 +290,29 @@ function resolveGlobalImport(value, { type, mutable }, where) {
 class Instance {
     #instance;
     #exports;
+    // Of the WASI object that it has functions of, if any.
+    #wasiOptions;
+
+    static {
+        // For start() and initialize() of tjs:wasi, which is in another bundle.
+        core.getWasmInstance = value => (typeof value === 'object' && value !== null && #instance in value
+            ? { instance: value.#instance, wasiOptions: value.#wasiOptions }
+            : undefined);
+    }
 
     constructor(module, importObject = {}) {
         core.markUncloneable(this);
 
         const nativeModule = getNativeModule(module);
 
+        if (importObject === null) {
+            throw new TypeError('WebAssembly.Instance(): Argument 1 must be an object');
+        }
+
         // Validate and collect imports from importObject
         const moduleImports = Module.imports(module);
         // Of the WASI object that the module has functions of.
-        let wasiHooks;
+        let wasiOptions;
         // By position among the function imports, because a module can import the same name
         // twice. One of WASI is its name there.
         const funcs = { __proto__: null };
@@ -350,11 +355,11 @@ class Instance {
 
                 const wasiFunction = wasiFunctions.get(value);
 
-                wasiHooks ??= wasiFunction?.hooks;
+                wasiOptions ??= wasiFunction?.options;
 
                 // An instance has the options of one WASI object only. A function of another
                 // one must not run with those, so it is called like any other and throws.
-                if (wasiFunction && wasiFunction.hooks === wasiHooks) {
+                if (wasiFunction && wasiFunction.options === wasiOptions) {
                     funcs[funcIndex] = wasiFunction.name;
                 } else {
                     funcs[funcIndex] = value;
@@ -393,19 +398,8 @@ class Instance {
             }
         }
 
-        // wasi.start() also takes an instance of a module that imports no WASI function.
-        if (!wasiHooks) {
-            for (const ns of Object.values(importObject)) {
-                wasiHooks ??= getWasiHooks(ns);
-            }
-        }
-
         const instance = buildInstance(nativeModule, funcs, globals, memory && getNativeMemory(memory),
-            nativeTables, wasiHooks?.getOptions(), wrappers);
-
-        if (wasiHooks) {
-            wasiHooks.postInstantiate(this, instance);
-        }
+            nativeTables, wasiOptions, wrappers);
 
         const _exports = Module.exports(module);
         const exports = Object.create(null);
@@ -458,6 +452,7 @@ class Instance {
         }
 
         this.#instance = instance;
+        this.#wasiOptions = wasiOptions;
         this.#exports = Object.freeze(exports);
     }
 

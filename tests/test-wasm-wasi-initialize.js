@@ -110,6 +110,25 @@ function newInstance(wasi, ...names) {
 }
 
 {
+    // (module (memory (export "memory") 1)
+    //         (global $n (export "n") (mut i32) (i32.const 0))
+    //         (func (export "_initialize") (global.set $n (i32.add (global.get $n) (i32.const 1)))))
+    const module = new WebAssembly.Module(new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0,
+        ...section(1, [ 1, 96, 0, 0 ]),
+        ...section(3, [ 1, 0 ]),
+        ...section(5, [ 1, 0, 1 ]),
+        ...section(6, [ 1, 127, 1, 65, 0, 11 ]),
+        ...section(7, [ 3, ...string('memory'), 2, 0, ...string('n'), 3, 0, ...string('_initialize'), 0, 0 ]),
+        ...section(10, [ 1, 9, 0, 35, 0, 65, 1, 106, 36, 0, 11 ]),
+    ]));
+    const instance = new WebAssembly.Instance(module);
+
+    assert.eq(newWasi().initialize(instance), undefined, 'without WASI functions, any WASI object will do (NJS-483)');
+    assert.eq(instance.exports.n.value, 1);
+}
+
+{
     const wasi = newWasi();
     const instance = newInstance(wasi, '_initialize');
 

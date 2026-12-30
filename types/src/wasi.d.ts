@@ -112,7 +112,8 @@ declare module 'neko:wasi' {
          * with that code and this function does not return.
          *
          * Throws a `TypeError` if the module has no `_start`, also exports
-         * `_initialize`, or does not export its memory as `memory`.
+         * `_initialize`, or does not export its memory as `memory`. Throws an
+         * `Error` if the instance uses functions of another `WASI` object.
          */
         start(instance: WebAssembly.Instance): number;
 
@@ -122,7 +123,8 @@ declare module 'neko:wasi' {
          * call it before any other export.
          *
          * Throws a `TypeError` if the module exports `_start`, or does not export its
-         * memory as `memory`. A `WASI` object can start or initialize only one instance.
+         * memory as `memory`. Throws an `Error` if the instance uses functions of another
+         * `WASI` object. A `WASI` object can start or initialize only one instance.
          */
         initialize(instance: WebAssembly.Instance): void;
     }
