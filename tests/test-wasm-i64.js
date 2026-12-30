@@ -5,20 +5,19 @@ import data from './wasm/i64.wasm' with { type: 'bytes' };
 const { instance } = await WebAssembly.instantiate(data);
 const { exports } = instance;
 
-assert.eq(exports.add(1, 2), 3n, 'add works');
-assert.eq(exports.add(1, -2), -1n, 'add works with negatives');
-assert.eq(exports.add(1n, 2n), 3n, 'add works with BigInt');
-assert.eq(exports.sub(1, 2), -1n, 'sub works');
-assert.eq(exports.sub(1, -2), 3n, 'sub works with negatives');
-assert.eq(exports.mul(2, 2), 4n, 'mul works');
-assert.eq(exports.mul(2, -2), -4n, 'mul works with negatives');
+assert.eq(exports.add(1n, 2n), 3n, 'add works');
+assert.eq(exports.add(1n, -2n), -1n, 'add works with negatives');
+assert.eq(exports.sub(1n, 2n), -1n, 'sub works');
+assert.eq(exports.sub(1n, -2n), 3n, 'sub works with negatives');
+assert.eq(exports.mul(2n, 2n), 4n, 'mul works');
+assert.eq(exports.mul(2n, -2n), -4n, 'mul works with negatives');
 assert.eq(String(exports.mul(BigInt(Number.MAX_SAFE_INTEGER), 100n)), '900719925474099100', 'mul works with BigInt');
 assert.eq(String(exports.mul(0x0123456789abcdefn, 0xfedcba9876543210n)), '2465395958572223728', 'mul works with BigInt 2');
-assert.eq(exports.div_s(4, 2), 2n, 'div_s works');
+assert.eq(exports.div_s(4n, 2n), 2n, 'div_s works');
 try {
-    exports.div_s(1, 0);
+    exports.div_s(1n, 0n);
 } catch(e) {
     assert.ok(e instanceof WebAssembly.RuntimeError, 'div_s divide by zero throws RuntimeError');
 }
-assert.eq(exports.div_u(-1, -1), 1n, 'div_u works');
-assert.eq(exports.rem_s(5, 2), 1n, 'rem_s works');
+assert.eq(exports.div_u(-1n, -1n), 1n, 'div_u works');
+assert.eq(exports.rem_s(5n, 2n), 1n, 'rem_s works');

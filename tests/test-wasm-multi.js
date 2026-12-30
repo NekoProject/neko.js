@@ -5,7 +5,7 @@ import data from './wasm/multi.wasm' with { type: 'bytes' };
 const { instance } = await WebAssembly.instantiate(data);
 const { exports } = instance;
 
-const v = exports.round_trip_many(1, 5, 42);
+const v = exports.round_trip_many(1n, 5n, 42n);
 assert.ok(Array.isArray(v), 'return value is an array');
 assert.eq(v[0], 1n, '1st arg matches');
 assert.eq(v[1], 5n, '2nd arg matches');

@@ -498,6 +498,8 @@ A function that a module imports from another instance stays the same function o
 
 An `i64` is always a `BigInt` in JS, whether it is the result of an exported function, the value of an exported global or an argument of an imported function. In txiki.js it is a number if it fits in 32 bits. With `f` returning such an `i64`, `f() + 1` now throws a `TypeError` and `f() === 5` is `false`. Write `f() + 1n` and `f() === 5n`, or convert the result with `Number()`.
 
+If you leave out an `f32` or `f64` argument of an exported function, the function gets `NaN`, as if you had passed `undefined`. In txiki.js it gets 0.
+
 Exported functions can take and return a `funcref`: `null`, or a function of any WebAssembly instance. In txiki.js you cannot pass one, and get a number as the result.
 
 Instantiating a module runs its start function and nothing else. If the module imports that function, txiki.js does not call it. txiki.js also runs the export `__post_instantiate`, and `_initialize` if the module imports WASI functions, or `__wasm_call_ctors` if it does not. These run the constructors of a C++ program, so call them yourself if your program relied on that. For a WASI module without `_start`, call [`wasi.initialize(instance)`](/docs/api/neko-wasi) before its other exports.
@@ -513,6 +515,9 @@ Some programs that work in txiki.js throw an error, as they do in Node.js:
 - `new WebAssembly.Module()`, `WebAssembly.compile()` and `WebAssembly.instantiate()` throw a `TypeError` for a `SharedArrayBuffer`. Pass a typed array on it instead, for example `new Uint8Array(buffer)`.
 - `WebAssembly.validate()` throws a `TypeError` for anything but an `ArrayBuffer` or a typed array. txiki.js returns `false`.
 - Compiling a buffer that is empty or detached throws a `CompileError`, and not a `TypeError`.
+- An exported function throws a `TypeError` if you pass a number for an `i64` or leave out the argument. Pass a `BigInt` instead, for example `5n` or `BigInt(Date.now())`. txiki.js takes the number, but keeps only its lower 32 bits: `2 ** 32 + 3` becomes 3. An argument that you leave out is 0 there.
+- `new WebAssembly.Global()` and setting `value` throw a `TypeError` if the type is `i64` and the value is a number. Use a `BigInt` here, too.
+- A string that is not an integer, for example `'abc'`, throws a `SyntaxError` if the type is `i64`. In txiki.js an exported function gets 0 for `'abc'`.
 - An exported function throws a `TypeError` if you leave out an argument of type `funcref`.
 - An exported function throws a `TypeError` if it takes or returns a `v128`, which has no counterpart in JavaScript. txiki.js runs the function if you leave out such an argument, and returns `undefined` for a result of that type.
 - A call throws the error if the result of an imported function cannot be converted to the declared type, for example a `BigInt` for an `i32`, or `undefined` for an `i64`. txiki.js continues with 0 or `NaN`.

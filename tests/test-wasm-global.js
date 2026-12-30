@@ -46,10 +46,6 @@ exports.g_i64_mut.value = 42n;
 assert.eq(exports.g_i64_mut.value, 42n, 'i64 set with BigInt');
 assert.eq(exports.get_i64_mut(), 42n, 'i64 WASM sees BigInt set');
 
-// i64: set with small number (auto-converted).
-exports.g_i64_mut.value = 123;
-assert.eq(exports.get_i64_mut(), 123n, 'i64 set with small number');
-
 // f64 mutable global.
 exports.g_f64_mut.value = 2.718;
 assert.eq(exports.g_f64_mut.value, 2.718, 'f64 set and get');
@@ -89,8 +85,8 @@ assert.eq(gf32.value, Math.fround(2.2), 'f32 set applies Math.fround');
 const gf64 = new WebAssembly.Global({ value: 'f64', mutable: true }, '42');
 assert.eq(gf64.value, 42, 'f64 constructor coerces string to number');
 
-const gi64c = new WebAssembly.Global({ value: 'i64' }, 5);
-assert.eq(gi64c.value, 5n, 'i64 constructor coerces number to BigInt');
+const gi64c = new WebAssembly.Global({ value: 'i64' }, '5');
+assert.eq(gi64c.value, 5n, 'i64 constructor coerces string to BigInt');
 
 // Constructor validation.
 try {

@@ -540,7 +540,7 @@ function coerceGlobalValue(type, v) {
         case 'i32':
             return v | 0;
         case 'i64':
-            return BigInt.asIntN(64, typeof v === 'bigint' ? v : BigInt(v));
+            return BigInt.asIntN(64, v);
         case 'f32':
             return Math.fround(v);
         case 'f64':

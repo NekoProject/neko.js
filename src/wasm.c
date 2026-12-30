@@ -1051,19 +1051,10 @@ static bool tjs__js_to_wasm_val(JSContext *ctx, JSValue jsval, wasm_valkind_t ty
         }
         case WASM_I64: {
             int64_t i64;
-            // Try BigInt first
-            if (!JS_ToBigInt64(ctx, &i64, jsval)) {
-                val->of.i64 = i64;
-                return true;
-            }
-            // Clear the exception from BigInt attempt
-            JS_FreeValue(ctx, JS_GetException(ctx));
-            // Try as regular integer
-            int32_t i32;
-            if (JS_ToInt32(ctx, &i32, jsval)) {
+            if (JS_ToBigInt64(ctx, &i64, jsval)) {
                 return false;
             }
-            val->of.i64 = i32;
+            val->of.i64 = i64;
             return true;
         }
         case WASM_F32: {
@@ -1893,13 +1884,8 @@ static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
             if (!tjs__wasm_funcref_arg(ctx, inst, j, arg, &params[j])) {
                 goto done;
             }
-        } else if ((int) j < argc || kind == WASM_EXTERNREF) {
-            if (!tjs__js_to_wasm_val(ctx, arg, kind, &params[j])) {
-                goto done;
-            }
-        } else {
-            params[j].kind = kind;
-            params[j].of.i64 = 0;
+        } else if (!tjs__js_to_wasm_val(ctx, arg, kind, &params[j])) {
+            goto done;
         }
     }
 
@@ -2200,7 +2186,11 @@ static bool tjs__wasm_link_globals(JSContext *ctx, TJSWasmModule *m, TJSWasmInst
             wasm_val_t v;
             CHECK(JS_IsNumber(val) || JS_IsBigInt(val));
             CHECK(!imp->type.is_mutable);
-            CHECK(tjs__js_to_wasm_val(ctx, val, tjs__wasm_value_type(imp->type.val_type)->kind, &v));
+            /* Fails if JS code has replaced BigInt.asIntN() or Math.fround(). */
+            if (!tjs__js_to_wasm_val(ctx, val, tjs__wasm_value_type(imp->type.val_type)->kind, &v)) {
+                JS_FreeValue(ctx, val);
+                return false;
+            }
             memcpy(&imp->global_data_linked, &v.of, wasm_value_type_size(imp->type.val_type));
         }
         JS_FreeValue(ctx, val);
