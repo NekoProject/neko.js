@@ -369,6 +369,8 @@ A block can't declare a name with `var` and again with `let`, `const`, `class` o
 
 In any function, `let`, `const` and `class` can't have the name of a parameter that is destructured: `function f({ x }) { let x; }`
 
+The block of a `catch` can't declare a name with `let`, `const`, `class` or `function` if its parameter is destructured and has that name: `catch ({ x }) { let x; }`
+
 Rename one of the two. In a block, you can also write `let` instead of `var` if only the block uses the variable.
 
 A function in a block doesn't replace a destructured parameter with the same name: in `function f({ x }) { { function x() {} } return x; }`, `f({ x: 3 })` returns `3`. In txiki.js, it returns the function.

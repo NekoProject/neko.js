@@ -1,0 +1,76 @@
+Refuse a declaration in the block of a catch clause that has the name of a
+destructured parameter: `catch ({ x }) { let x; }` ran although it is a syntax error,
+also with `const`, `class`, `using` or a function declaration. Only a parameter that
+is a single name was checked.
+
+A class in the pattern opens scopes, so counting scope numbers from the parameter to
+the block does not work there.
+
+Upstream has the same bug (2605c2af).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..f59f434 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -782,6 +782,7 @@ typedef struct JSClosureVar {
+ 
+ typedef struct JSVarScope {
+     int parent;  /* index into fd->scopes of the enclosing scope */
++    uint8_t is_catch_parameter : 1; /* scope of a parsed catch parameter */
+     int first;   /* index into fd->vars of the last variable in this scope */
+     uint8_t has_using : 1; /* scope has using declarations */
+     uint8_t is_await_using : 1; /* scope has await using declarations */
+@@ -24400,6 +24401,7 @@ static int push_scope(JSParseState *s) {
+         }
+         fd->scope_count++;
+         fd->scopes[scope].parent = fd->scope_level;
++        fd->scopes[scope].is_catch_parameter = 0;
+         fd->scopes[scope].first = fd->scope_first;
+         fd->scopes[scope].has_using = 0;
+         fd->scopes[scope].is_await_using = 0;
+@@ -24412,6 +24414,18 @@ static int push_scope(JSParseState *s) {
+     return 0;
+ }
+ 
++/* Is the current scope the block of a catch clause, and the variable 'idx', which
++   is visible there, a name in the parameter of that clause? */
++static bool is_catch_parameter_of_block(JSFunctionDef *fd, int idx)
++{
++    int scope = fd->vars[idx].scope_level;
++    /* the clause opens a scope for the block, and js_parse_block() another one */
++    int clause_scope = fd->scopes[fd->scope_level].parent;
++
++    return fd->scopes[scope].is_catch_parameter &&
++        fd->scopes[clause_scope].parent == scope;
++}
++
+ static int get_first_lexical_var(JSFunctionDef *fd, int scope)
+ {
+     while (scope >= 0) {
+@@ -24609,7 +24623,7 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+                           fd->vars[idx].var_kind == JS_VAR_FUNCTION_DECL)) {
+                         goto redef_lex_error;
+                     }
+-                } else if (fd->vars[idx].var_kind == JS_VAR_CATCH && (fd->vars[idx].scope_level + 2) == fd->scope_level) {
++                } else if (is_catch_parameter_of_block(fd, idx)) {
+                     goto redef_lex_error;
+                 }
+             } else {
+@@ -30052,6 +30066,9 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                     }
+                     if (js_parse_expect(s, ')'))
+                         goto fail;
++                    /* not earlier: the scopes of a class in the pattern are not
++                       those of the block */
++                    s->cur_func->scopes[s->cur_func->scope_level].is_catch_parameter = 1;
+                 }
+                 /* XXX: should keep the address to nop it out if there is no finally block */
+                 emit_goto(s, OP_catch, label_catch2);
+@@ -33064,6 +33081,7 @@ static JSFunctionDef *js_new_function_def(JSContext *ctx,
+     fd->scopes[0].parent = -1;
+     fd->scopes[0].has_using = 0;
+     fd->scopes[0].is_await_using = 0;
++    fd->scopes[0].is_catch_parameter = 0;
+     fd->scopes[0].using_label_catch = -1;
+     fd->scopes[0].using_label_end = -1;
+     fd->scope_level = 0;  /* 0: var/arg scope */
