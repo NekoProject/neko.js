@@ -151,7 +151,7 @@ export function initBody(target, body) {
             });
         }
 
-        if (type !== null && !target.headers.get('content-type')) {
+        if (type !== null && !target.headers.has('content-type')) {
             target.headers.set('content-type', type);
         }
     }
