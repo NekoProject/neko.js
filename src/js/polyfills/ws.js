@@ -189,6 +189,7 @@ class WebSocket extends EventTarget {
                 }
             }
 
+            this.#readyState = WebSocket.CLOSED;
             fireEvent(this, new ErrorEvent('error', { message: reason || '' }));
         };
 
