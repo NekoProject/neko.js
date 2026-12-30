@@ -27,10 +27,12 @@ const getBufferLength = getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLen
 
 const kRestore = Symbol('kRestore');
 
-// Internal helper for trusted polyfills (e.g. Worker) that need to read raw
-// parts. Module-private — installed by the class static block so it can reach
-// the #parts private field. User code cannot reach this.
+// Internal helpers for trusted polyfills (e.g. Worker) that need to read raw
+// parts, or the size that a subclass cannot override. Module-private — installed
+// by the class static block so they can reach the private fields. User code
+// cannot reach these.
 let getBlobParts;
+let getBlobSize;
 
 // What makes a Blob a File. It is kept here so that restoreBlob() can make a File without
 // its constructor, whose super() calls whatever a program made the prototype of File.
@@ -359,6 +361,7 @@ class Blob {
 
     static {
         getBlobParts = blob => blob.#parts;
+        getBlobSize = blob => blob.#size;
         getFileInfo = object => (#file in object ? object.#file : undefined);
 
         setFileInfo = (blob, info) => {
@@ -394,7 +397,7 @@ class Blob {
 
 registerCloneable(writeBlob, data => restoreBlob(data, Blob));
 
-export { flattenParts, getBlobParts, getFileInfo, setFileInfo, writeBlob, restoreBlob };
+export { flattenParts, getBlobParts, getBlobSize, getFileInfo, setFileInfo, toIterator, writeBlob, restoreBlob };
 
 Object.defineProperties(Blob.prototype, {
     size: { enumerable: true },

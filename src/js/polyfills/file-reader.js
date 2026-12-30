@@ -1,5 +1,6 @@
 import core from 'tjs:internal/core';
 
+import { getBlobParts, getBlobSize, toIterator } from './blob.js';
 import { defineEventAttribute, fireEvent } from './event-target.js';
 
 // Adapted from: https://github.com/denoland/deno/blob/main/ext/web/10_filereader.js
@@ -25,7 +26,7 @@ class FileReader extends EventTarget {
     DONE = 2;
 
     #error = null;
-    #reader = null; // of the read in progress
+    #chunks = null; // of the read in progress
     #result = null;
     #readyState = 0;
 
@@ -55,7 +56,7 @@ class FileReader extends EventTarget {
 
         this.#readyState = this.DONE;
         this.#result = null;
-        this.#reader = null;
+        this.#chunks = null;
 
         this.dispatchEvent(new ProgressEvent('abort', {}));
 
@@ -87,18 +88,19 @@ class FileReader extends EventTarget {
             throw new DOMException('Invalid FileReader state', 'InvalidStateError');
         }
 
-        // First, because it throws if this is not a Blob.
-        const reader = blob.stream().getReader();
+        // Not stream() and size, which a subclass can override. This comes first, because
+        // getBlobParts() throws if this is not a Blob.
+        const chunks = toIterator(getBlobParts(blob));
 
         this.#readyState = this.LOADING;
         this.#result = null;
         this.#error = null;
-        this.#reader = reader;
+        this.#chunks = chunks;
 
-        this.#read(reader, blob.size, packageData);
+        this.#read(chunks, getBlobSize(blob), packageData);
     }
 
-    async #read(reader, total, packageData) {
+    async #read(chunks, total, packageData) {
         let loaded = 0;
         let result = null;
         let error = null;
@@ -108,7 +110,7 @@ class FileReader extends EventTarget {
         };
 
         // Whether abort() was called, after which a listener may have started another read.
-        const isAborted = () => this.#reader !== reader;
+        const isAborted = () => this.#chunks !== chunks;
 
         await nextTask();
 
@@ -121,15 +123,9 @@ class FileReader extends EventTarget {
         try {
             const bytes = new Uint8Array(total);
 
-            for (;;) {
-                const { done, value } = await reader.read();
-
-                if (done) {
-                    break;
-                }
-
-                bytes.set(value, loaded);
-                loaded += value.byteLength;
+            for await (const chunk of chunks) {
+                bytes.set(chunk, loaded);
+                loaded += chunk.byteLength;
 
                 await nextTask();
 
@@ -154,7 +150,7 @@ class FileReader extends EventTarget {
         this.#readyState = this.DONE;
         this.#result = result;
         this.#error = error;
-        this.#reader = null;
+        this.#chunks = null;
 
         fire(error === null ? 'load' : 'error');
 
