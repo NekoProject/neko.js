@@ -321,7 +321,7 @@ class Instance {
     static {
         // For start() and initialize() of tjs:wasi, which is in another bundle.
         core.getWasmInstance = value => (typeof value === 'object' && value !== null && #instance in value
-            ? { instance: value.#instance, wasiOptions: value.#wasiOptions }
+            ? { wasiOptions: value.#wasiOptions }
             : undefined);
     }
 

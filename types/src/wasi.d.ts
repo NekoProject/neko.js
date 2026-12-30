@@ -116,9 +116,10 @@ declare module 'neko:wasi' {
          * and this function returns the exit code. If you catch it, the module
          * goes on after the call of your function.
          *
-         * Throws a `TypeError` if the module has no `_start`, also exports
-         * `_initialize`, or does not export its memory as `memory`. Throws an
-         * `Error` if the instance uses functions of another `WASI` object.
+         * Throws a `WebAssembly.RuntimeError` if the module traps. Throws a
+         * `TypeError` if the module has no `_start`, also exports `_initialize`,
+         * or does not export its memory as `memory`. Throws an `Error` if the
+         * instance uses functions of another `WASI` object.
          */
         start(instance: WebAssembly.Instance): number;
 

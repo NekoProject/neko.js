@@ -96,7 +96,7 @@ export class WASI {
         return { [this.#version]: this.#wasiImport };
     }
 
-    // Returns the native instance. Throws if start() and initialize() cannot run this one.
+    // Throws if start() and initialize() cannot run this one.
     #checkInstance(instance) {
         const found = core.getWasmInstance(instance);
 
@@ -110,8 +110,6 @@ export class WASI {
         if (!(instance.exports.memory instanceof WebAssembly.Memory)) {
             throw new TypeError('WASI module does not export a memory with the name "memory"');
         }
-
-        return found.instance;
     }
 
     start(instance) {
@@ -129,14 +127,13 @@ export class WASI {
             throw new TypeError('WASI module exports both _start and _initialize');
         }
 
-        const nativeInstance = this.#checkInstance(instance);
-
+        this.#checkInstance(instance);
         this.#started = true;
 
-        let code;
+        let code = 0;
 
         try {
-            code = wasm.runWasiStart(nativeInstance);
+            _start();
         } catch (e) {
             code = core.wasiExitCodes.get(e);
 

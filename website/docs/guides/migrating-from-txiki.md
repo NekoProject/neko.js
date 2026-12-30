@@ -545,6 +545,7 @@ Some programs that work in txiki.js throw an error, as they do in Node.js:
 - A call throws a `TypeError` if the module declares several results for an imported function and the function does not return an array, or another iterable, of exactly that many values. In txiki.js the module gets the return value as the first result, and arbitrary values for the others.
 - The instantiation throws a `RuntimeError`, and not a `LinkError`, if the start function of the module fails, or if a data or element segment does not fit into the memory or table.
 - `wasi.start()` and `neko run` throw a `TypeError` if a WASI module exports both `_start` and `_initialize`. txiki.js runs both.
+- `wasi.start()` throws a `RuntimeError`, and not an `Error`, if the module traps.
 
 With `returnOnExit: false`, a WASI module that calls `proc_exit()` ends the process, or the Worker that it runs in, whichever of its functions you called. In txiki.js only `wasi.start()` does that, and any other exported function throws a `RuntimeError`.
 
