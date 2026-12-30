@@ -14,6 +14,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [`FormData`](#formdata)
 - [`URLSearchParams`](#urlsearchparams)
 - [`DecompressionStream`](#decompressionstream)
+- [`crypto.subtle`](#web-crypto)
 - [`structuredClone()` and `postMessage()`](#structuredclone-and-postmessage)
 - [`localStorage` and `sessionStorage`](#localstorage-and-sessionstorage)
 - [`WebSocket`](#websocket)
@@ -176,6 +177,10 @@ As in Node.js, changing the object that `key.algorithm` returns does not change 
 As in Node.js, a secret or private key needs at least one usage. Without one, `importKey()`, `generateKey()`, `deriveKey()` and `unwrapKey()` fail with a `SyntaxError`. In txiki.js you get a key that can only be exported. If that is all you need, for example to convert a private key from PKCS#8 to JWK, pass any usage that the algorithm has for this type of key, such as `['sign']` for a private ECDSA key.
 
 When `generateKey()` makes a pair, one of the usages must be for the private key: `['verify']` alone fails, `['sign']` works. The usages of a public key can be empty.
+
+As in Node.js, a usage that doesn't exist, such as `'foo'`, is a `TypeError`. In txiki.js it is a `SyntaxError`. A usage that exists, but not for this algorithm, is a `SyntaxError` in both, for example `'encrypt'` for HMAC.
+
+As in Node.js, `key.usages` and the `key_ops` of an exported JWK have each usage only once, in this order: `encrypt`, `decrypt`, `sign`, `verify`, `deriveKey`, `deriveBits`, `wrapKey`, `unwrapKey`. txiki.js keeps your order and repeated usages, so `['verify', 'sign', 'verify']` stays as it is. To check if a key has a usage, write `key.usages.includes('sign')` instead of comparing the whole list.
 
 As in Node.js, the `length` of an HMAC key is a number of bits, and it is checked:
 
