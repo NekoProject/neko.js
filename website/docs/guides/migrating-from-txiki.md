@@ -237,6 +237,7 @@ As in Node.js, the stored items are properties: `in` and `Object.keys()` find th
 - `WebSocket` sends no `Origin` header, and neither does `fetch()`. If the server asks for one, set it: `new WebSocket(url, { headers: { Origin: 'https://example.com' } })`.
 - When the connection is lost, there is an `error` event and the close code is `1006`; in txiki.js it is `1005`, without an `error` event. The `closed` promise of a `WebSocketStream` rejects then.
 - If the server breaks the WebSocket protocol, the connection is closed at once with an `error` event and the code `1006`, as in Node.js. That includes a Close frame with a code that may not be sent, such as `1005` or `5000`. In txiki.js, the `close` event can come much later, if the server leaves the connection open.
+- A text message that isn't valid UTF-8 also closes the connection like that. In txiki.js you get the message, with `\ufffd` in place of the invalid bytes. If the data isn't text, have the server send it as a binary message.
 - In an `error` event, `readyState` is already `CLOSED`. In txiki.js it is still `CONNECTING`. To find out whether the connection was ever open, remember that the `open` event came.
 - No messages arrive after you call `close()`. Wait for the last answer before you call it.
 - If the peer closes first, the messages that you sent before still go out, and the `close` event comes after that. `readyState` is `CLOSING` in the meantime. txiki.js drops the messages.

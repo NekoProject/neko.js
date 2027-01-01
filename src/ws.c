@@ -167,6 +167,23 @@ static void report_close(TJSWs *w, const char *error, JSValue challenge) {
     maybe_call_callback(w, WS_CALLBACK_CLOSE, 3, args);
 }
 
+static bool is_utf8(const uint8_t *text, size_t len) {
+    unsigned char state = 0;
+    return !lws_check_utf8(&state, text, len) && state == 0;
+}
+
+/* The payload of a Close frame: a code, then the reason. */
+static bool has_utf8_reason(const uint8_t *payload, size_t len) {
+    return len <= 2 || is_utf8(payload + 2, len - 2);
+}
+
+/* For a callback to return, as the peer sent a text that is not UTF-8. */
+static int fail_over_utf8(struct lws *wsi) {
+    unsigned char reason[] = "bad utf8";
+    lws_ws_fail(wsi, LWS_CLOSE_STATUS_INVALID_PAYLOAD, reason, sizeof(reason) - 1);
+    return -1;
+}
+
 static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, void *in, size_t len) {
     TJSWs *w = (TJSWs *) user;
 
@@ -256,6 +273,12 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
         }
 
         case LWS_CALLBACK_CLIENT_RECEIVE: {
+            /* JS ignores what comes after close(). If it is not UTF-8, that must not
+             * keep the messages from before close() from being sent. */
+            if (w->closing.started) {
+                break;
+            }
+
             bool is_binary = (bool) lws_frame_is_binary(wsi);
             bool is_first = (bool) lws_is_first_fragment(wsi);
             bool is_final = (bool) lws_is_final_fragment(wsi);
@@ -273,8 +296,10 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
                 JSValue v;
                 if (w->recv_is_binary) {
                     v = JS_NewArrayBufferCopy(w->ctx, w->recv_buf.buf, w->recv_buf.size);
-                } else {
+                } else if (is_utf8(w->recv_buf.buf, w->recv_buf.size)) {
                     v = JS_NewStringLen(w->ctx, (const char *) w->recv_buf.buf, w->recv_buf.size);
+                } else {
+                    return fail_over_utf8(wsi);
                 }
                 maybe_call_callback(w, WS_CALLBACK_MESSAGE, 1, &v);
                 w->recv_buf.size = 0;
@@ -297,6 +322,9 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
         }
 
         case LWS_CALLBACK_WS_PEER_INITIATED_CLOSE: {
+            if (!has_utf8_reason(in, len)) {
+                return fail_over_utf8(wsi);
+            }
             tjs__ws_close_receive(&w->closing, in, len);
             /* JS calls close() once we have all of its messages, which may take a while
              * for a Blob. */
@@ -307,6 +335,9 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
         }
 
         case LWS_CALLBACK_WS_PEER_CLOSE_ACK: {
+            if (!has_utf8_reason(in, len)) {
+                return fail_over_utf8(wsi);
+            }
             /* lws also starts a close by itself, when the peer does not answer a PING
              * or when close() came before the connection was established. That it
              * is answered does not make those clean. */
