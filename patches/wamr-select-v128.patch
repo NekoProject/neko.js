@@ -1,0 +1,17 @@
+Write the opcode of a select with the type v128 into the compiled code. The loader
+chose WASM_OP_SELECT_128, but only wrote the opcode for the other types. The code
+kept WASM_OP_SELECT_T, which the fast interpreter doesn't support without GC, so
+"select (result v128)" threw "unsupported opcode". A select without a type worked.
+
+Upstream still has the bug.
+
+--- a/core/iwasm/interpreter/wasm_loader.c
++++ b/core/iwasm/interpreter/wasm_loader.c
+@@ -13314,5 +13314,7 @@
+                             opcode_tmp = WASM_OP_SELECT_T;
+ #endif
++                    }
++                    {
+ #if WASM_ENABLE_LABELS_AS_VALUES != 0
+ #if WASM_CPU_SUPPORTS_UNALIGNED_ADDR_ACCESS != 0
+                         *(void **)(p_code_compiled_tmp - sizeof(void *)) =
