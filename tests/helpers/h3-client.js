@@ -75,21 +75,29 @@ export function requestPackets(port, {
     return packets;
 }
 
+// The headers of a request for /, with its method as a field of the static table of QPACK.
+const shortHeaders = method => bytes(1 /* HEADERS */, sized(bytes(0, 0,
+    method, 0xd7 /* :scheme https */, 0xc1 /* :path / */, 0x50 /* :authority */, string('x'))));
+
+// Packets with the frames that frames(id) returns for each of `count` streams behind the first one.
+const streamPackets = (count, frames) => Array.from({ length: Math.ceil(count / 20) }, (_, i) =>
+    bytes(...Array.from({ length: Math.min(20, count - 20 * i) }, (_, j) => frames(varint(4 * (20 * i + j + 1))))));
+
 // Packets with POSTs whose headers stop halfway, on streams of their own. Then those with the rest, if
 // they are to `finish`. With `fin`, the end of each stream comes too, but not what is before it.
 function halfPostPackets({ count, fin = false, finish = false }) {
-    const stream = bytes(1 /* HEADERS */, sized(bytes(0, 0,
-        0xd4 /* :method POST */, 0xd7 /* :scheme https */, 0xc1 /* :path / */, 0x50 /* :authority */, string('x'))));
+    const stream = shortHeaders(0xd4 /* :method POST */);
     const last = stream.length - 1;
-    const packets = piece => Array.from({ length: Math.ceil(count / 20) }, (_, i) =>
-        bytes(...Array.from({ length: Math.min(20, count - 20 * i) }, (_, j) => piece(varint(4 * (20 * i + j + 1))))));
 
     return [
-        ...packets(id => bytes(0x0a /* STREAM with a length */, id, sized(stream.slice(0, last - 2)),
+        ...streamPackets(count, id => bytes(0x0a /* STREAM with a length */, id, sized(stream.slice(0, last - 2)),
             fin ? bytes(0x0f /* also with an offset and FIN */, id, varint(last), sized(stream.slice(last))) : none)),
-        ...finish ? packets(id => bytes(0x0e, id, varint(last - 2), sized(stream.slice(last - 2)))) : [],
+        ...finish ? streamPackets(count, id => bytes(0x0e, id, varint(last - 2), sized(stream.slice(last - 2)))) : [],
     ];
 }
+
+const getPackets = count => streamPackets(count, id =>
+    bytes(0x0b /* STREAM with a length and FIN */, id, sized(shortHeaders(0xd1 /* :method GET */))));
 
 // The limits in the transport parameters of a server's EncryptedExtensions: for the data on the whole
 // connection, for that on each stream, and for the number of streams.
@@ -154,6 +162,11 @@ function parseSettings(data) {
  * before(limits) returns packets of frames that go ahead of all that, whether the limits of the server,
  * { data, perStream, streams }, allow them or not. The request is on stream 0, or on another `stream`.
  *
+ * With stall, { by, requests }, the client soon takes no more of the answer: by 'ack' it acknowledges
+ * nothing, by 'credit' it lets the server send 1000 bytes on the whole connection. 200 ms after the
+ * answer has started, when the server can't send any more, it makes so many GETs for /. It returns
+ * nothing, and waits for no answers.
+ *
  * Returns { head, body } of the answer, the { settings } of the server by their ID and its { limits } as
  * they are in the end, with { reset } the error code instead of an answer if the server resets the
  * stream, or 'refused' if it closes the connection with a TLS alert. The request goes out right behind
@@ -163,7 +176,7 @@ function parseSettings(data) {
  * head is the header block as it came: neko.serve encodes nothing in it, so the names and values that
  * are not in the static table of QPACK can be found in it.
  */
-export async function requestOverH3(port, { cert, key, request } = {}) {
+export async function requestOverH3(port, { cert, key, request, stall } = {}) {
     const socket = await neko.connect('udp', '127.0.0.1', port);
     const { readable, writable } = await socket.opened;
     const writer = writable.getWriter();
@@ -187,7 +200,7 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
     };
     const secretNow = async (from, label) => expand(from, label, await sha256(transcript));
 
-    const credit = id => bytes(id, vec(1, varint(1 << 20)));
+    const credit = id => bytes(id, vec(1, varint(id === 4 && stall?.by === 'credit' ? 1000 : 1 << 20)));
     const hello = message(1, 3, 3, crypto.getRandomValues(new Uint8Array(32)), 0,
         vec(2, 0x13, 0x01 /* TLS_AES_128_GCM_SHA256 */), vec(1, 0), vec(2,
             extension(10, vec(2, uint(2, 0x0017))), // P-256
@@ -362,6 +375,7 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
 
     const streams = new Map();
     const requestStream = request?.stream ?? 0;
+    let stalled;
     let ended = false;
     let reset;
 
@@ -422,11 +436,16 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
 
                 const { pn, frames } = await open(readKeys[type], packet, pnPos);
 
-                if (type === APPLICATION) {
+                if (type === APPLICATION && stall?.by !== 'ack') {
                     // Or the server stops after the first few packets of a long answer.
                     const ack = bytes(0x02, varint(pn), 0, 0, varint(pn) /* and all before */);
 
-                    await sendFrames(ack);
+                    // a stalled client may have closed the socket meanwhile
+                    await sendFrames(ack).catch(e => {
+                        if (!stalled) {
+                            throw e;
+                        }
+                    });
                 }
 
                 for (const [ frame, first, body, offset ] of parseFrames(frames)) {
@@ -443,6 +462,14 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
 
                         limits[limit] = Math.max(limits[limit], first);
                         await sendRequest();
+                    } else if (stall && frame >= 0x08 && first === requestStream) {
+                        stalled ??= setTimeout(async () => {
+                            for (const packet of getPackets(stall.requests)) {
+                                await sendFrames(packet);
+                            }
+
+                            socket.close();
+                        }, 200);
                     } else if (frame >= 0x08 && onStream(frame, first, body, offset) && first === requestStream) {
                         ended = true;
                     }
@@ -454,6 +481,10 @@ export async function requestOverH3(port, { cert, key, request } = {}) {
                     return result;
                 }
             }
+        }
+
+        if (stalled) {
+            return;
         }
 
         throw new Error('no answer from the server');
