@@ -1,0 +1,87 @@
+;; Values of type v128 that the interpreter copies from one place on the stack to another.
+(module
+  (func $lanes (param v128) (result i64 i64)
+    (i64x2.extract_lane 0 (local.get 0))
+    (i64x2.extract_lane 1 (local.get 0)))
+
+  (func (export "block_param") (result i64 i64)
+    (v128.const i64x2 5 6)
+    (block (param v128) (result i64 i64) (call $lanes)))
+
+  (func (export "if_param") (param i32) (result i64 i64)
+    (v128.const i64x2 5 6)
+    (if (param v128) (result i64 i64) (local.get 0)
+      (then (call $lanes))
+      (else (i64x2.add (v128.const i64x2 10 20)) (call $lanes))))
+
+  (func (export "loop_param") (param i32) (result i64 i64)
+    (v128.const i64x2 5 6)
+    (loop (param v128) (result v128)
+      (i64x2.add (v128.const i64x2 10 20))
+      (br_if 0 (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+    (call $lanes))
+
+  ;; The next parameters are the second one and the sum of both.
+  (func (export "loop_params") (param i32) (result i64 i64) (local $a v128) (local $b v128)
+    (v128.const i64x2 1 10)
+    (v128.const i64x2 2 20)
+    (loop (param v128 v128) (result v128 v128)
+      (local.set $b)
+      (local.set $a)
+      (local.get $b)
+      (i64x2.add (local.get $a) (local.get $b))
+      (br_if 0 (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+    (local.set $b)
+    (drop)
+    (call $lanes (local.get $b)))
+
+  (func (export "block_results") (param i32) (result i32 i64 i64)
+    (block (result i32 v128)
+      (i64.const 1)
+      (i32.const 7)
+      (v128.const i64x2 5 6)
+      (br_if 0 (local.get 0))
+      (drop) (drop) (drop)
+      (i32.const 70)
+      (v128.const i64x2 50 60))
+    (call $lanes))
+
+  (func (export "if_results") (param i32) (result i32 i64 i64)
+    (if (result i32 v128) (local.get 0)
+      (then (i32.const 7) (v128.const i64x2 5 6))
+      (else (i32.const 70) (v128.const i64x2 50 60)))
+    (call $lanes))
+
+  (func (export "br") (result i32 i64 i64)
+    (block (result i32 v128)
+      (i64.const 1)
+      (br 0 (i32.const 7) (v128.const i64x2 5 6)))
+    (call $lanes))
+
+  (func (export "br_table") (param i32) (result i32 i64 i64)
+    (block (result i32 v128)
+      (block (result i32 v128)
+        (i64.const 1)
+        (br_table 0 1 (i32.const 7) (v128.const i64x2 5 6) (local.get 0)))
+      (i64x2.add (v128.const i64x2 10 20)))
+    (call $lanes))
+
+  (func $i32_v128 (result i32 v128) (i32.const 7) (v128.const i64x2 5 6))
+  (func (export "call") (result i32 i64 i64) (call $i32_v128) (call $lanes))
+
+  ;; These take 20 cells. Up to 16 are copied without allocating memory.
+  (func $reverse (param v128 v128 v128 v128 v128) (result v128 v128 v128 v128 v128)
+    (local.get 4) (local.get 3) (local.get 2) (local.get 1) (local.get 0))
+  (func (export "five_results") (result i64 i64)
+    (call $reverse
+      (v128.const i64x2 1 2)
+      (v128.const i64x2 10 20)
+      (v128.const i64x2 100 200)
+      (v128.const i64x2 1000 2000)
+      (v128.const i64x2 10000 20000))
+    ;; a + 2b + 4c + 8d + 16e, where a is the first result
+    (i64x2.add (i64x2.shl (i32.const 1)))
+    (i64x2.add (i64x2.shl (i32.const 1)))
+    (i64x2.add (i64x2.shl (i32.const 1)))
+    (i64x2.add (i64x2.shl (i32.const 1)))
+    (call $lanes)))

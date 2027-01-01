@@ -1,0 +1,34 @@
+Copy all 128 bits of a v128 in copy_stack_values(). It copied one or two cells of
+32 bits for each value, and a v128 has four. The other two kept what was in the
+frame before. The fast interpreter uses this function for the parameters of a
+block, loop or if, and wherever a block or a function has more than one result.
+
+A build with GC, which we don't have, would need the same for frame_ref.
+
+Upstream still has the bug: wasm-micro-runtime#5120.
+
+--- a/core/iwasm/interpreter/wasm_interp_fast.c
++++ b/core/iwasm/interpreter/wasm_interp_fast.c
+@@ -919,6 +919,11 @@ copy_stack_values(WASMModuleInstance *module, uint32 *frame_lp, uint32 arity,
+         else {
+             tmp_buf[buf_index] = frame_lp[src];
+             tmp_buf[buf_index + 1] = frame_lp[src + 1];
++            /* v128 */
++            if (cell == 4) {
++                tmp_buf[buf_index + 2] = frame_lp[src + 2];
++                tmp_buf[buf_index + 3] = frame_lp[src + 3];
++            }
+ #if WASM_ENABLE_GC != 0
+             tmp_ref_buf[buf_index] = frame_ref[src];
+             tmp_ref_buf[buf_index + 1] = frame_ref[src + 1];
+@@ -943,6 +948,10 @@ copy_stack_values(WASMModuleInstance *module, uint32 *frame_lp, uint32 arity,
+         else {
+             frame_lp[dst] = tmp_buf[buf_index];
+             frame_lp[dst + 1] = tmp_buf[buf_index + 1];
++            if (cell == 4) {
++                frame_lp[dst + 2] = tmp_buf[buf_index + 2];
++                frame_lp[dst + 3] = tmp_buf[buf_index + 3];
++            }
+ #if WASM_ENABLE_GC != 0
+             frame_ref[dst] = tmp_ref_buf[buf_index];
+             frame_ref[dst + 1] = tmp_ref_buf[buf_index + 1];
