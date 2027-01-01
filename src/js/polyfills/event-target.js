@@ -278,8 +278,8 @@ class CustomEvent extends Event {
  * @typedef {object} ListenerNode
  * @property {number} id Grows with every listener added, on any target.
  * @property {Function|null} listener Null once the listener was removed. A dispatch may still hold the node then.
- * @property {number} flags CAPTURE, ATTRIBUTE, PASSIVE and ONCE. One number, as every property makes adding a
- * listener slower.
+ * @property {number} flags CAPTURE, ATTRIBUTE, PASSIVE, ONCE and INDEXED. One number, as every property makes
+ * adding a listener slower.
  * @property {ListenerAbort|null} abort Set if it was added with a signal.
  * @property {ListenerNode|null} next
  * @private
@@ -303,6 +303,9 @@ const ATTRIBUTE = 2;
 const PASSIVE = 4;
 const ONCE = 8;
 const KIND = CAPTURE | ATTRIBUTE;
+
+// All listeners of an event have this flag if there is a ListenerIndex for them, or none.
+const INDEXED = 16;
 
 /**
  * Check whether a given value is an object or not.
@@ -384,6 +387,87 @@ function setAbortSignals(accessors) {
     abortSignals = accessors;
 }
 
+// With more listeners for an event than this, an index costs less than searching the list.
+const MAX_UNINDEXED = 32;
+
+// The indexes of a target by event name, on its Listeners. Like an observer, hardly
+// any target has one.
+const kIndexes = Symbol('indexes');
+
+/**
+ * Finds the listeners of one event without searching the list, which would take a time
+ * in proportion to the square of their number to add or remove them all.
+ * @private
+ */
+class ListenerIndex {
+    /**
+     * The last node of the list.
+     * @type {ListenerNode|null}
+     */
+    last = null;
+
+    // The node before that of each listener, or null for the first one. A function can be
+    // there twice, so the second Map has the listeners that capture. The one of the event
+    // attribute is in neither: whoever needs that searches the list.
+    #previous = [ new Map(), new Map() ];
+
+    /**
+     * @param {Function} listener
+     * @param {number} kind CAPTURE or 0.
+     * @returns {ListenerNode|null|undefined} The node before that of the listener, null if it
+     * is the first one, or undefined if there is no such listener.
+     */
+    findPrevious(listener, kind) {
+        return this.#previous[kind].get(listener);
+    }
+
+    append(node) {
+        node.flags |= INDEXED;
+        this.#setPrevious(node, this.last);
+        this.last = node;
+    }
+
+    /**
+     * @param {ListenerNode} node The node, which is still in the list.
+     * @param {ListenerNode|null} prev The node before it, or null if it is the first one.
+     * @returns {void}
+     */
+    remove(node, prev) {
+        if (!(node.flags & ATTRIBUTE)) {
+            this.#previous[node.flags & CAPTURE].delete(node.listener);
+        }
+
+        if (node.next !== null) {
+            this.#setPrevious(node.next, prev);
+        } else {
+            this.last = prev;
+        }
+    }
+
+    #setPrevious(node, prev) {
+        if (!(node.flags & ATTRIBUTE)) {
+            this.#previous[node.flags & CAPTURE].set(node.listener, prev);
+        }
+    }
+}
+
+/**
+ * @param {Listeners} listeners The listeners of the target.
+ * @param {string} eventName The event name, which has listeners.
+ * @returns {void}
+ * @private
+ */
+function createIndex(listeners, eventName) {
+    const index = new ListenerIndex();
+
+    for (let node = listeners.get(eventName); node !== null; node = node.next) {
+        index.append(node);
+    }
+
+    listeners[kIndexes] ??= new Map();
+    listeners[kIndexes].set(eventName, index);
+}
+
 let lastNodeId = 0;
 
 /**
@@ -399,6 +483,10 @@ let lastNodeId = 0;
 function appendNode(eventTarget, listeners, eventName, last, node) {
     if (last !== null) {
         last.next = node;
+
+        if (last.flags & INDEXED) {
+            listeners[kIndexes].get(eventName).append(node);
+        }
     } else {
         listeners.set(eventName, node);
         listeners[kObserver]?.(eventTarget, eventName, true);
@@ -409,12 +497,16 @@ function appendNode(eventTarget, listeners, eventName, last, node) {
  * Find the node before a given one.
  * @param {Listeners} listeners The listeners of the target.
  * @param {string} eventName The event name.
- * @param {ListenerNode} node The node, which must be in the list.
+ * @param {ListenerNode} node The node, which must be in the list, and not that of the event attribute.
  * @param {ListenerNode|null} hint A node to search from. It was before the given one, but may have been removed.
  * @returns {ListenerNode|null} The node before it, or null if it is the first one.
  * @private
  */
 function findPrevious(listeners, eventName, node, hint) {
+    if (node.flags & INDEXED) {
+        return listeners[kIndexes].get(eventName).findPrevious(node.listener, node.flags & CAPTURE);
+    }
+
     let prev = hint !== null && hint.listener !== null ? hint : null;
     let current = prev !== null ? prev.next : listeners.get(eventName);
 
@@ -438,12 +530,17 @@ function findPrevious(listeners, eventName, node, hint) {
  * @private
  */
 function removeNode(eventTarget, listeners, eventName, prev, node) {
+    if (node.flags & INDEXED) {
+        listeners[kIndexes].get(eventName).remove(node, prev);
+    }
+
     if (prev !== null) {
         prev.next = node.next;
     } else if (node.next !== null) {
         listeners.set(eventName, node.next);
     } else {
         listeners.delete(eventName);
+        listeners[kIndexes]?.delete(eventName);
         listeners[kObserver]?.(eventTarget, eventName, false);
     }
 
@@ -783,25 +880,42 @@ class EventTarget {
             next: null,
         };
 
-        // Traverse to the tail while checking duplication..
         let node = listeners.get(eventName);
-        let prev = null;
+        let last = null;
 
-        while (node) {
-            if (
-                node.listener === listener &&
-                (node.flags & KIND) === kind
-            ) {
-                // Should ignore duplication.
+        if (node && node.flags & INDEXED) {
+            const index = listeners[kIndexes].get(eventName);
+
+            if (index.findPrevious(listener, kind) !== undefined) {
                 return;
             }
 
-            prev = node;
-            node = node.next;
+            last = index.last;
+        } else {
+            let count = 0;
+
+            // Traverse to the tail while checking duplication..
+            while (node) {
+                if (
+                    node.listener === listener &&
+                    (node.flags & KIND) === kind
+                ) {
+                    // Should ignore duplication.
+                    return;
+                }
+
+                last = node;
+                node = node.next;
+                count++;
+            }
+
+            if (count >= MAX_UNINDEXED) {
+                createIndex(listeners, eventName);
+            }
         }
 
         // Add it.
-        appendNode(self, listeners, eventName, prev, newNode);
+        appendNode(self, listeners, eventName, last, newNode);
 
         if (signal !== undefined) {
             // The target keeps the signal, but not the other way round, so a long-lived
@@ -829,6 +943,16 @@ class EventTarget {
 
         let prev = null;
         let node = listeners.get(eventName);
+
+        if (node && node.flags & INDEXED) {
+            prev = listeners[kIndexes].get(eventName).findPrevious(listener, kind);
+
+            if (prev !== undefined) {
+                removeNode(self, listeners, eventName, prev, prev !== null ? prev.next : node);
+            }
+
+            return;
+        }
 
         while (node) {
             if (
