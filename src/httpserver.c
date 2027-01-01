@@ -1003,7 +1003,9 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
                     lws_set_timeout(wsi, PENDING_TIMEOUT_USER_OK, TJS_WS_CLOSE_STALL_SECS);
                 }
             } else if (ws->closing.started) {
-                return tjs__ws_close_send(&ws->closing, wsi);
+                /* No LWS_WS_CLOSE_WAIT_RX: this has to get rid of a client that goes on
+                 * sending instead of answering. */
+                return tjs__ws_close_send(&ws->closing, wsi, LWS_WS_CLOSE_WAIT_TX);
             }
             return 0;
         }

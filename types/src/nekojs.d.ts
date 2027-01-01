@@ -1371,8 +1371,10 @@ declare global {
              * it needs for them, but one that takes nothing for 15 seconds is cut off. This can also
              * happen to one that reads less than about 40 KB per second.
              *
-             * Once all of it is on its way, the client has 15 seconds to answer the Close frame. One
-             * that is still reading the last messages by then is cut off too.
+             * Once the client's system has all of it, the client has 15 seconds to answer the Close
+             * frame, or up to 2 minutes if it was slow until then. That it goes on sending messages
+             * doesn't give it more time. On Windows, the 15 seconds start when the server's system has
+             * taken the last message, and a client that is still reading by then is cut off.
              *
              * @param code `1000` by default. Any code that may be sent: `1000` to `1003`, `1007` to
              * `1014` and `3000` to `4999`. For `1005` and `1006`, which the close handler can get,

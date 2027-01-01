@@ -123,7 +123,7 @@ void tjs__ws_close_start(TJSWsClose *close, int code, const char *reason, size_t
     replace_lone_surrogates((uint8_t *) close->reason, len);
 }
 
-int tjs__ws_close_send(TJSWsClose *close, struct lws *wsi) {
+int tjs__ws_close_send(TJSWsClose *close, struct lws *wsi, int wait) {
     /* lws may say that it is writable again while it waits for the answer. To ask
      * for the close once more would end the wait. */
     if (close->sent) {
@@ -136,6 +136,7 @@ int tjs__ws_close_send(TJSWsClose *close, struct lws *wsi) {
     }
 
     close->sent = true;
+    lws_ws_close_wait(wsi, wait);
     lws_close_reason(wsi, (enum lws_close_status) close->code, (unsigned char *) close->reason, close->reason_len);
     return -1;
 }

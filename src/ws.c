@@ -287,7 +287,7 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
                     lws_callback_on_writable(wsi);
                 }
             } else if (w->closing.started) {
-                return tjs__ws_close_send(&w->closing, wsi);
+                return tjs__ws_close_send(&w->closing, wsi, LWS_WS_CLOSE_WAIT_TX | LWS_WS_CLOSE_WAIT_RX);
             }
             break;
         }
@@ -555,7 +555,8 @@ static JSValue tjs_ws_close(JSContext *ctx, JSValue this_val, int argc, JSValue 
     if (w->wsi) {
         if (w->established) {
             /* Like in Node, no time limit on the messages that go first. Once the
-             * Close frame is out, lws waits 15 seconds for the answer. */
+             * Close frame is out, lws waits for the answer until the peer has neither
+             * taken nor sent anything for 15 seconds. */
             lws_callback_on_writable(w->wsi);
         } else {
             lws_set_timeout(w->wsi, PENDING_TIMEOUT_USER_OK, LWS_TO_KILL_ASYNC);

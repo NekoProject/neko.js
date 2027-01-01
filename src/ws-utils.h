@@ -65,8 +65,9 @@ typedef struct {
 void tjs__ws_close_start(TJSWsClose *close, int code, const char *reason, size_t len);
 /* Has lws send the frame and wait for the peer's answer, or answer the peer's frame if
  * that came first. To be called when the connection is writable and the queue is empty,
- * the callback then has to return the result to lws. */
-int tjs__ws_close_send(TJSWsClose *close, struct lws *wsi);
+ * the callback then has to return the result to lws. The peer has 15 seconds to answer,
+ * which start again as lws_ws_close_wait() has it for wait. */
+int tjs__ws_close_send(TJSWsClose *close, struct lws *wsi, int wait);
 /* Keeps what the peer's Close frame says. */
 void tjs__ws_close_receive(TJSWsClose *close, const uint8_t *payload, size_t len);
 /* What to report once the connection is gone: the code, the reason, and whether the
