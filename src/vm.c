@@ -762,6 +762,8 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
     qrt->builtins.import_map_resolver = JS_UNDEFINED;
     qrt->builtins.internal_message_pipe = JS_UNDEFINED;
     qrt->builtins.create_transferred_func = JS_UNDEFINED;
+    qrt->builtins.wasm_funcref_to_js_func = JS_UNDEFINED;
+    qrt->builtins.wasm_funcref_from_js_func = JS_UNDEFINED;
     qrt->builtins.internal_core = core;
     qrt->builtins.clone_write_func = JS_UNDEFINED;
     qrt->builtins.clone_read_func = JS_UNDEFINED;
@@ -944,6 +946,10 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     qrt->builtins.import_map_resolver = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.create_transferred_func);
     qrt->builtins.create_transferred_func = JS_UNDEFINED;
+    JS_FreeValue(qrt->ctx, qrt->builtins.wasm_funcref_to_js_func);
+    qrt->builtins.wasm_funcref_to_js_func = JS_UNDEFINED;
+    JS_FreeValue(qrt->ctx, qrt->builtins.wasm_funcref_from_js_func);
+    qrt->builtins.wasm_funcref_from_js_func = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.internal_core);
     qrt->builtins.internal_core = JS_UNDEFINED;
     JS_FreeValue(qrt->ctx, qrt->builtins.internal_message_pipe);

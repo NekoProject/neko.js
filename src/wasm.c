@@ -49,6 +49,11 @@ uint32 get_libc_wasi_export_apis(NativeSymbol **p_libc_wasi_apis);
 #define TJS__WASM_STACK_RESULTS  4
 #define TJS__WASM_ERROR_BUF_SIZE 256
 #define TJS__WASI_EXIT           "wasi proc exit"
+/* From how many dropped externrefs on the first tjs__wasm_sweep_externrefs is worth it. Compile with 1
+ * to look for references that it gives up too early: then nearly every call of an import sweeps. */
+#ifndef TJS__WASM_SWEEP_SIZE
+#define TJS__WASM_SWEEP_SIZE 256
+#endif
 
 typedef struct TJSWasmModule TJSWasmModule;
 typedef struct TJSWasmInstance TJSWasmInstance;
@@ -63,6 +68,8 @@ typedef struct {
     uint32_t next;
     /* Whether it is in dropped_externref of TJSWasmState, which has one more reference */
     bool is_dropped;
+    /* Whether tjs__wasm_sweep_externrefs has found it in running code. Otherwise false */
+    bool is_in_use;
 } TJSWasmExternref;
 
 /* What the instances of a runtime share. Finalizers use it, so it is only freed
@@ -83,14 +90,19 @@ typedef struct TJSWasmState {
     TJSWasmMemory *entered_memories;
     /* The JS values that WASM code can refer to. A reference is the index of one, which
      * is never 0. The lists end with 0, and have those that are free, and those that
-     * running WASM code can still refer to, although a global or a table element that had
-     * one of them has been overwritten. */
+     * running WASM code can still refer to, although nothing that is counted has them: an
+     * imported function has returned them, or a global or a table element that had one of
+     * them has been overwritten. */
     TJSWasmExternref *externrefs;
     uint32_t externref_count;
     uint32_t externref_capacity;
     uint32_t free_externref;
     uint32_t dropped_externref;
-    /* The same for functions: their instances. The list has a reference to each. */
+    /* How many are in the latter, and from how many on tjs__wasm_sweep_externrefs is worth it */
+    uint32_t dropped_externref_count;
+    uint32_t dropped_externref_limit;
+    /* The same for functions: their instances. The list has a reference to each. It is not
+     * swept, because however many functions an instance has, it is in there only once. */
     TJSWasmInstance *dropped_instances;
     /* The last instance that a reference was looked up for, or NULL. Neighbours in a table
      * mostly have the same one. */
@@ -204,6 +216,7 @@ static void tjs__externref_release(JSRuntime *rt, TJSWasmState *state, uint32_t 
         r->is_dropped = true;
         r->next = state->dropped_externref;
         state->dropped_externref = ref;
+        state->dropped_externref_count++;
         return;
     }
     JSValue value = r->value;
@@ -213,19 +226,31 @@ static void tjs__externref_release(JSRuntime *rt, TJSWasmState *state, uint32_t 
     JS_FreeValueRT(rt, value);
 }
 
-/* No WASM code is running. */
+/* Give up those in dropped_externref that running code can't have: all, unless
+ * tjs__wasm_sweep_externrefs has found some. */
 static void tjs__wasm_free_dropped_externrefs(JSRuntime *rt, TJSWasmState *state) {
-    while (state->dropped_externref) {
-        uint32_t ref = state->dropped_externref;
+    uint32_t ref = state->dropped_externref;
+    state->dropped_externref = 0;
+    state->dropped_externref_count = 0;
+    while (ref) {
         TJSWasmExternref *r = &state->externrefs[ref];
-        JSValue value = r->value;
-        state->dropped_externref = r->next;
-        r->is_dropped = false;
-        if (r->count == 0) {
-            tjs__externref_recycle(state, ref);
+        uint32_t next = r->next;
+        if (r->is_in_use) {
+            r->is_in_use = false;
+            r->next = state->dropped_externref;
+            state->dropped_externref = ref;
+            state->dropped_externref_count++;
+        } else {
+            JSValue value = r->value;
+            r->is_dropped = false;
+            if (r->count == 0) {
+                tjs__externref_recycle(state, ref);
+            }
+            JS_FreeValueRT(rt, value);
         }
-        JS_FreeValueRT(rt, value);
+        ref = next;
     }
+    state->dropped_externref_limit = state->dropped_externref_count * 2 + TJS__WASM_SWEEP_SIZE;
 }
 
 static void tjs__funcref_mark(JSRuntime *rt, TJSWasmState *state, uint32_t ref, JS_MarkFunc *mark_func);
@@ -1306,11 +1331,26 @@ static JSValue tjs_new_wasm_table(JSContext *ctx,
     return obj;
 }
 
-/* Convert what an imported JS function returned to a type that tjs__wasm_has_number_types
- * accepts, in the form in which WAMR takes it. */
-static bool tjs__wasm_result_from_js(JSContext *ctx, JSValue val, wasm_valkind_t type, uint64_t *result) {
+static JSValue tjs__wasm_funcref_to_js(JSContext *ctx, uint32_t ref);
+static bool tjs__funcref_hold(JSContext *ctx, JSValue js_instance, JSValue js_idx, uint32_t *p_ref);
+static void tjs__funcref_unhold(JSContext *ctx, uint32_t ref);
+
+/* `entry` is the { instance, index } that the JS layer has for null and for each WebAssembly
+ * function. The caller has the reference until it calls tjs__funcref_unhold. */
+static bool tjs__funcref_hold_entry(JSContext *ctx, JSValue entry, uint32_t *p_ref) {
+    JSValue js_instance = JS_GetPropertyStr(ctx, entry, "instance");
+    JSValue js_idx = JS_GetPropertyStr(ctx, entry, "index");
+    bool ok = tjs__funcref_hold(ctx, js_instance, js_idx, p_ref);
+    JS_FreeValue(ctx, js_instance);
+    JS_FreeValue(ctx, js_idx);
+    return ok;
+}
+
+/* Convert what an imported JS function returned to a type other than v128, in the form in which
+ * WAMR takes it. The caller has a reference until it calls tjs__wasm_give_results. */
+static bool tjs__wasm_result_from_js(JSContext *ctx, JSValue val, uint8_t type, uint64_t *result) {
     switch (type) {
-        case WASM_I32: {
+        case VALUE_TYPE_I32: {
             int32_t i32;
             if (JS_ToInt32(ctx, &i32, val)) {
                 return false;
@@ -1318,7 +1358,7 @@ static bool tjs__wasm_result_from_js(JSContext *ctx, JSValue val, wasm_valkind_t
             *result = (uint64_t) (uint32_t) i32;
             return true;
         }
-        case WASM_I64: {
+        case VALUE_TYPE_I64: {
             int64_t i64;
             if (JS_ToBigInt64(ctx, &i64, val)) {
                 return false;
@@ -1326,7 +1366,7 @@ static bool tjs__wasm_result_from_js(JSContext *ctx, JSValue val, wasm_valkind_t
             *result = (uint64_t) i64;
             return true;
         }
-        case WASM_F32: {
+        case VALUE_TYPE_F32: {
             double f64;
             if (JS_ToFloat64(ctx, &f64, val)) {
                 return false;
@@ -1339,7 +1379,7 @@ static bool tjs__wasm_result_from_js(JSContext *ctx, JSValue val, wasm_valkind_t
             *result = u.i;
             return true;
         }
-        case WASM_F64: {
+        case VALUE_TYPE_F64: {
             double f64;
             if (JS_ToFloat64(ctx, &f64, val)) {
                 return false;
@@ -1352,8 +1392,60 @@ static bool tjs__wasm_result_from_js(JSContext *ctx, JSValue val, wasm_valkind_t
             *result = u.i;
             return true;
         }
+        case VALUE_TYPE_EXTERNREF: {
+            uint32_t ref;
+            if (!tjs__externref_hold(ctx, val, &ref)) {
+                return false;
+            }
+            /* WAMR takes a pointer. */
+            *result = ref == NULL_REF ? 0 : ref;
+            return true;
+        }
+        case VALUE_TYPE_FUNCREF: {
+            JSValue entry =
+                JS_Call(ctx, TJS_GetRuntime(ctx)->builtins.wasm_funcref_from_js_func, JS_UNDEFINED, 1, &val);
+            if (JS_IsException(entry)) {
+                return false;
+            }
+            if (!JS_IsObject(entry)) {
+                JS_FreeValue(ctx, entry);
+                JS_ThrowTypeError(ctx, "an imported function must return null or a WebAssembly function for a funcref");
+                return false;
+            }
+            uint32_t ref;
+            bool ok = tjs__funcref_hold_entry(ctx, entry, &ref);
+            JS_FreeValue(ctx, entry);
+            if (ok) {
+                *result = ref;
+            }
+            return ok;
+        }
         default:
             abort();
+    }
+}
+
+/* Give up the references in the first `count` results: to the module, or if the call fails, to
+ * nobody. Only once all results have been converted, because that can run any JS code, and
+ * tjs__wasm_sweep_externrefs doesn't find them until WAMR has written them to the caller's frame. */
+static void tjs__wasm_give_results(JSContext *ctx,
+                                   const WASMFuncType *type,
+                                   const uint64_t *results,
+                                   uint32_t count,
+                                   bool ok) {
+    for (uint32_t i = 0; i < count; i++) {
+        uint8_t value_type = type->types[type->param_count + i];
+        uint32_t ref = (uint32_t) results[i];
+        if (!tjs__wasm_is_ref_type(value_type)) {
+            continue;
+        }
+        if (ok) {
+            tjs__wasm_release_ref(JS_GetRuntime(ctx), value_type, ref, false);
+        } else if (value_type == VALUE_TYPE_EXTERNREF) {
+            tjs__externref_unhold(ctx, ref);
+        } else {
+            tjs__funcref_unhold(ctx, ref);
+        }
     }
 }
 
@@ -1376,8 +1468,8 @@ static int tjs__wasm_add_result(JSContext *ctx, JSValue item, void *arg) {
 
 /* The same for a function with several results, which returns an iterable of them. All of
  * them are read before the first one is converted, also if they are too many. */
-static bool tjs__wasm_results_from_js(JSContext *ctx, JSValue iterable, wasm_func_type_t type, uint64_t *results) {
-    uint32_t count = wasm_func_type_get_result_count(type);
+static bool tjs__wasm_results_from_js(JSContext *ctx, JSValue iterable, const WASMFuncType *type, uint64_t *results) {
+    uint32_t count = type->result_count;
     JSValue method = JS_UNDEFINED;
     if (!JS_IsUndefined(iterable) && !JS_IsNull(iterable)) {
         method = JS_GetProperty(ctx, iterable, TJS_GetRuntime(ctx)->builtins.symbol_iterator);
@@ -1398,11 +1490,16 @@ static bool tjs__wasm_results_from_js(JSContext *ctx, JSValue iterable, wasm_fun
         JS_ThrowTypeError(ctx, "an imported function with %u results returned %" PRIu64, (unsigned) count, list.count);
         ok = false;
     }
-    for (uint32_t i = 0; ok && i < count; i++) {
-        JSValue val = JS_GetPropertyUint32(ctx, list.values, i);
-        ok = tjs__wasm_result_from_js(ctx, val, wasm_func_type_get_result_valkind(type, i), &results[i]);
+    uint32_t converted = 0;
+    while (ok && converted < count) {
+        JSValue val = JS_GetPropertyUint32(ctx, list.values, converted);
+        ok = tjs__wasm_result_from_js(ctx, val, type->types[type->param_count + converted], &results[converted]);
         JS_FreeValue(ctx, val);
+        if (ok) {
+            converted++;
+        }
     }
+    tjs__wasm_give_results(ctx, type, results, converted, ok);
     JS_FreeValue(ctx, list.values);
     return ok;
 }
@@ -1459,24 +1556,94 @@ static void tjs__wasi_proc_exit(wasm_exec_env_t exec_env, uint32_t code) {
     wasm_runtime_set_exception(inst->module_inst, "interrupted");
 }
 
-/* Raw native trampoline: called by WAMR, forwards to a JS function.
- *
- * NOTE: externref/funcref params and returns are not supported in import
- * trampolines. WAMR's raw-native calling convention (invoke_native_raw) does
- * not marshal reference-type values to/from the argv buffer, so a reftype
- * param would arrive as garbage and a reftype return would be dropped.
- * Reference types work fine for exported functions, globals, and tables.
- */
+/* What JS sees as the value that WAMR passes to an imported function. */
+static JSValue tjs__wasm_import_arg_to_js(JSContext *ctx, uint8_t type, uint64_t arg) {
+    switch (type) {
+        case VALUE_TYPE_I32:
+            return JS_NewInt32(ctx, (int32_t) arg);
+        case VALUE_TYPE_I64:
+            return JS_NewBigInt64(ctx, (int64_t) arg);
+        case VALUE_TYPE_F32: {
+            union {
+                uint32_t i;
+                float f;
+            } u;
+            u.i = (uint32_t) arg;
+            return JS_NewFloat64(ctx, (double) u.f);
+        }
+        case VALUE_TYPE_F64: {
+            union {
+                uint64_t i;
+                double f;
+            } u;
+            u.i = arg;
+            return JS_NewFloat64(ctx, u.f);
+        }
+        case VALUE_TYPE_EXTERNREF:
+            return tjs__externref_value(ctx, (uint32_t) arg);
+        case VALUE_TYPE_FUNCREF: {
+            JSValue val = tjs__wasm_funcref_to_js(ctx, (uint32_t) arg);
+            if (!JS_IsArray(val)) {
+                return val;
+            }
+            JSValue fn = JS_Call(ctx, TJS_GetRuntime(ctx)->builtins.wasm_funcref_to_js_func, JS_UNDEFINED, 1, &val);
+            JS_FreeValue(ctx, val);
+            return fn;
+        }
+        default:
+            abort();
+    }
+}
+
+/* An import can return any number of values before the outermost call ends. Give up those that no
+ * frame of WASM code has. The frames don't tell which cells are references, so every cell with
+ * the number of one counts as one. */
+static void tjs__wasm_sweep_externrefs(JSContext *ctx) {
+    TJSWasmState *state = tjs__wasm_state(ctx);
+
+    for (uint32_t j = 0; j < state->instance_count; j++) {
+        const WASMExecEnv *exec_env = state->instances[j]->exec_env;
+        if (!exec_env) {
+            continue;
+        }
+        const uint32_t *end = (const uint32_t *) exec_env->wasm_stack.top;
+        for (const uint32_t *cell = (const uint32_t *) exec_env->wasm_stack.bottom; cell < end; cell++) {
+            TJSWasmExternref *r = tjs__externref_get(state, *cell);
+            if (r && r->is_dropped) {
+                r->is_in_use = true;
+            }
+        }
+    }
+
+    tjs__wasm_free_dropped_externrefs(JS_GetRuntime(ctx), state);
+}
+
+/* Save the JS exception so that tjs__wasm_throw can throw it again. */
+static void tjs__wasm_fail_import(JSContext *ctx, wasm_exec_env_t exec_env) {
+    TJSWasmState *state = tjs__wasm_state(ctx);
+    CHECK(!state->has_pending_exception);
+    state->pending_exception = JS_GetException(ctx);
+    state->has_pending_exception = true;
+    wasm_runtime_set_exception(wasm_runtime_get_module_inst(exec_env), "imported function threw an exception");
+}
+
+/* For an imported function that takes or returns a v128. */
+static void tjs__wasm_v128_import(wasm_exec_env_t exec_env, uint64_t *args) {
+    JSContext *ctx = tjs__wasm_exec_env_instance(exec_env)->ctx;
+    JS_ThrowTypeError(ctx, "an imported function cannot take or return a v128");
+    tjs__wasm_fail_import(ctx, exec_env);
+}
+
+/* Raw native trampoline: called by WAMR, forwards to a JS function. */
 static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args) {
     const WASMFunctionImport *import = wasm_runtime_get_function_attachment(exec_env);
     CHECK_NOT_NULL(import);
 
-    TJSWasmInstance *inst = wasm_runtime_get_custom_data(wasm_runtime_get_module_inst(exec_env));
-    CHECK_NOT_NULL(inst);
+    TJSWasmInstance *inst = tjs__wasm_exec_env_instance(exec_env);
     CHECK(import >= inst->func_imports && import < inst->func_imports + inst->import_func_count);
 
     JSContext *ctx = inst->ctx;
-    wasm_func_type_t func_type = import->func_type;
+    const WASMFuncType *type = import->func_type;
     JSValue func = inst->import_funcs[import - inst->func_imports];
 
     /* A `memory.grow` instruction earlier in this same wasm call can have changed
@@ -1484,9 +1651,13 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
      * the time that the instruction is done. */
     tjs__wasm_drop_changed_memory_buffers(ctx);
 
-    uint32_t param_count = wasm_func_type_get_param_count(func_type);
-    uint32_t result_count = wasm_func_type_get_result_count(func_type);
+    const TJSWasmState *state = tjs__wasm_state(ctx);
+    if (state->dropped_externref_count >= state->dropped_externref_limit) {
+        tjs__wasm_sweep_externrefs(ctx);
+    }
 
+    uint32_t param_count = type->param_count;
+    uint32_t converted = 0;
     JSValue ret = JS_EXCEPTION;
 
     /* Convert WASM args to JS values. The module decides how many there are. */
@@ -1494,79 +1665,39 @@ static void tjs__wasm_import_trampoline(wasm_exec_env_t exec_env, uint64_t *args
     JSValue *js_args = stack_args;
     if (param_count > countof(stack_args)) {
         js_args = js_malloc(ctx, sizeof(*js_args) * param_count);
-        if (!js_args) {
-            goto exception;
-        }
     }
-    for (uint32_t i = 0; i < param_count; i++) {
-        wasm_valkind_t kind = wasm_func_type_get_param_valkind(func_type, i);
-        wasm_val_t val;
-        val.kind = kind;
-        switch (kind) {
-            case WASM_I32:
-                val.of.i32 = (int32_t) args[i];
-                break;
-            case WASM_I64:
-                val.of.i64 = (int64_t) args[i];
-                break;
-            case WASM_F32: {
-                union {
-                    uint32_t i;
-                    float f;
-                } u;
-                u.i = (uint32_t) args[i];
-                val.of.f32 = u.f;
+    if (js_args) {
+        while (converted < param_count) {
+            JSValue arg = tjs__wasm_import_arg_to_js(ctx, type->types[converted], args[converted]);
+            if (JS_IsException(arg)) {
                 break;
             }
-            case WASM_F64: {
-                union {
-                    uint64_t i;
-                    double f;
-                } u;
-                u.i = args[i];
-                val.of.f64 = u.f;
-                break;
-            }
-            default:
-                js_args[i] = JS_UNDEFINED;
-                continue;
+            js_args[converted++] = arg;
         }
-        js_args[i] = tjs__wasm_val_to_js(ctx, &val);
-    }
-
-    /* Call the JS function */
-    ret = JS_Call(ctx, func, JS_UNDEFINED, param_count, js_args);
-
-    for (uint32_t i = 0; i < param_count; i++) {
-        JS_FreeValue(ctx, js_args[i]);
-    }
-    if (js_args != stack_args) {
-        js_free(ctx, js_args);
-    }
-
-    if (JS_IsException(ret)) {
-        goto exception;
-    }
-
-    if (result_count == 1) {
-        if (!tjs__wasm_result_from_js(ctx, ret, wasm_func_type_get_result_valkind(func_type, 0), &args[0])) {
-            goto exception;
+        if (converted == param_count) {
+            ret = JS_Call(ctx, func, JS_UNDEFINED, (int) param_count, js_args);
         }
-    } else if (result_count > 1 && !tjs__wasm_results_from_js(ctx, ret, func_type, args)) {
-        goto exception;
+        for (uint32_t i = 0; i < converted; i++) {
+            JS_FreeValue(ctx, js_args[i]);
+        }
+        if (js_args != stack_args) {
+            js_free(ctx, js_args);
+        }
     }
 
+    bool ok = !JS_IsException(ret);
+    if (ok && type->result_count == 1) {
+        ok = tjs__wasm_result_from_js(ctx, ret, type->types[param_count], &args[0]);
+        if (ok) {
+            tjs__wasm_give_results(ctx, type, args, 1, true);
+        }
+    } else if (ok && type->result_count > 1) {
+        ok = tjs__wasm_results_from_js(ctx, ret, type, args);
+    }
     JS_FreeValue(ctx, ret);
-    return;
-
-exception:
-    JS_FreeValue(ctx, ret);
-    /* Save the JS exception so tjs__wasm_throw can re-throw it */
-    TJSWasmState *state = tjs__wasm_state(ctx);
-    CHECK(!state->has_pending_exception);
-    state->pending_exception = JS_GetException(ctx);
-    state->has_pending_exception = true;
-    wasm_runtime_set_exception(wasm_runtime_get_module_inst(exec_env), "imported function threw an exception");
+    if (!ok) {
+        tjs__wasm_fail_import(ctx, exec_env);
+    }
 }
 
 /* What a WASI object gives to one instance, in the form that WAMR takes. */
@@ -1823,10 +1954,6 @@ static void tjs__wasi_options_set(TJSWasmModule *m, const TJSWasiOptions *option
                                   options->stderr_handle);
 }
 
-static JSValue tjs__wasm_funcref_to_js(JSContext *ctx, uint32_t ref);
-static bool tjs__funcref_hold(JSContext *ctx, JSValue js_instance, JSValue js_idx, uint32_t *p_ref);
-static void tjs__funcref_unhold(JSContext *ctx, uint32_t ref);
-
 /* Convert argument `idx` of a call of the instance, for a parameter of type funcref. The JS
  * layer passes the { instance, index } of null or a WebAssembly function, and undefined for
  * anything else. */
@@ -1836,12 +1963,8 @@ static bool tjs__wasm_funcref_arg(JSContext *ctx, uint32_t idx, JSValue arg, was
         return false;
     }
 
-    JSValue js_instance = JS_GetPropertyStr(ctx, arg, "instance");
-    JSValue js_idx = JS_GetPropertyStr(ctx, arg, "index");
     uint32_t ref;
-    bool ok = tjs__funcref_hold(ctx, js_instance, js_idx, &ref);
-    JS_FreeValue(ctx, js_instance);
-    JS_FreeValue(ctx, js_idx);
+    bool ok = tjs__funcref_hold_entry(ctx, arg, &ref);
     if (ok) {
         val->kind = WASM_FUNCREF;
         val->of.i32 = (int32_t) ref;
@@ -2076,17 +2199,6 @@ static JSValue tjs_wasm_moduleimports(JSContext *ctx, JSValue this_val, int argc
     return imports;
 }
 
-/* Whether WAMR can call a JS function with this type. If not, the import stays unlinked,
- * and a call to it traps. */
-static bool tjs__wasm_has_number_types(const WASMFuncType *type) {
-    for (uint32_t j = 0; j < (uint32_t) type->param_count + type->result_count; j++) {
-        if (type->types[j] < VALUE_TYPE_F64 || type->types[j] > VALUE_TYPE_I32) {
-            return false;
-        }
-    }
-    return true;
-}
-
 /* Link each imported function to the JS function for it, or to the one of WASI that JS names.
  * By position and not by name: a module can import the same name twice with different types,
  * and must not get WASI for the one that doesn't fit the JS function. */
@@ -2121,8 +2233,9 @@ static bool tjs__wasm_link_functions(JSContext *ctx,
 
         if (JS_IsFunction(ctx, func)) {
             inst->import_funcs[j] = func;
-            import->func_ptr_linked =
-                tjs__wasm_has_number_types(import->func_type) ? tjs__wasm_import_trampoline : NULL;
+            import->func_ptr_linked = tjs__wasm_has_type(import->func_type, VALUE_TYPE_V128)
+                                          ? tjs__wasm_v128_import
+                                          : tjs__wasm_import_trampoline;
             import->signature = NULL;
             import->attachment = import;
             import->call_conv_raw = true;
@@ -3557,6 +3670,18 @@ static JSValue tjs_wasm_validate(JSContext *ctx, JSValue this_val, int argc, JSV
     return JS_NewBool(ctx, valid);
 }
 
+/* setFuncrefFuncs(toJS, fromJS): how to get a function for what tjs__wasm_funcref_to_js returns, and
+ * what tjs__funcref_hold_entry takes for a JS value, or undefined. For imported functions. */
+static JSValue tjs_wasm_setfuncreffuncs(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+
+    CHECK(JS_IsUndefined(qrt->builtins.wasm_funcref_to_js_func));
+    qrt->builtins.wasm_funcref_to_js_func = JS_DupValue(ctx, argv[0]);
+    qrt->builtins.wasm_funcref_from_js_func = JS_DupValue(ctx, argv[1]);
+
+    return JS_UNDEFINED;
+}
+
 static const JSCFunctionListEntry tjs_wasm_funcs[] = {
     TJS_CFUNC_DEF("buildInstance", 7, tjs_wasm_buildinstance),
     TJS_CFUNC_DEF("callFuncByIndex", 3, tjs_wasm_callfuncbyindex),
@@ -3583,6 +3708,7 @@ static const JSCFunctionListEntry tjs_wasm_funcs[] = {
     TJS_CFUNC_DEF("newTable", 3, tjs_wasm_newtable),
     TJS_CFUNC_DEF("parseModule", 1, tjs_wasm_parsemodule),
     TJS_CFUNC_DEF("setFuncWrapper", 3, tjs_wasm_setfuncwrapper),
+    TJS_CFUNC_DEF("setFuncrefFuncs", 2, tjs_wasm_setfuncreffuncs),
     TJS_CFUNC_DEF("setGlobal", 3, tjs_wasm_setglobal),
     TJS_CFUNC_DEF("tableFill", 5, tjs_wasm_tablefill),
     TJS_CFUNC_DEF("tableGet", 2, tjs_wasm_tableget),
@@ -3619,6 +3745,7 @@ void tjs__mod_wasm_init(JSContext *ctx, JSValue ns) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     qrt->wasm_ctx.state = tjs__mallocz(sizeof(TJSWasmState));
     CHECK_NOT_NULL(qrt->wasm_ctx.state);
+    qrt->wasm_ctx.state->dropped_externref_limit = TJS__WASM_SWEEP_SIZE;
 
     /* Module object */
     CHECK_EQ(tjs__class_register(ctx, TJS_CLASS_WASM_MODULE, &tjs_wasm_module_class), 0);

@@ -225,16 +225,15 @@ WebAssembly is powered by the [WAMR](https://github.com/bytecodealliance/wasm-mi
 - `Module` (including `Module.exports()` and `Module.imports()`), `Instance`, `Memory`, `Table`, `Global`, and the `CompileError` / `LinkError` / `RuntimeError` types.
 - Structured cloning of a `Module`: pass it to `structuredClone()`, or to a Worker with `postMessage()`. The copy uses the same bytes, but is compiled again.
 - Function, global, memory, and table imports. A global import can be of any type, including `externref` and `funcref`. A mutable `Global` is shared with every instance that imports it.
-- The reference-types, SIMD, and bulk-memory proposals. `externref` / `funcref` work for exported functions, globals, and tables.
+- The reference-types, SIMD, and bulk-memory proposals. `externref` and `funcref` work in globals and tables, and as parameters and results of exported and imported functions.
 
-The following are **not** currently supported:
+The following is **not** currently supported:
 
-- **Reference types in imported functions** — `externref` / `funcref` as parameters or results of JS-backed imported functions.
 - **A `memory.buffer` of 2 GiB or more** — the memory itself can grow to 4 GiB and the module can use all of it, but reading `buffer` throws a `RangeError` from 2 GiB on.
 
 A function in a `Table` or a `Global` keeps the instance that it belongs to in memory. Once you replace the function, the instance can be garbage collected, unless something else still uses it.
 
-If you replace the function while a WebAssembly function is running, for example in a JS function that the module imports, the instance stays until the outermost WebAssembly call has returned.
+If you replace the function while a WebAssembly function is running, for example in a JS function that the module imports, the instance stays until the outermost WebAssembly call has returned. The same goes for a function that an imported JS function returns as a `funcref`: its instance stays at least until then, even if the module doesn't keep the function.
 
 A memory reserves address space for its `maximum`, or for 4 GiB if it has none, so that it doesn't move when it grows. Tools such as `top` count this as virtual memory. It takes up no RAM. If the address space is limited, for example with `ulimit -v`, the memory may not be able to grow to its `maximum`.
 

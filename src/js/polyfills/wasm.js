@@ -307,11 +307,6 @@ function checkImportObject(importObject, where) {
     }
 }
 
-/* Import support limitations:
- * - externref/funcref params and returns in imported functions are not
- *   supported due to WAMR bugs in invoke_native_raw for externref.
- *   externref works fine for exported functions, globals, and tables.
- */
 class Instance {
     #instance;
     #exports;
@@ -960,6 +955,8 @@ class WebAssembly {
 
 
 if (wasm) {
+    wasm.setFuncrefFuncs(funcrefToJS, toNativeFuncref);
+
     Object.defineProperty(globalThis, 'WebAssembly', {
         enumerable: true,
         configurable: true,

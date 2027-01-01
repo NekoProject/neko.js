@@ -1,0 +1,45 @@
+Let a native function with the raw calling convention take an externref, and have a
+v128 in its type.
+
+- wasm_runtime_invoke_native_raw() looked up the pointer for an externref, but then
+  passed the arguments after it instead.
+- A v128 doesn't fit into the 64 bits that each argument and result has. The function
+  can't get or return one, so it has to throw an exception. Skipping it keeps the other
+  values where they belong. A Debug build stopped at an assertion.
+
+Upstream has the same bugs.
+
+--- a/core/iwasm/common/wasm_runtime_common.c
++++ b/core/iwasm/common/wasm_runtime_common.c
+@@ -4870,11 +4870,17 @@
+                 if (!wasm_externref_ref2obj(externref_idx, &externref_obj))
+                     goto fail;
+ 
+-                bh_memcpy_s(argv_dst, sizeof(uintptr_t), argv_src,
++                bh_memcpy_s(argv_dst, sizeof(uintptr_t), &externref_obj,
+                             sizeof(uintptr_t));
+                 break;
+             }
+ #endif
++#if WASM_ENABLE_SIMD != 0
++            case VALUE_TYPE_V128:
++                /* Has no room in argv1: the native function can't get it */
++                argv_src += 4;
++                break;
++#endif
+ #if WASM_ENABLE_GC != 0
+             case REF_TYPE_FUNCREF:
+             case REF_TYPE_EXTERNREF:
+@@ -4947,6 +4953,12 @@
+                 break;
+             }
+ #endif
++#if WASM_ENABLE_SIMD != 0
++            case VALUE_TYPE_V128:
++                /* The native function can't return it */
++                argv_ret += 4;
++                break;
++#endif
+ #if WASM_ENABLE_GC != 0
+             case REF_TYPE_FUNCREF:
+             case REF_TYPE_EXTERNREF:

@@ -78,10 +78,6 @@ import data from './wasm/externref.wasm' with { type: 'bytes' };
     assert.eq(exports.refs.get(0), null, 'set null clears slot');
 }
 
-// NOTE: externref in imported functions is not currently supported due to
-// WAMR bugs in invoke_native_raw for externref params. This can be added
-// once WAMR fixes the issue upstream.
-
 // Test 4: WebAssembly.validate().
 {
     assert.ok(WebAssembly.validate(data), 'valid wasm returns true');

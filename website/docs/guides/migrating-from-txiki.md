@@ -595,6 +595,8 @@ If you leave out an `f32` or `f64` argument of an exported function, the functio
 
 Exported functions can take and return a `funcref`: `null`, or a function of any WebAssembly instance. In txiki.js you cannot pass one, and get a number as the result.
 
+JS functions that a module imports can take and return `externref` and `funcref` values, in any position. In txiki.js, calling such a function throws an error if one of its parameters or its first result has one of these types.
+
 Instantiating a module runs its start function and nothing else. If the module imports that function, txiki.js does not call it. txiki.js also runs the export `__post_instantiate`, and `_initialize` if the module imports WASI functions, or `__wasm_call_ctors` if it does not. These run the constructors of a C++ program, so call them yourself if your program relied on that. For a WASI module without `_start`, call [`wasi.initialize(instance)`](/docs/api/neko-wasi) before its other exports.
 
 Some programs that work in txiki.js throw an error, as they do in Node.js:
@@ -619,6 +621,8 @@ Some programs that work in txiki.js throw an error, as they do in Node.js:
 - Reading the `value` of a `v128` global that a module exports throws a `TypeError`, and so does `valueOf()`. In txiki.js you get `undefined`.
 - A call throws the error if the result of an imported function cannot be converted to the declared type, for example a `BigInt` for an `i32`, or `undefined` for an `i64`. txiki.js continues with 0 or `NaN`.
 - A call throws a `TypeError` if an imported function returns a number for an `i64`. Return a `BigInt` instead, for example `5n` or `BigInt(Date.now())`. txiki.js takes the number, but keeps only its lower 32 bits: `2 ** 32 + 3` becomes 3.
+- A call throws a `TypeError` if an imported function returns anything but `null` or a WebAssembly function for a `funcref`. That includes `undefined`, so a function without a `return` needs `return null`.
+- A call throws a `TypeError`, and not a `RuntimeError`, if the module declares a parameter or a result of an imported JS function as `v128`, which has no counterpart in JavaScript. The JS function is not called in either.
 - A call throws a `TypeError` if the module declares several results for an imported function and the function does not return an array, or another iterable, of exactly that many values. In txiki.js the module gets the return value as the first result, and arbitrary values for the others.
 - The instantiation throws a `TypeError`, and not a `LinkError`, if you leave out the import object, or if it lacks a whole namespace that the module imports from. For `(import "env" "log" (func))` that is `env`. If only `log` is missing, you still get a `LinkError`.
 - The instantiation throws a `RuntimeError`, and not a `LinkError`, if the start function of the module fails, or if a data or element segment does not fit into the memory or table.

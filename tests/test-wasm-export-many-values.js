@@ -40,7 +40,7 @@ const kinds = [
     n => [ 111, [ 208, 111 ], { n } ],
     n => [ 112, [ 208, 112 ], n % 4 ? nop : null ],
 ];
-const mixed = (count, kindCount) => Array.from({ length: count }, (_, n) => kinds[n % kindCount](n));
+const mixed = count => Array.from({ length: count }, (_, n) => kinds[n % kinds.length](n));
 
 // (module
 //   (import "env" "reverse" (func $imported (param T0 ... Tn) (result Tn ... T0)))  ;; if `isImporter`
@@ -108,7 +108,7 @@ function thrownBy(fn) {
 
 // 1000 is the most that Node.js allows.
 for (const count of [ 4, 5, 16, 17, 33, 200, 1000 ]) {
-    const values = mixed(count, kinds.length);
+    const values = mixed(count);
     const args = values.map(([ , , value ]) => value);
     const { exports } = new WebAssembly.Instance(build(values, false));
     const globals = () => args.map((_, n) => exports[n].value);
@@ -126,14 +126,9 @@ for (const count of [ 4, 5, 16, 17, 33, 200, 1000 ]) {
     assertValues(exports.reverse(...args, 1, {}), reversed, `${count} results with more arguments`);
     assertValues(exports.table.get(0)(...args), reversed, `${count} results of a function in a table`);
 
-    // Imported functions with externref or funcref aren't supported.
-    const numbers = mixed(count, 4);
-    const numericArgs = numbers.map(([ , , value ]) => value);
-    const { reverse } = new WebAssembly.Instance(build(numbers, false)).exports;
-    const importer = new WebAssembly.Instance(build(numbers, true), { env: { reverse } });
+    const importer = new WebAssembly.Instance(build(values, true), { env: { reverse: exports.reverse } });
 
-    assertValues(importer.exports.reverse(...numericArgs), numericArgs.toReversed(),
-        `${count} results of another instance`);
+    assertValues(importer.exports.reverse(...args), reversed, `${count} results of another instance`);
 
     assert.ok(thrownBy(() => exports.trap(...args)) instanceof WebAssembly.RuntimeError);
 

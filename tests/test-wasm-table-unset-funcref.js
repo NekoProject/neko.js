@@ -4,7 +4,7 @@
 
 import assert from 'neko:assert';
 
-const { Global, Instance, RuntimeError } = WebAssembly;
+const { Global, Instance } = WebAssembly;
 const type = 'funcref';
 
 // (module (type $give (func (result funcref)))
@@ -62,10 +62,11 @@ function check(when) {
 
     for (const value of [ null, f0 ]) {
         const message = `${when}, a Global of ${value ? 'a function' : 'null'}`;
+        let given;
         const { t, values, f, init, globals, argument, second, result, ...rest } = new Instance(module, { env: {
             constant: new Global({ value: type }, value),
             variable: new Global({ value: type, mutable: true }, value),
-            give: () => null,
+            give: () => given,
         } }).exports;
         const elements = () => Array.from({ length: t.length }, (_, i) => t.get(i));
 
@@ -86,9 +87,10 @@ function check(when) {
         assert.throws(() => second(1), TypeError, `${message}: the second one`);
         assert.is(t.get(7), f, 'the function has not run');
 
-        // Imported JS functions can't return references: a limitation of ours.
-        assert.throws(() => result(), RuntimeError, `${message}: the result of a JS function`);
-        assert.is(t.get(7), f);
+        for (given of [ value, f, null ]) {
+            result();
+            assert.is(t.get(7), given, `${message}: the result of a JS function`);
+        }
     }
 }
 

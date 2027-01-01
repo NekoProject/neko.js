@@ -239,6 +239,8 @@ struct TJSRuntime {
         JSValue clone_write_func;
         JSValue clone_read_func;
         JSValue create_transferred_func;
+        JSValue wasm_funcref_to_js_func;
+        JSValue wasm_funcref_from_js_func;
         JSAtom symbol_iterator;
     } builtins;
     /* Absolute paths of the --preload modules, NULL-terminated. Inherited by Workers. */
