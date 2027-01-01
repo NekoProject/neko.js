@@ -1,0 +1,17 @@
+Return EXDEV when a file is renamed or linked to another drive. On Windows, WAMR
+did not know the error ERROR_NOT_SAME_DEVICE and returned EINVAL, as for every
+error that it does not know. A module could not see that it has to copy the file
+instead.
+
+diff --git a/core/shared/platform/windows/win_util.c b/core/shared/platform/windows/win_util.c
+--- a/core/shared/platform/windows/win_util.c
++++ b/core/shared/platform/windows/win_util.c
+@@ -63,6 +63,8 @@
+             return __WASI_ENOTEMPTY;
+         case ERROR_DIRECTORY:
+             return __WASI_ENOTDIR;
++        case ERROR_NOT_SAME_DEVICE:
++            return __WASI_EXDEV;
+         case ERROR_IO_PENDING:
+         case ERROR_INSUFFICIENT_BUFFER:
+         case ERROR_INVALID_FLAGS:
