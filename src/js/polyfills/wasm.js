@@ -607,7 +607,8 @@ class Global {
     #mutable;
     #value;
 
-    constructor(descriptor, value) {
+    // The default value makes Global.length 1, as in the JS-API.
+    constructor(descriptor, value = undefined) {
         core.markUncloneable(this);
 
         if (typeof descriptor !== 'object' || descriptor === null) {
