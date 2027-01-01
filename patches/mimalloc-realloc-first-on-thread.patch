@@ -1,0 +1,51 @@
+Don't crash when the first mimalloc call of a thread is a mi_realloc() (macOS, Windows,
+OpenBSD).
+
+There, the `theap` of a thread, its own part of the heap, is NULL until it allocates.
+Other systems start with an empty one. If the new size still fits into the old block,
+_mi_theap_realloc_zero() read `theap->heap` to see whether the block is in the same heap,
+without checking for NULL as the other functions do.
+
+Now such a thread gets its theap and a new block, as it already does on the other systems.
+
+Upstream fixed this in b3f66e811c (v3.4.0, issues 1304 and 1312). The only difference is
+`theap->heap`, which is `_mi_theap_heap(theap)` since 3.3.0.
+
+diff --git a/src/alloc.c b/src/alloc.c
+index 2751828a..a1146b4b 100644
+--- a/src/alloc.c
++++ b/src/alloc.c
+@@ -365,16 +365,24 @@ void* _mi_theap_realloc_zero(mi_theap_t* theap, void* p, size_t newsize, bool ze
+     size = _mi_usable_size(p,page);
+     if (usable_pre!=NULL) { *usable_pre = mi_page_usable_block_size(page); }
+   }
+-  if mi_unlikely(newsize<=size && newsize>=(size/2) && newsize>0  // note: newsize must be > 0 or otherwise we return NULL for realloc(NULL,0)
+-                  && mi_page_heap(page)==theap->heap)             // and within the same heap
+-  {
+-    mi_assert_internal(p!=NULL);
+-    // todo: do not track as the usable size is still the same in the free; adjust potential padding?
+-    // mi_track_resize(p,size,newsize)
+-    // if (newsize < size) { mi_track_mem_noaccess((uint8_t*)p + newsize, size - newsize); }
+-    if (usable_post!=NULL) { *usable_post = mi_page_usable_block_size(page); }
+-    return p;  // reallocation still fits and not more than 50% waste
++  // check if we can reuse the existing block
++  if mi_unlikely(newsize<=size && newsize>=(size/2) && newsize>0) { // note: newsize must be > 0 or otherwise we return NULL for realloc(NULL,0)
++    mi_assert_internal(page!=NULL); // note: page!=NULL (since if p==NULL, we have size=0 and size>=newsize>0
++    #if MI_THEAP_INITASNULL
++    if (theap!=NULL)
++    #endif
++    {
++      if (mi_page_heap(page)==theap->heap) {  // and within the same heap
++        mi_assert_internal(p!=NULL);
++        // todo: do not track as the usable size is still the same in the free; adjust potential padding?
++        // mi_track_resize(p,size,newsize)
++        // if (newsize < size) { mi_track_mem_noaccess((uint8_t*)p + newsize, size - newsize); }
++        if (usable_post!=NULL) { *usable_post = mi_page_usable_block_size(page); }
++        return p;  // reallocation still fits and not more than 50% waste
++      }
++    }
+   }
++  // otherwise allocate a fresh block
+   void* newp = mi_theap_umalloc(theap,newsize,usable_post);
+   if mi_likely(newp != NULL) {
+     if (zero && newsize > size) {

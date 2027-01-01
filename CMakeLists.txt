@@ -492,6 +492,10 @@ tjs_apply_patches("${CMAKE_CURRENT_SOURCE_DIR}/deps/quickjs" "quickjs-")
 # Fixes for bugs that are still in the libuv we use, which each patch describes.
 tjs_apply_patches("${CMAKE_CURRENT_SOURCE_DIR}/deps/libuv" "libuv-")
 
+if(BUILD_WITH_MIMALLOC)
+    tjs_apply_patches("${CMAKE_CURRENT_SOURCE_DIR}/deps/mimalloc" "mimalloc-")
+endif()
+
 if(BUILD_WITH_WASM)
     tjs_apply_patches("${CMAKE_CURRENT_SOURCE_DIR}/deps/wamr" "wamr-")
 endif()
