@@ -20,13 +20,17 @@ value, and it may not assign at all (`x ||= 5`). So the reference throws when it
 used: its property is not writable. QuickJS threw as soon as it created the reference
 to a `const`, and did not notice at all that a `let` was not initialized.
 
-Upstream has the same bugs (2605c2af).
+The variables of a script are properties of global_var_obj, and a reference to one of
+them threw too early as well: `const x = 8; with ({}) { x ||= 3; }` was a TypeError. Now
+OP_get_ref_value and OP_put_ref_value do the checks, like OP_get_var and OP_put_var.
+
+Upstream has the same bugs (2605c2af, and fb0deb26 for scripts).
 
 diff --git a/quickjs.c b/quickjs.c
-index ce8c7dc..ac412f8 100644
+index 8cbc85e..10c09a0 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -788,6 +788,7 @@ typedef struct JSVarScope {
+@@ -785,6 +785,7 @@ typedef struct JSVarScope {
      int first;   /* index into fd->vars of the last variable in this scope */
      uint8_t has_using : 1; /* scope has using declarations */
      uint8_t is_await_using : 1; /* scope has await using declarations */
@@ -34,7 +38,7 @@ index ce8c7dc..ac412f8 100644
      int using_label_catch; /* label for catch handler (-1 if none) */
      int using_label_end;   /* label for end of disposal block (-1 if none) */
  } JSVarScope;
-@@ -10646,6 +10647,16 @@ retry:
+@@ -10610,6 +10611,16 @@ retry:
                 spaces. */
              if (p->class_id == JS_CLASS_MODULE_NS)
                  goto read_only_prop;
@@ -51,7 +55,41 @@ index ce8c7dc..ac412f8 100644
              set_value(ctx, pr->u.var_ref->pvalue, val);
              return true;
          } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
-@@ -19168,6 +19179,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -11823,6 +11834,14 @@ static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
+                                  ctx->global_obj, throw_ref_error);
+ }
+ 
++/* true if 'obj' comes from a reference to a 'let', 'const' or 'class' of a
++   script, see JS_GetGlobalVarRef(). Programs never see this object. */
++static bool is_global_var_obj(JSContext *ctx, JSValueConst obj)
++{
++    return JS_IsObject(obj) &&
++        JS_VALUE_GET_OBJ(obj) == JS_VALUE_GET_OBJ(ctx->global_var_obj);
++}
++
+ /* construct a reference to a global variable */
+ static int JS_GetGlobalVarRef(JSContext *ctx, JSAtom prop, JSValue *sp)
+ {
+@@ -11834,16 +11853,8 @@ static int JS_GetGlobalVarRef(JSContext *ctx, JSAtom prop, JSValue *sp)
+     p = JS_VALUE_GET_OBJ(ctx->global_var_obj);
+     prs = find_own_property(&pr, p, prop);
+     if (prs) {
+-        /* XXX: should handle JS_PROP_AUTOINIT properties? */
+-        /* XXX: conformance: do these tests in
+-           OP_put_var_ref/OP_get_var_ref ? */
+-        if (unlikely(JS_IsUninitialized(pr->u.value))) {
+-            JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
+-            return -1;
+-        }
+-        if (unlikely(!(prs->flags & JS_PROP_WRITABLE))) {
+-            return JS_ThrowTypeErrorReadOnly(ctx, JS_PROP_THROW, prop);
+-        }
++        /* OP_get_ref_value and OP_put_ref_value check if it is initialized
++           and writable */
+         sp[0] = js_dup(ctx->global_var_obj);
+     } else {
+         int ret;
+@@ -19132,6 +19143,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  JSProperty *pr;
                  JSAtom atom;
                  int idx;
@@ -59,7 +97,7 @@ index ce8c7dc..ac412f8 100644
                  atom = get_u32(pc);
                  idx = get_u16(pc + 4);
                  pc += 6;
-@@ -19175,14 +19187,23 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19139,14 +19151,23 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  if (unlikely(JS_IsException(sp[-1])))
                      goto exception;
                  if (opcode == OP_make_var_ref_ref) {
@@ -83,7 +121,44 @@ index ce8c7dc..ac412f8 100644
                                    JS_PROP_WRITABLE | JS_PROP_VARREF);
                  if (!pr) {
                      free_var_ref(rt, var_ref);
-@@ -24486,6 +24507,7 @@ static int push_scope(JSParseState *s) {
+@@ -19945,8 +19966,16 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                     }
+                     goto exception;
+                 }
+-                val = JS_GetPropertyValue(ctx, sp[-2],
+-                                          js_dup(sp[-1]));
++                if (is_global_var_obj(ctx, sp[-2])) {
++                    JSAtom atom = JS_ValueToAtom(ctx, sp[-1]);
++                    if (unlikely(atom == JS_ATOM_NULL))
++                        goto exception;
++                    val = JS_GetGlobalVar(ctx, atom, true);
++                    JS_FreeAtom(ctx, atom);
++                } else {
++                    val = JS_GetPropertyValue(ctx, sp[-2],
++                                              js_dup(sp[-1]));
++                }
+                 if (unlikely(JS_IsException(val)))
+                     goto exception;
+                 sp[0] = val;
+@@ -20046,7 +20075,16 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                     if (is_strict_mode(ctx))
+                         flags |= JS_PROP_NO_ADD;
+                 }
+-                ret = JS_SetPropertyValue(ctx, sp[-3], sp[-2], sp[-1], flags);
++                if (is_global_var_obj(ctx, sp[-3])) {
++                    JSAtom atom = JS_ValueToAtom(ctx, sp[-2]);
++                    if (unlikely(atom == JS_ATOM_NULL))
++                        goto exception;
++                    ret = JS_SetGlobalVar(ctx, atom, sp[-1], 0);
++                    JS_FreeAtom(ctx, atom);
++                    JS_FreeValue(ctx, sp[-2]);
++                } else {
++                    ret = JS_SetPropertyValue(ctx, sp[-3], sp[-2], sp[-1], flags);
++                }
+                 JS_FreeValue(ctx, sp[-3]);
+                 sp -= 3;
+                 if (unlikely(ret < 0))
+@@ -24403,6 +24441,7 @@ static int push_scope(JSParseState *s) {
          fd->scopes[scope].first = fd->scope_first;
          fd->scopes[scope].has_using = 0;
          fd->scopes[scope].is_await_using = 0;
@@ -91,7 +166,7 @@ index ce8c7dc..ac412f8 100644
          fd->scopes[scope].using_label_catch = -1;
          fd->scopes[scope].using_label_end = -1;
          emit_op(s, OP_enter_scope);
-@@ -34122,9 +34144,11 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -33938,9 +33977,11 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
      int label_done;
      JSFunctionDef *fd;
      JSVarDef *vd;
@@ -104,7 +179,7 @@ index ce8c7dc..ac412f8 100644
  
      /* XXX: could be simpler to use a specific function to
         resolve the pseudo variables */
-@@ -34138,14 +34162,6 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -33954,14 +33995,6 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
      for (idx = s->scopes[scope_level].first; idx >= 0;) {
          vd = &s->vars[idx];
          if (vd->var_name == var_name) {
@@ -119,7 +194,7 @@ index ce8c7dc..ac412f8 100644
              var_idx = idx;
              break;
          } else
-@@ -34192,11 +34208,16 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -33994,11 +34027,16 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
          }
      }
      if (var_idx >= 0) {
@@ -141,7 +216,7 @@ index ce8c7dc..ac412f8 100644
              dbuf_putc(bc, OP_throw_error);
              dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
              dbuf_putc(bc, JS_THROW_VAR_RO);
-@@ -34207,7 +34228,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34009,7 +34047,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
             can be used with a closure (module global variable case). */
          switch (op) {
          case OP_scope_make_ref:
@@ -150,7 +225,7 @@ index ce8c7dc..ac412f8 100644
                  s->vars[var_idx].var_kind == JS_VAR_FUNCTION_NAME) {
                  /* Create a dummy object reference for the func_var */
                  dbuf_putc(bc, OP_object);
-@@ -34218,7 +34239,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34020,7 +34058,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                  dbuf_putc(bc, OP_push_atom_value);
                  dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
              } else
@@ -160,7 +235,7 @@ index ce8c7dc..ac412f8 100644
                  int get_op;
                  if (var_idx & ARGUMENT_VAR_OFFSET) {
                      get_op = OP_get_arg;
-@@ -34305,14 +34327,6 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34119,14 +34158,6 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
          for (idx = fd->scopes[scope_level].first; idx >= 0;) {
              vd = &fd->vars[idx];
              if (vd->var_name == var_name) {
@@ -175,7 +250,7 @@ index ce8c7dc..ac412f8 100644
                  var_idx = idx;
                  break;
              } else if (vd->var_name == JS_ATOM__with_ && !is_pseudo_var) {
-@@ -34397,6 +34411,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34210,6 +34241,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                  } else {
                      idx = idx1;
                  }
@@ -183,7 +258,7 @@ index ce8c7dc..ac412f8 100644
                  goto has_idx;
              } else if ((cv->var_name == JS_ATOM__var_ ||
                          cv->var_name == JS_ATOM__arg_var_ ||
-@@ -34436,8 +34451,16 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34249,8 +34281,16 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
          }
          if (idx >= 0) {
          has_idx:
@@ -202,7 +277,7 @@ index ce8c7dc..ac412f8 100644
                  dbuf_putc(bc, OP_throw_error);
                  dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
                  dbuf_putc(bc, JS_THROW_VAR_RO);
-@@ -34445,7 +34468,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34258,7 +34298,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
              }
              switch (op) {
              case OP_scope_make_ref:
@@ -212,7 +287,7 @@ index ce8c7dc..ac412f8 100644
                      /* Create a dummy object reference for the func_var */
                      dbuf_putc(bc, OP_object);
                      dbuf_putc(bc, OP_get_var_ref);
-@@ -34455,7 +34479,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34268,7 +34309,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                      dbuf_putc(bc, OP_push_atom_value);
                      dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
                  } else

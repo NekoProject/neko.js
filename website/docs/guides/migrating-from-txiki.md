@@ -425,6 +425,8 @@ Assigning to a `const` before its declaration has run throws a `ReferenceError`,
 
 In a `with` statement, assigning to a `let` or `class` too early throws a `ReferenceError` as well: `with ({}) { x = 6; } let x = 1;`. In txiki.js, this only throws if `x` is declared at the top level of a script.
 
+Also in a `with` statement, `x = f()` calls `f()` before it throws one of these errors, and `||=`, `&&=` and `??=` don't throw if they have nothing to assign, so `const x = 8; with ({}) { x ||= 3; }` runs. In txiki.js, this is a `TypeError`, and `f()` isn't called if the assignment throws.
+
 ## Parameters with default values
 
 The default values and the body of a function use the same parameters, as in Node.js. In txiki.js, each has its own copy:
