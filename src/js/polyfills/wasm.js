@@ -11,11 +11,11 @@ const wasiFunctions = new WeakMap();
 
 core.wasiFunctions = wasiFunctions;
 
-// The exit code of every RuntimeError that stands for a proc_exit(). start() of tjs:wasi takes
-// it from there, because JS functions that `_start` calls can pass such an error on.
-const wasiExitCodes = new WeakMap();
+// The options of the WASI object whose proc_exit() a RuntimeError stands for. start() of tjs:wasi
+// looks there, because JS functions that `_start` calls can pass such an error on.
+const wasiExits = new WeakMap();
 
-core.wasiExitCodes = wasiExitCodes;
+core.wasiExits = wasiExits;
 
 // The { instance, index } of every function that wraps one of a module: its native instance
 // and its index there. The native instance has the wrappers by index, so the same funcref
@@ -60,11 +60,12 @@ class RuntimeError extends Error {
 }
 
 
-function newRuntimeError({ message, wasiExitCode }) {
+function newRuntimeError({ message, wasiOptions, wasiExitCode }) {
     const error = new RuntimeError(message);
 
-    if (wasiExitCode !== undefined) {
-        wasiExitCodes.set(error, wasiExitCode);
+    if (wasiOptions) {
+        wasiOptions.exitCode = wasiExitCode;
+        wasiExits.set(error, wasiOptions);
     }
 
     return error;

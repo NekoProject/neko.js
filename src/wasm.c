@@ -48,7 +48,6 @@ uint32 get_libc_wasi_export_apis(NativeSymbol **p_libc_wasi_apis);
 #define TJS__WASM_STACK_ARGS     16
 #define TJS__WASM_STACK_RESULTS  4
 #define TJS__WASM_ERROR_BUF_SIZE 256
-#define TJS__WASI_EXIT           "wasi proc exit"
 /* From how many dropped externrefs on the first tjs__wasm_sweep_externrefs is worth it. Compile with 1
  * to look for references that it gives up too early: then nearly every call of an import sweeps. */
 #ifndef TJS__WASM_SWEEP_SIZE
@@ -107,7 +106,9 @@ typedef struct TJSWasmState {
     /* The last instance that a reference was looked up for, or NULL. Neighbours in a table
      * mostly have the same one. */
     TJSWasmInstance *recent_instance;
-    /* What proc_exit() was called with, while TJS__WASI_EXIT is on its way back to JS */
+    /* The options of the WASI object whose proc_exit() is on its way back to JS, or else
+     * JS_UNDEFINED, and what it was called with */
+    JSValue wasi_exit_options;
     uint32_t wasi_exit_code;
 } TJSWasmState;
 
@@ -585,6 +586,8 @@ struct TJSWasmInstance {
      * grows the memory. */
     JSValue memory_obj;
     TJSWasmMemory *memory;
+    /* The options of its WASI object, or JS_UNDEFINED */
+    JSValue wasi_options;
     /* Whether proc_exit() only ends the call, and not the process or worker */
     bool returns_on_exit;
     /* Whether it is in dropped_instances of TJSWasmState, and what comes after it there */
@@ -724,6 +727,7 @@ static void tjs_wasm_instance_finalizer(JSRuntime *rt, JSValue val) {
         }
         /* WAMR looks at the memory once more when it deinstantiates. */
         JS_FreeValueRT(rt, i->memory_obj);
+        JS_FreeValueRT(rt, i->wasi_options);
         if (i->memory) {
             tjs__wasm_memory_unref(rt, i->memory);
         }
@@ -776,6 +780,7 @@ static void tjs_wasm_instance_mark(JSRuntime *rt, JSValue val, JS_MarkFunc *mark
             tjs__wasm_mark_ref(rt, type, *ref, mark_func);
         }
         JS_MarkValue(rt, i->memory_obj, mark_func);
+        JS_MarkValue(rt, i->wasi_options, mark_func);
     }
 }
 
@@ -881,6 +886,7 @@ static JSValue tjs_new_wasm_instance(JSContext *ctx) {
     i->ctx = ctx;
     i->obj = obj;
     i->memory_obj = JS_UNDEFINED;
+    i->wasi_options = JS_UNDEFINED;
 
     JS_SetOpaque(obj, i);
     return obj;
@@ -1095,17 +1101,14 @@ static void tjs__wasm_leave(JSContext *ctx, TJSWasmInstance *i, WASMModuleInstan
     tjs__wasm_end_call(ctx);
 }
 
-/* Whether the call that has just failed did so because the module called proc_exit(). */
-static bool tjs__wasi_has_exited(TJSWasmInstance *i) {
-    const char *exception = wasm_runtime_get_exception(i->module_inst);
-    /* All of it: the name of an import can be in the message of another exception. */
-    return exception && strcmp(exception, "Exception: " TJS__WASI_EXIT) == 0;
-}
-
 /* Throw what made a call of the instance fail: what an imported JS function threw,
- * or else WAMR's own exception. That one has the exit code if it stands for proc_exit(). */
+ * or else WAMR's own exception. If that stands for proc_exit(), it has the exit code, and the
+ * options that say which WASI object it was. */
 static JSValue tjs__wasm_throw(JSContext *ctx, TJSWasmInstance *i, const char *fallback) {
     TJSWasmState *state = tjs__wasm_state(ctx);
+    JSValue wasi_options = state->wasi_exit_options;
+    uint32_t wasi_exit_code = state->wasi_exit_code;
+    state->wasi_exit_options = JS_UNDEFINED;
 
     if (state->has_pending_exception) {
         state->has_pending_exception = false;
@@ -1115,6 +1118,7 @@ static JSValue tjs__wasm_throw(JSContext *ctx, TJSWasmInstance *i, const char *f
 
     /* In a worker that is being terminated, throw what no JS code can catch. */
     if (JS_PollInterrupts(ctx)) {
+        JS_FreeValue(ctx, wasi_options);
         wasm_runtime_clear_exception(i->module_inst);
         return JS_EXCEPTION;
     }
@@ -1122,13 +1126,14 @@ static JSValue tjs__wasm_throw(JSContext *ctx, TJSWasmInstance *i, const char *f
     const char *exception = wasm_runtime_get_exception(i->module_inst);
     /* Use the exception string before clearing, since clear zeroes the buffer */
     tjs_throw_wasm_error(ctx, "RuntimeError", exception ? exception : fallback);
-    if (tjs__wasi_has_exited(i)) {
+    if (!JS_IsUndefined(wasi_options)) {
         JSValue err = JS_GetException(ctx);
         JS_DefinePropertyValueStr(ctx,
                                   err,
                                   "wasiExitCode",
-                                  JS_NewUint32(ctx, state->wasi_exit_code),
+                                  JS_NewUint32(ctx, wasi_exit_code),
                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+        JS_DefinePropertyValueStr(ctx, err, "wasiOptions", wasi_options, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
         JS_Throw(ctx, err);
     }
     wasm_runtime_clear_exception(i->module_inst);
@@ -1546,8 +1551,11 @@ static void tjs__wasi_proc_exit(wasm_exec_env_t exec_env, uint32_t code) {
     TJSWasmInstance *inst = tjs__wasm_exec_env_instance(exec_env);
 
     if (inst->returns_on_exit) {
-        tjs__wasm_state(inst->ctx)->wasi_exit_code = code;
-        wasm_runtime_set_exception(inst->module_inst, TJS__WASI_EXIT);
+        TJSWasmState *state = tjs__wasm_state(inst->ctx);
+        CHECK(JS_IsUndefined(state->wasi_exit_options));
+        state->wasi_exit_options = JS_DupValue(inst->ctx, inst->wasi_options);
+        state->wasi_exit_code = code;
+        wasm_runtime_set_exception(inst->module_inst, "wasi proc exit");
         return;
     }
 
@@ -2683,6 +2691,7 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
     }
 
     TJSWasmInstance *i = tjs_wasm_instance_get(ctx, obj);
+    i->wasi_options = JS_DupValue(ctx, argv[5]);
     i->returns_on_exit = wasi->returns_on_exit;
 
     char error_buf[TJS__WASM_ERROR_BUF_SIZE];
@@ -3875,6 +3884,7 @@ void tjs__mod_wasm_init(JSContext *ctx, JSValue ns) {
     qrt->wasm_ctx.state = tjs__mallocz(sizeof(TJSWasmState));
     CHECK_NOT_NULL(qrt->wasm_ctx.state);
     qrt->wasm_ctx.state->dropped_externref_limit = TJS__WASM_SWEEP_SIZE;
+    qrt->wasm_ctx.state->wasi_exit_options = JS_UNDEFINED;
 
     /* Module object */
     CHECK_EQ(tjs__class_register(ctx, TJS_CLASS_WASM_MODULE, &tjs_wasm_module_class), 0);

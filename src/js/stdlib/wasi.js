@@ -69,7 +69,9 @@ export class WASI {
             stdin: validateFd(options.stdin, 'stdin'),
             stdout: validateFd(options.stdout, 'stdout'),
             stderr: validateFd(options.stderr, 'stderr'),
-            returnOnExit
+            returnOnExit,
+            // What the last proc_exit() was called with, whether JS caught its error or not.
+            exitCode: 0
         };
 
         for (let index = 0; index < functionNames.length; index++) {
@@ -130,23 +132,24 @@ export class WASI {
 
         this.#bind(instance);
 
-        let code = 0;
+        // The error can also be from a proc_exit() of another WASI object.
+        let exited = this.#options;
 
         try {
             _start();
         } catch (e) {
-            code = core.wasiExitCodes.get(e);
+            exited = core.wasiExits.get(e);
 
-            if (code === undefined) {
+            if (!exited) {
                 throw e;
             }
         }
 
         if (this.#options.returnOnExit) {
-            return code;
+            return exited.exitCode;
         }
 
-        tjs.exit(code);
+        tjs.exit(exited.exitCode);
     }
 
     initialize(instance) {

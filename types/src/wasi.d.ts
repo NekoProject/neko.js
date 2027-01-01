@@ -114,9 +114,8 @@ declare module 'neko:wasi' {
          * throws a `WebAssembly.RuntimeError`.
          *
          * With `returnOnExit: true`, `proc_exit()` throws a `WebAssembly.RuntimeError`. A
-         * function around it must not catch that. Otherwise the module goes on, and `start()`
-         * does not return the exit code. With `returnOnExit: false`, `proc_exit()` ends the
-         * process or the Worker.
+         * function around it must not catch that, otherwise the module goes on. With
+         * `returnOnExit: false`, `proc_exit()` ends the process or the Worker.
          */
         readonly wasiImport: Record<string, Function>;
 
@@ -130,15 +129,16 @@ declare module 'neko:wasi' {
         /**
          * Start the WASI instance, running its `_start` export.
          *
-         * Returns the exit code passed to `proc_exit()` (or `0` on a clean
-         * return). When `returnOnExit` is `false`, the process is terminated
-         * with that code and this function does not return.
+         * Returns the exit code passed to `proc_exit()`, or `0` if the module
+         * did not call it. When `returnOnExit` is `false`, the process is
+         * terminated with that code and this function does not return.
          *
          * If `_start` calls a JS function that calls the module again, or
          * `proc_exit()` on {@link WASI.wasiImport}, `proc_exit()` throws a
-         * `WebAssembly.RuntimeError` there. Let it pass, and this function
-         * returns the exit code. If you catch it, the module goes on after the
-         * call of your function.
+         * `WebAssembly.RuntimeError` there. Let it pass, so that the module
+         * ends. If you catch it, the module goes on after the call of your
+         * function. Once `_start` returns, this function still returns the exit
+         * code, the last one if there were several.
          *
          * Throws a `WebAssembly.RuntimeError` if the module traps. Throws a
          * `TypeError` if the module has no `_start`, also exports `_initialize`,
