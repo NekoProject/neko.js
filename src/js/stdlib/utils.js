@@ -507,8 +507,8 @@ function reduceToSingleString(output, base, braces) {
 
     if (length > 60) {
         return braces[0] +
-           (base === '' ? '\n' : base + '\n ') +
-           ' ' +
+           base +
+           '\n  ' +
            output.join(',\n  ') +
            '\n' +
            braces[1];
