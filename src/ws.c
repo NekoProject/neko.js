@@ -307,7 +307,7 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
         }
 
         case LWS_CALLBACK_WS_PEER_CLOSE_ACK: {
-            /* lws also starts a close by itself, when the peer breaks the protocol
+            /* lws also starts a close by itself, when the peer does not answer a PING
              * or when close() came before the connection was established. That it
              * is answered does not make those clean. */
             if (w->closing.sent) {
