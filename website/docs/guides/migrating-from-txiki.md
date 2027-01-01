@@ -415,6 +415,23 @@ Assigning to a `const` before its declaration has run throws a `ReferenceError`,
 
 In a `with` statement, assigning to a `let` or `class` too early throws a `ReferenceError` as well: `with ({}) { x = 6; } let x = 1;`. In txiki.js, this only throws if `x` is declared at the top level of a script.
 
+## Parameters with default values
+
+The default values and the body of a function use the same parameters, as in Node.js. In txiki.js, each has its own copy:
+
+```js
+function f(x, set = () => { x = 7; }) {
+    set();
+    return x;
+}
+
+f(2); // 7; in txiki.js: 2
+```
+
+The same goes for an assignment in a default value: `((x, y = (x = 5)) => x)(1)` returns `5`. In txiki.js, it returns `1`.
+
+If the body declares the parameter again, for example with `var x`, that is a different variable from the one that the default values use. It starts with the value of the parameter.
+
 ## Variables called `arguments`
 
 A parameter or variable called `arguments` replaces the arguments object, as in Node.js. In txiki.js, `arguments` can still be the object if the code calls `eval()` directly:
