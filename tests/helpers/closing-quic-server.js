@@ -10,8 +10,11 @@
 // stream of each one once all of it is there, with write(...streams), which
 // sends the client a packet with the data of some streams, each of them
 // [ id, data, fin ] and all of what goes on that stream, and with the bytes of
-// the request. It acknowledges what the client sends, and lets it open as many
-// streams as it likes, not only 100.
+// the request. A stream can also be a Uint8Array, a frame that is sent as it is.
+// It acknowledges what the client sends, unless write.acknowledges is false, and
+// lets it open as many streams as it likes, not only 100. If the function has a
+// property `started`, that is called with the stream and write() as soon as the
+// first data of a request is there, and can answer before the request has ended.
 //
 // The client gets credit to send 16 MiB, so that with 'never' it is QUIC's
 // congestion window that holds an upload back.
@@ -220,8 +223,17 @@ export function closingQuicServer(level, send) {
         clientKeys = await packetKeys(await secretNow(master, 'c ap traffic'));
         write = async (...streams) => send(await seal(appKeys, bytes(0x41, clientId), written++, bytes(
             0x1e /* HANDSHAKE_DONE */,
-            ackFrame(packets.slice(0, 8)), // the rest would only be sent again
-            ...streams.map(([ id, body, fin ]) => bytes(fin ? 0x0b : 0x0a, varint(id), varint(body.length), body)))));
+            write.acknowledges ? ackFrame(packets.slice(0, 8)) : none, // the rest would only be sent again
+            ...streams.map(s => {
+                if (s instanceof Uint8Array) {
+                    return s;
+                }
+
+                const [ id, body, fin ] = s;
+
+                return bytes(fin ? 0x0b : 0x0a, varint(id), varint(body.length), body);
+            }))));
+        write.acknowledges = true;
     }
 
     async function answerRequests(packet) {
@@ -238,13 +250,17 @@ export function closingQuicServer(level, send) {
                 continue;
             }
 
-            const pieces = requests.get(id) ?? [];
+            if (!requests.has(id)) {
+                requests.set(id, []);
+                await level.started?.(id, write);
+            }
+
+            const pieces = requests.get(id);
             let request = none;
             let complete = false;
 
             pieces.push([ offset, data, type & 0x01 ]);
             pieces.sort(([ a ], [ b ]) => a - b);
-            requests.set(id, pieces);
 
             for (const [ start, piece, fin ] of pieces) {
                 if (start > request.length) {
@@ -263,7 +279,7 @@ export function closingQuicServer(level, send) {
         }
 
         // not for a packet that only acknowledges ours, that would never end
-        if (hasStreams) {
+        if (hasStreams && write.acknowledges) {
             await write();
         }
     }

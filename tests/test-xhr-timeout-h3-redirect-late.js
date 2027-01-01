@@ -1,6 +1,5 @@
-// Over HTTP/3, a request that has timed out can wait a while for the server to acknowledge it
-// before it is closed. A redirect that comes in this time is not followed any more, which would
-// make the request time out again.
+// A redirect that comes over HTTP/3 just after the request has timed out is not followed any more,
+// which would make the request time out again.
 
 import assert from 'neko:assert';
 import path from 'neko:path';

@@ -1209,7 +1209,13 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
                 JSValue error = JS_NewString(h->ctx, "TIMED_OUT");
                 maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 1, &error);
             }
-            return -1;
+            /* Not -1, which keeps the stream until all it sent has gone, or over
+             * h3 is acknowledged. Over h2, lws takes an answer that comes before
+             * that for a protocol error, and ends the connection of all requests.
+             * Over h3 it drops the answer, but the server would hear of the
+             * timeout only then, or after 5 s. */
+            httpclient_kill_async(wsi);
+            break;
         }
 
             /* Terminal failure/close callbacks. On a reused connection a

@@ -13,7 +13,6 @@ const answered = Promise.withResolvers();
 const events = [];
 
 const h3 = await serveH3ThroughRelay(() => new Response('not the scripted server'), {
-    // It never acknowledges the request, so the client keeps the stream for that.
     closeFirst: async (id, write) => {
         xhr.timeout = 1;
         await timedOut.promise;
