@@ -157,8 +157,8 @@ struct TJSRuntime {
      * tjs.exit(); read by the worker's interrupt handler to abort the running JS, and
      * by WAMR's interpreter to abort WebAssembly code: every instance has the address. */
     atomic_bool terminating;
-    /* Whether the worker's thread may be waiting in the system for a WASI call. It does not
-     * see `terminating` there, so the parent thread interrupts the call. */
+    /* Whether the worker's thread may be waiting in a system call. It does not see
+     * `terminating` there, so the parent thread interrupts the call. */
     atomic_bool in_blocking_op;
     /* Whether the worker's thread is in C code that can take long and that nothing can stop: a
      * function that JS called through FFI, or SQLite. False while that calls back into JS.
@@ -503,6 +503,11 @@ uv_loop_t *TJS_GetLoop(TJSRuntime *qrt);
 /* Stop a worker runtime, from any thread, aborting the JS it is running (unlike
  * TJS_Stop, which waits for the running JS to return to the loop). */
 void tjs__runtime_terminate(TJSRuntime *qrt);
+/* For a system call that can wait: call these before and after it, so that terminate()
+ * interrupts it. Both return false if this worker is being terminated: nothing would interrupt
+ * the call then, so leave it out if the first one does. */
+bool tjs__begin_blocking_op(TJSRuntime *qrt);
+bool tjs__end_blocking_op(TJSRuntime *qrt);
 /* What tjs.exit() does. In a worker only the worker ends, and this returns: as in Node.js, not
  * even a `finally` block that is waiting may run any more, so the caller has to throw what
  * JS_PollInterrupts() does. */

@@ -4,6 +4,12 @@
  * Provides access to most of the POSIX socket API.
  * It can be listened to with poll (libuv poll).
  *
+ * As in C, calls such as `accept()` and `recv()` block the thread until they can go on. So
+ * make them in a `Worker`, or once `poll()` says that the socket is ready.
+ * `worker.terminate()` interrupts a call that waits, and closes the sockets of the Worker.
+ * It doesn't wait for the peer then, even if a socket has `SO_LINGER`: the system sends the
+ * rest in the background.
+ *
  * NOTE: Not available on Windows.
  *
  * ```js

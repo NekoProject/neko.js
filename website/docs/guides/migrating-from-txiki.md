@@ -537,6 +537,8 @@ Messages for a Worker wait while it has no `message` listener, as they do in Nod
 
 After `self.close()`, only the callback that called it goes on to its end. In txiki.js, other callbacks that are due at the same time still run. Post your last message before you call it.
 
+If the Worker is waiting in a call of `neko:posix-socket`, such as `recv()`, `terminate()` interrupts it. In txiki.js, `terminate()` blocks until the call returns.
+
 If the Worker is in a C function that it has called through FFI, `terminate()` gives it about 20 ms to return. After that, the function goes on in the background, and the program only ends once it has returned. In txiki.js, `terminate()` blocks until then. See [Blocking calls](ffi.md#blocking-calls).
 
 If the Worker is running a query of `neko:sqlite`, `terminate()` stops it, and SQLite rolls back the statement and any open transaction. In txiki.js, `terminate()` blocks until the query has finished, and its changes are kept. If SQLite is waiting for a lock or sorting many rows, it goes on in the background like a C function. See [`neko:sqlite`](/docs/api/neko-sqlite).

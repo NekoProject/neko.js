@@ -45,6 +45,12 @@ typedef union {
         return THROW_STRERROR();                                                                                       \
     }
 
+/* Make a system call that can wait, `ret = recv(...)` for example. False if this worker is being terminated, with an
+ * exception that JS can't catch: without it, JS goes on for a while. The call may have succeeded nevertheless. */
+#define BLOCKING_CALL(ctx, call)                                                                                       \
+    (tjs__begin_blocking_op(TJS_GetRuntime(ctx)) ? (void) (call) : (void) 0,                                           \
+     tjs__end_blocking_op(TJS_GetRuntime(ctx)) || !JS_PollInterrupts(ctx))
+
 static void tjs_sock_detach(TJSHandlePin *pin);
 
 static JSValue tjs_sock_new_from_fd(JSContext *ctx, int fd) {
@@ -120,7 +126,18 @@ static void tjs_sock_uv_close_cb(uv_handle_t *handle) {
     }
 }
 
-static void close_sock(tjs_sock_t *s) {
+/* With SO_LINGER, close() waits until the peer has received everything. Without it, the system sends the rest in the
+ * background. A time of 0 doesn't wait either, but drops the rest, so leave it. */
+static void stop_lingering(int fd) {
+    struct linger linger;
+    socklen_t len = sizeof(linger);
+    if (getsockopt(fd, SOL_SOCKET, SO_LINGER, &linger, &len) == 0 && linger.l_onoff && linger.l_linger != 0) {
+        linger.l_onoff = 0;
+        setsockopt(fd, SOL_SOCKET, SO_LINGER, &linger, sizeof(linger));
+    }
+}
+
+static void close_sock(TJSRuntime *qrt, tjs_sock_t *s) {
     if (!s->closed) {
         if (s->poll_init) {
             if (uv_is_active((uv_handle_t *) &s->poll)) {
@@ -135,7 +152,12 @@ static void close_sock(tjs_sock_t *s) {
             }
             s->poll_init = false;
         }
+        /* False at the teardown of a worker: that is on its parent's thread, where nothing could interrupt close(). */
+        if (!tjs__begin_blocking_op(qrt)) {
+            stop_lingering(s->sock);
+        }
         close(s->sock);
+        tjs__end_blocking_op(qrt);
         s->closed = true;
     }
 }
@@ -143,7 +165,8 @@ static void close_sock(tjs_sock_t *s) {
 /* Begin closing the handle at teardown (see TJSHandlePin.detach), so it is
  * closed without relying on the GC to collect and finalize the wrapper. */
 static void tjs_sock_detach(TJSHandlePin *pin) {
-    close_sock(list_entry(pin, tjs_sock_t, pin));
+    tjs_sock_t *s = list_entry(pin, tjs_sock_t, pin);
+    close_sock(TJS_GetRuntime(s->jsctx), s);
 }
 
 static void tjs_sock_finalizer(JSRuntime *rt, JSValue val) {
@@ -152,7 +175,7 @@ static void tjs_sock_finalizer(JSRuntime *rt, JSValue val) {
         /* A polling socket holds a ref to itself, so it can't be finalized until
          * the pin is released (when the poll stops, on close or at teardown). */
         CHECK(JS_IsUndefined(u->pin.obj));
-        close_sock(u);
+        close_sock(JS_GetRuntimeOpaque(rt), u);
         JS_FreeValueRT(rt, u->this);
         u->finalized = true;
         if (u->poll_closed) {
@@ -191,7 +214,15 @@ static JSValue tjs_sock_accept(JSContext *ctx, JSValue this_val, int argc, JSVal
 
     tjs_sockaddr_t addr;
     socklen_t sz = sizeof(addr);
-    int ret = accept(s->sock, &addr.sa, &sz);
+    int ret = -1;
+    if (!BLOCKING_CALL(ctx, ret = accept(s->sock, &addr.sa, &sz))) {
+        if (ret >= 0) {
+            /* It has the SO_LINGER of the listening socket, and nothing interrupts this close(). */
+            stop_lingering(ret);
+            close(ret);
+        }
+        return JS_EXCEPTION;
+    }
     RET_THROW_ERRNO(ctx, ret >= 0);
 
     JSValue newSock = tjs_sock_new_from_fd(ctx, ret);
@@ -214,7 +245,10 @@ static JSValue tjs_sock_connect(JSContext *ctx, JSValue this_val, int argc, JSVa
     struct sockaddr *sockaddr = (struct sockaddr *) _sockaddr_buf2;
     TJS_CHECK_ARG_RET(ctx, sockaddr, 0, "Uint8Array");
 
-    int ret = connect(s->sock, sockaddr, sz);
+    int ret = -1;
+    if (!BLOCKING_CALL(ctx, ret = connect(s->sock, sockaddr, sz))) {
+        return JS_EXCEPTION;
+    }
     RET_THROW_ERRNO(ctx, ret == 0);
 
     return JS_UNDEFINED;
@@ -279,9 +313,10 @@ static JSValue tjs_sock_close(JSContext *ctx, JSValue this_val, int argc, JSValu
     if (s->in_cb) {  // only relevant if poll is used, because libuv docs advise so
         return JS_ThrowPlainError(ctx, "cannot close socket during poll callback");
     }
-    close_sock(s);
+    close_sock(TJS_GetRuntime(ctx), s);
     tjs__handle_unpin(ctx, &s->pin);
-    return JS_UNDEFINED;
+    /* terminate() may have interrupted it. */
+    return JS_PollInterrupts(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
 }
 
 static JSValue tjs_sock_listen(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -381,7 +416,11 @@ static JSValue tjs_sock_read(JSContext *ctx, JSValue this_val, int argc, JSValue
     if (!buf) {
         return JS_EXCEPTION;
     }
-    int ret = read(s->sock, buf, count);
+    int ret = -1;
+    if (!BLOCKING_CALL(ctx, ret = read(s->sock, buf, count))) {
+        js_free(ctx, buf);
+        return JS_EXCEPTION;
+    }
     if (ret < 0) {
         js_free(ctx, buf);
         return THROW_STRERROR();
@@ -405,7 +444,10 @@ static JSValue tjs_sock_write(JSContext *ctx, JSValue this_val, int argc, JSValu
         return JS_EXCEPTION;
     }
     TJS_CHECK_ARG_RET(ctx, buf, 0, "Uint8Array");
-    int ret = write(s->sock, buf, sz);
+    int ret = -1;
+    if (!BLOCKING_CALL(ctx, ret = write(s->sock, buf, sz))) {
+        return JS_EXCEPTION;
+    }
     RET_THROW_ERRNO(ctx, ret >= 0);
     return JS_NewUint32(ctx, ret);
 }
@@ -438,7 +480,11 @@ static JSValue tjs_sock_recv(JSContext *ctx, JSValue this_val, int argc, JSValue
     if (!buf) {
         return JS_EXCEPTION;
     }
-    int ret = recv(s->sock, buf, count, flags);
+    int ret = -1;
+    if (!BLOCKING_CALL(ctx, ret = recv(s->sock, buf, count, flags))) {
+        js_free(ctx, buf);
+        return JS_EXCEPTION;
+    }
     if (ret < 0) {
         js_free(ctx, buf);
         return THROW_STRERROR();
@@ -484,7 +530,12 @@ static JSValue tjs_sock_recvmsg(JSContext *ctx, JSValue this_val, int argc, JSVa
     iov.iov_len = bufsz;
     msg.msg_iov = &iov;
     msg.msg_iovlen = 1;
-    int ret = recvmsg(s->sock, &msg, 0);
+    int ret = -1;
+    if (!BLOCKING_CALL(ctx, ret = recvmsg(s->sock, &msg, 0))) {
+        js_free(ctx, msg.msg_control);
+        js_free(ctx, iov.iov_base);
+        return JS_EXCEPTION;
+    }
     if (ret < 0) {
         /* Freeing first could change errno. */
         JSValue err = THROW_STRERROR();
@@ -603,7 +654,11 @@ static JSValue tjs_sock_sendmsg(JSContext *ctx, JSValue this_val, int argc, JSVa
         msg.msg_iov[i].iov_base = buf;
         msg.msg_iov[i].iov_len = sz;
     }
-    int ret = sendmsg(s->sock, &msg, flags);
+    int ret = -1;
+    if (!BLOCKING_CALL(ctx, ret = sendmsg(s->sock, &msg, flags))) {
+        js_free(ctx, msg.msg_iov);
+        return JS_EXCEPTION;
+    }
     js_free(ctx, msg.msg_iov);
     RET_THROW_ERRNO(ctx, ret >= 0);
     return JS_NewUint32(ctx, ret);

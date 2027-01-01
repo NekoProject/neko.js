@@ -426,7 +426,19 @@ static void worker_entry(void *arg) {
     }
 }
 
-/* Interrupt the WASI call that a terminated worker is waiting in. */
+bool tjs__begin_blocking_op(TJSRuntime *qrt) {
+    /* In this order: worker_reap() sets `terminating` first and then looks at in_blocking_op,
+     * so at least one of the two threads notices the other. */
+    atomic_store(&qrt->in_blocking_op, true);
+    return !atomic_load(&qrt->terminating);
+}
+
+bool tjs__end_blocking_op(TJSRuntime *qrt) {
+    atomic_store(&qrt->in_blocking_op, false);
+    return !atomic_load(&qrt->terminating);
+}
+
+/* Interrupt the system call that a terminated worker is waiting in. */
 static void worker_interrupt(TJSWorker *w) {
     /* More than once, because the thread may not have reached the system call yet. */
     while (atomic_load(&w->wrt->in_blocking_op)) {

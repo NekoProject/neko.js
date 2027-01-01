@@ -1522,12 +1522,7 @@ static TJSRuntime *tjs__wasm_exec_env_runtime(wasm_exec_env_t exec_env) {
 /* WAMR calls this and the next one around every WASI call that can wait in the system. Its own
  * versions do nothing without its thread manager, so CMakeLists.txt leaves them out. */
 bool wasm_runtime_begin_blocking_op(wasm_exec_env_t exec_env) {
-    TJSRuntime *qrt = tjs__wasm_exec_env_runtime(exec_env);
-
-    /* In this order: worker_reap() sets `terminating` first and then looks at in_blocking_op,
-     * so at least one of the two threads notices the other. */
-    atomic_store(&qrt->in_blocking_op, true);
-    if (atomic_load(&qrt->terminating)) {
+    if (!tjs__begin_blocking_op(tjs__wasm_exec_env_runtime(exec_env))) {
         wasm_runtime_end_blocking_op(exec_env);
         return false;
     }
@@ -1535,10 +1530,7 @@ bool wasm_runtime_begin_blocking_op(wasm_exec_env_t exec_env) {
 }
 
 void wasm_runtime_end_blocking_op(wasm_exec_env_t exec_env) {
-    TJSRuntime *qrt = tjs__wasm_exec_env_runtime(exec_env);
-
-    atomic_store(&qrt->in_blocking_op, false);
-    if (atomic_load(&qrt->terminating)) {
+    if (!tjs__end_blocking_op(tjs__wasm_exec_env_runtime(exec_env))) {
         /* Otherwise the module goes on until its next branch, and can call JS. */
         wasm_runtime_set_exception(wasm_runtime_get_module_inst(exec_env), "interrupted");
     }
