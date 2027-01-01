@@ -160,6 +160,14 @@ struct TJSRuntime {
     /* Whether the worker's thread may be waiting in the system for a WASI call. It does not
      * see `terminating` there, so the parent thread interrupts the call. */
     atomic_bool in_blocking_op;
+    /* Whether the worker's thread is in a C function that JS called through FFI. False while
+     * that calls back into JS. Nothing can stop a C function, so worker_reap() doesn't wait
+     * for one that takes long. */
+    atomic_bool in_ffi_call;
+    /* How the worker's thread and its parent agree on who frees this runtime. Both are guarded
+     * by worker_lock in worker.c. */
+    bool worker_ended;
+    bool worker_detached;
     /* Set by self.close(): the callback that called it still finishes. */
     bool closing;
     /* Set once TJS_FreeRuntime has begun. */
@@ -398,6 +406,9 @@ void tjs__execute_jobs(JSContext *ctx);
 /* Forward an uncaught error from a worker to its parent so the parent's Worker
  * 'error' handler fires. No-op on the main runtime or if the worker has no pipe. */
 void tjs__worker_post_error(JSContext *ctx, JSValueConst error);
+/* Set in_ffi_call, and return what it was. Look at `terminating` afterwards, not before: see
+ * worker_wait(). */
+bool tjs__set_in_ffi_call(TJSRuntime *qrt, bool in_call);
 /* Take the pending exception as an uncaught error: fire an 'error' event for it. JS goes
  * on if a listener cancels that. Otherwise report it to the parent if this is a worker,
  * then stop the runtime, which dumps it to stderr. Runs JS, so callback_depth must be

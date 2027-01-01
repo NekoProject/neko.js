@@ -711,6 +711,47 @@ list rather than a type object per field, gives you `pack` / `unpack` on their
 own, and covers the shapes `StructType` has no notion of — enums, counted strings
 and arrays, defaults, optional fields.
 
+## Blocking calls
+
+A C function runs on the thread that calls it, and nothing else happens on that
+thread until it returns. Call one that takes long in a `Worker`, so that the rest of
+your program goes on:
+
+```javascript
+// main.js
+const worker = new Worker('./worker.js');
+
+worker.onmessage = e => console.log('files found:', e.data);
+worker.postMessage('./photos');
+```
+
+```javascript
+// worker.js
+import { dlopen, suffix } from 'neko:ffi';
+
+const { symbols } = dlopen(`./libmystuff.${suffix}`, {
+    // int build_index(const char *dir); — takes a few seconds
+    build_index: { args: ['string'], returns: 'int' },
+});
+
+self.onmessage = e => self.postMessage(symbols.build_index(e.data));
+```
+
+Nothing can stop a C function from the outside. `worker.terminate()` gives it about
+20 ms to return. After that, the function goes on in the background, but no JS of
+the Worker runs any more: not the code after the call, not a `finally` block,
+and not a [`JSCallback`](#callbacks), which returns 0 or NULL to C instead.
+
+Until the function returns:
+
+- **The files, connections and message ports of the Worker stay open.**
+- **Memory that you have passed to it must stay valid.** See
+  [Passing pointers between threads](#passing-pointers-between-threads).
+- **Other Workers that this Worker has started go on running.** They stop once it
+  has returned.
+- **The program doesn't end**, even if it has nothing else left to do. Call
+  `neko.exit()` to end it without waiting, for example if the function never returns.
+
 ## Callbacks
 
 Wrap a JS function in a [`JSCallback`](/docs/api/neko-ffi.Class.JSCallback) to

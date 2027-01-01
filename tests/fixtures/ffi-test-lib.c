@@ -14,13 +14,16 @@ typedef HANDLE thread_handle;
 #define THREAD_FUNCTION(name) static DWORD WINAPI name(LPVOID arg)
 #define THREAD_START(handle, name) (((handle) = CreateThread(NULL, 0, name, NULL, 0, NULL)) != NULL)
 #define THREAD_JOIN(handle) (WaitForSingleObject(handle, INFINITE), CloseHandle(handle))
+#define SLEEP_MS(ms) Sleep(ms)
 #else
 #include <pthread.h>
+#include <unistd.h>
 #define FFI_TEST_EXPORT
 typedef pthread_t thread_handle;
 #define THREAD_FUNCTION(name) static void* name(void* arg)
 #define THREAD_START(handle, name) (pthread_create(&(handle), NULL, name, NULL) == 0)
 #define THREAD_JOIN(handle) pthread_join(handle, NULL)
+#define SLEEP_MS(ms) usleep((ms) * 1000)
 #endif
 
 FFI_TEST_EXPORT int test_int = 123;
@@ -108,6 +111,47 @@ FFI_TEST_EXPORT int stop_thread(int now){
 
 FFI_TEST_EXPORT int thread_calls(void){
 	return worker.calls;
+}
+
+/* These two return once another thread has called release(). */
+static volatile int released;
+static volatile int calls;
+
+FFI_TEST_EXPORT void release(void){
+	released = 1;
+}
+
+FFI_TEST_EXPORT int wait_for_release(void){
+	while(!released){
+		SLEEP_MS(1);
+	}
+	return 1;
+}
+
+FFI_TEST_EXPORT int call_until_release(int (*fun)(int)){
+	int total = 0;
+	while(!released){
+		total += fun(calls);
+		calls++;
+		SLEEP_MS(1);
+	}
+	return total;
+}
+
+FFI_TEST_EXPORT int calls_until_release(void){
+	return calls;
+}
+
+static volatile int sleeping;
+
+FFI_TEST_EXPORT void sleep_ms(int ms){
+	sleeping = 1;
+	SLEEP_MS(ms);
+	sleeping = 0;
+}
+
+FFI_TEST_EXPORT int is_sleeping(void){
+	return sleeping;
 }
 
 FFI_TEST_EXPORT int simple_func1(int a){

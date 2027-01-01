@@ -2043,6 +2043,9 @@ declare global {
     * As in Node.js, a worker ends once it has nothing left to do. A `message`
     * listener or an open `BroadcastChannel` in the worker keeps it running.
     *
+    * `terminate()` waits until the worker has stopped, but not for a C function
+    * called through `neko:ffi` that takes long: it goes on in the background.
+    *
     * An uncaught error ends the worker and fires an `ErrorEvent` on this
     * object. Before that, the worker gets an event of its own, and nothing
     * reaches this object if a listener there calls `preventDefault()`:

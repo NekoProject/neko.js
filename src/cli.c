@@ -93,5 +93,8 @@ int main(int argc, char **argv) {
 
     TJS_FreeRuntime(qrt);
 
+    /* As in Node.js. Only now, so that no signal listener is left and Ctrl+C ends the program. */
+    TJS_WaitForWorkers();
+
     return exit_code;
 }

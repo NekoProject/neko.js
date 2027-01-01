@@ -721,6 +721,7 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
     JS_SetCanBlock(rt, is_worker);
     atomic_init(&qrt->terminating, false);
     atomic_init(&qrt->in_blocking_op, false);
+    atomic_init(&qrt->in_ffi_call, false);
     if (is_worker) {
         JS_SetInterruptHandler(rt, tjs__worker_interrupt_handler, qrt);
     }
@@ -920,7 +921,7 @@ static void tjs__lws_teardown(TJSRuntime *qrt) {
 void TJS_FreeRuntime(TJSRuntime *qrt) {
     qrt->tearing_down = true;
 
-    /* A worker runtime is freed on the thread that terminated it, not the one
+    /* A worker runtime is usually freed on the thread that terminated it, not the one
      * that created it. Re-anchor QuickJS's stack check on this thread, or
      * whatever still calls into it can fail with a bogus stack overflow. */
     JS_UpdateStackTop(qrt->rt);

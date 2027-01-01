@@ -269,6 +269,40 @@ static void worker_unblock_interrupts(void) {
 }
 #endif
 
+/* For the end of any worker, which is rare enough to share one lock. Not part of the runtime,
+ * because either thread may be the one that frees it. */
+static uv_once_t worker_once = UV_ONCE_INIT;
+static uv_mutex_t worker_lock;
+static uv_cond_t worker_cond;
+static unsigned int workers_detached;
+
+static void worker_global_init(void) {
+    CHECK_EQ(uv_mutex_init(&worker_lock), 0);
+    CHECK_EQ(uv_cond_init(&worker_cond), 0);
+}
+
+bool tjs__set_in_ffi_call(TJSRuntime *qrt, bool in_call) {
+    bool before = atomic_exchange(&qrt->in_ffi_call, in_call);
+
+    /* A callback of the C function has just stopped, and the parent waited for that. */
+    if (in_call && atomic_load(&qrt->terminating)) {
+        uv_mutex_lock(&worker_lock);
+        uv_cond_broadcast(&worker_cond);
+        uv_mutex_unlock(&worker_lock);
+    }
+
+    return before;
+}
+
+void TJS_WaitForWorkers(void) {
+    uv_once(&worker_once, worker_global_init);
+    uv_mutex_lock(&worker_lock);
+    while (workers_detached > 0) {
+        uv_cond_wait(&worker_cond, &worker_lock);
+    }
+    uv_mutex_unlock(&worker_lock);
+}
+
 /* This is what the worker runs */
 static void worker_entry(void *arg) {
     worker_data_t *wd = arg;
@@ -331,13 +365,31 @@ static void worker_entry(void *arg) {
 
     TJS_Run(wrt);
 
-    /* The runtime is freed by the parent (terminate()/finalizer/exit callback)
-     * after joining this thread, so the parent never dereferences a freed
-     * runtime — a worker can stop its own loop (self.close(), an uncaught error)
-     * before the parent calls terminate(). This send is the thread's last access
-     * to parent state: the parent joins this thread before it closes exit_async
-     * or frees the worker. */
-    uv_async_send(exit_async);
+    /* Usually the parent frees the runtime (terminate()/finalizer/exit callback),
+     * after joining this thread, so it never dereferences a freed runtime — a
+     * worker can stop its own loop (self.close(), an uncaught error) before the
+     * parent calls terminate(). This send is then the thread's last access to
+     * parent state: the parent joins this thread before it closes exit_async or
+     * frees the worker.
+     *
+     * If the parent has detached this thread (see worker_wait), exit_async may be
+     * gone, and nobody else frees the runtime. */
+    uv_mutex_lock(&worker_lock);
+    wrt->worker_ended = true;
+    bool detached = wrt->worker_detached;
+    if (!detached) {
+        uv_async_send(exit_async);
+    }
+    uv_cond_broadcast(&worker_cond);
+    uv_mutex_unlock(&worker_lock);
+
+    if (detached) {
+        TJS_FreeRuntime(wrt);
+        uv_mutex_lock(&worker_lock);
+        workers_detached--;
+        uv_cond_broadcast(&worker_cond);
+        uv_mutex_unlock(&worker_lock);
+    }
 }
 
 /* Interrupt the WASI call that a terminated worker is waiting in. */
@@ -355,8 +407,42 @@ static void worker_interrupt(TJSWorker *w) {
     }
 }
 
+/* For the C function that a worker is in, in ns. Most return sooner, so that the worker has
+ * stopped and closed its files by the time that terminate() returns, as without FFI. */
+#define TJS__FFI_CALL_GRACE (20 * 1000000ull)
+
+/* Wait until the worker's loop has ended. Returns false if its thread is in a C function that
+ * takes too long: it frees the runtime itself then, and JS has stopped for good.
+ *
+ * That is certain because `terminating` is set before this looks at in_ffi_call, and the
+ * worker's thread looks at `terminating` after it has set in_ffi_call. So at least one of them
+ * notices the other. */
+static bool worker_wait(TJSWorker *w) {
+    uint64_t deadline = uv_hrtime() + TJS__FFI_CALL_GRACE;
+
+    uv_mutex_lock(&worker_lock);
+    while (!w->wrt->worker_ended) {
+        if (!atomic_load(&w->wrt->in_ffi_call)) {
+            uv_cond_wait(&worker_cond, &worker_lock);
+            continue;
+        }
+        uint64_t now = uv_hrtime();
+        if (now >= deadline) {
+            w->wrt->worker_detached = true;
+            workers_detached++;
+            break;
+        }
+        uv_cond_timedwait(&worker_cond, &worker_lock, deadline - now);
+    }
+    bool ended = w->wrt->worker_ended;
+    uv_mutex_unlock(&worker_lock);
+
+    return ended;
+}
+
 /* Stop the worker (if still running), wait for its thread to finish and free its
- * runtime. The parent owns the worker runtime's lifetime, so this is safe whether
+ * runtime. If a C function keeps the thread busy, leave both of that to the thread:
+ * see worker_wait(). Until then the parent owns the runtime, so this is safe whether
  * the worker is still running or has already stopped itself. */
 static void worker_reap(TJSWorker *w) {
     if (w->wrt) {
@@ -364,8 +450,12 @@ static void worker_reap(TJSWorker *w) {
          * loop, Atomics.wait). */
         tjs__runtime_terminate(w->wrt);
         worker_interrupt(w);
-        CHECK_EQ(uv_thread_join(&w->tid), 0);
-        TJS_FreeRuntime(w->wrt);
+        if (worker_wait(w)) {
+            CHECK_EQ(uv_thread_join(&w->tid), 0);
+            TJS_FreeRuntime(w->wrt);
+        } else {
+            CHECK_EQ(uv_thread_detach(&w->tid), 0);
+        }
         w->wrt = NULL;
     }
 }
@@ -427,8 +517,9 @@ static void tjs_worker_finalizer(JSRuntime *rt, JSValue val) {
         /* A pinned worker holds a ref to itself, so it can't be finalized until
          * the pin is released (terminate(), exit, or teardown). */
         CHECK(JS_IsUndefined(w->pin.obj));
-        /* Shutdown joins the worker thread, so once it returns nothing else can
-         * touch *w; it is freed once exit_async is closed. */
+        /* Shutdown joins the worker thread or detaches it, and a detached one doesn't
+         * use exit_async. So once it returns nothing else can touch *w; it is freed
+         * once exit_async is closed. */
         tjs_worker_shutdown(w);
         JS_FreeValueRT(rt, w->msg_port);
         JS_FreeContext(w->realm);
@@ -535,6 +626,7 @@ static JSValue tjs_worker_constructor(JSContext *ctx, JSValue new_target, int ar
                                   .wrt = NULL,
                                   .exit_async = &w->exit_async };
 
+    uv_once(&worker_once, worker_global_init);
     CHECK_EQ(uv_thread_create(&w->tid, worker_entry, (void *) &worker_data), 0);
 
     /* Wait for the worker to initialize. */

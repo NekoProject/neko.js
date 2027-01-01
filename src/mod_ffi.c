@@ -680,6 +680,20 @@ static void js_ffi_cif_finalizer(JSRuntime *rt, JSValue val) {
 
 JSClassDef js_ffi_cif_class = { "FfiCif", .finalizer = js_ffi_cif_finalizer, .gc_mark = js_ffi_cif_mark };
 
+/* Returns false, with an exception that JS can't catch, if this worker is being terminated. */
+static bool js_ffi_call_c(JSContext *ctx, ffi_cif *cif, void *func, void *ret, void **args) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+
+    tjs__set_in_ffi_call(qrt, true);
+    if (!atomic_load(&qrt->terminating)) {
+        ffi_call(cif, func, ret, args);
+    }
+    tjs__set_in_ffi_call(qrt, false);
+
+    /* Without the poll, JS goes on for a while. */
+    return !atomic_load(&qrt->terminating) || !JS_PollInterrupts(ctx);
+}
+
 static JSValue js_ffi_cif_call(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     js_ffi_cif *cif = JS_GetOpaque(this_val, tjs__class_id(ctx, TJS_CLASS_FFI_CIF));
     if (!cif) {
@@ -723,14 +737,14 @@ static JSValue js_ffi_cif_call(JSContext *ctx, JSValue this_val, int argc, JSVal
     // ffi_call requires the return buffer to be at least sizeof(ffi_arg) bytes.
     void *rptr = js_malloc(ctx, retsz > sizeof(ffi_arg) ? retsz : sizeof(ffi_arg));
 
-    ffi_call(&cif->ffi_cif, func, rptr, aval);
+    bool ok = js_ffi_call_c(ctx, &cif->ffi_cif, func, rptr, aval);
     if (aval != NULL) {
         js_free(ctx, aval);
     }
     // A JSCallback invoked during the call may have left a pending exception
     // (see js_ffi_closure_invoke). Propagate it instead of returning a bogus
     // result built from the zeroed return slot.
-    if (JS_HasException(ctx)) {
+    if (!ok || JS_HasException(ctx)) {
         js_free(ctx, rptr);
         return JS_EXCEPTION;
     }
@@ -952,14 +966,14 @@ static JSValue js_ffi_cif_fast_call(JSContext *ctx, JSValue this_val, int argc, 
     }
 
     tjs_ffi_value ret_storage;
-    ffi_call(&cif->ffi_cif, func, &ret_storage, nargs > 0 ? aval : NULL);
+    bool ok = js_ffi_call_c(ctx, &cif->ffi_cif, func, &ret_storage, nargs > 0 ? aval : NULL);
 
     for (unsigned j = 0; j < n_cstrings; j++) {
         JS_FreeCString(ctx, cstrings[j]);
     }
 
     // Propagate any exception a JSCallback left pending during the call.
-    if (JS_HasException(ctx)) {
+    if (!ok || JS_HasException(ctx)) {
         return JS_EXCEPTION;
     }
 
@@ -1344,6 +1358,8 @@ typedef struct {
     atomic_bool warned;
 } js_ffi_closure;
 
+static void js_ffi_closure_call(js_ffi_closure *jscl, ffi_cif *cif, void *ret, void **args);
+
 void js_ffi_closure_invoke(ffi_cif *cif, void *ret, void **args, void *userptr) {
     js_ffi_closure *jscl = (js_ffi_closure *) userptr;
 
@@ -1362,6 +1378,18 @@ void js_ffi_closure_invoke(ffi_cif *cif, void *ret, void **args, void *userptr) 
         return;
     }
 
+    TJSRuntime *qrt = TJS_GetRuntime(jscl->ctx);
+    bool in_call = tjs__set_in_ffi_call(qrt, false);
+    // C doesn't know about terminate() and may go on calling back.
+    if (!atomic_load(&qrt->terminating)) {
+        js_ffi_closure_call(jscl, cif, ret, args);
+    } else if (cif->rtype->type != FFI_TYPE_VOID) {
+        memset(ret, 0, ffi_type_get_sz(cif->rtype));
+    }
+    tjs__set_in_ffi_call(qrt, in_call);
+}
+
+static void js_ffi_closure_call(js_ffi_closure *jscl, ffi_cif *cif, void *ret, void **args) {
     JSContext *ctx = jscl->ctx;
     // js_malloc() takes a size of 0 for a failure and throws.
     JSValue *jsargs = cif->nargs > 0 ? js_malloc(ctx, sizeof(JSValue) * cif->nargs) : NULL;
