@@ -109,6 +109,8 @@ typedef struct TJSHttpRequest {
     bool close_after;    /* the handler wants the HTTP/1.x connection closed after the response */
     bool written;        /* all of the response is out, or waits in lws's own buffer */
     bool responded;      /* the head of the response is queued, or out */
+    bool ended;          /* and so is the end of its body */
+    bool client_ended;   /* the client ended its side: only what is queued still goes out */
     bool failed;         /* tjs_http_response_failed() has run for this request */
     bool streaming;
     bool chunked_response; /* streaming response framed with Transfer-Encoding: chunked */
@@ -209,6 +211,16 @@ static void tjs_http_req_free(JSRuntime *rt, TJSHttpRequest *req) {
 }
 
 static void tjs_http_end_body_stream(TJSHttpServer *s, uint64_t req_id, bool aborted);
+
+/* The handler may run user code (e.g. close the server), so the wsi may not be used
+ * after it. */
+static void tjs_http_emit_request_close(TJSHttpServer *s, uint64_t req_id) {
+    if (JS_IsFunction(s->ctx, s->request_close_callback)) {
+        JSValue arg = JS_NewInt64(s->ctx, req_id);
+        tjs_call_handler(s->ctx, s->request_close_callback, 1, &arg);
+        JS_FreeValue(s->ctx, arg);
+    }
+}
 
 /*
  * Detach a request from its wsi and free it: its response is out, or its
@@ -692,7 +704,9 @@ static int tjs_http_write_next(JSContext *ctx, TJSHttpRequest *req) {
             return 0;
         }
 
-        if (req->streaming && req->body_complete) {
+        /* No chunk is to come any more if the client has ended its side: lws limits how
+         * long it may take nothing then. */
+        if (req->streaming && req->body_complete && !req->client_ended) {
             tjs_http_mark_stream_idle_ok(req);
         }
 
@@ -1218,7 +1232,8 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
 
             if (!req->written) {
                 int r = tjs_http_write_next(s->ctx, req);
-                if (r <= 0) {
+                bool is_last = r > 0 || (req->client_ended && list_empty(&req->pending_writes));
+                if (r < 0 || !is_last) {
                     return r;
                 }
                 req->written = true;
@@ -1262,15 +1277,38 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
 
             uint64_t req_id = req->id;
             tjs_http_req_remove(s, req);
-
-            /* The handler may run user code (e.g. close the server), so wsi may
-             * not be used after it. */
-            if (JS_IsFunction(s->ctx, s->request_close_callback)) {
-                JSValue arg = JS_NewInt64(s->ctx, req_id);
-                tjs_call_handler(s->ctx, s->request_close_callback, 1, &arg);
-                JS_FreeValue(s->ctx, arg);
-            }
+            tjs_http_emit_request_close(s, req_id);
             return 0;
+        }
+
+        /* The client may still read, as "nc -N" does, or it may be gone, which looks the
+         * same. Like Node, send it what there is by now. To wait for what comes later could
+         * be forever: nothing would tell an idle stream that its client is gone. */
+        case LWS_CALLBACK_HTTP_PEER_ENDED: {
+            TJSHttpRequest *req = (TJSHttpRequest *) lws_wsi_user(wsi);
+            if (!req || !req->responded || req->failed) {
+                return 0;
+            }
+            if (req->client_ended) {
+                return 1;
+            }
+
+            uint64_t req_id = req->id;
+            bool body_cut_off = req->chunked && !req->body_complete;
+            bool response_cut_off = !req->ended;
+
+            req->client_ended = true;
+            req->close_after = true;
+            lws_callback_on_writable(wsi);
+
+            /* These run JS, which may close the server: req may not be used after them. */
+            if (body_cut_off) {
+                tjs_http_end_body_stream(s, req_id, true);
+            }
+            if (response_cut_off) {
+                tjs_http_emit_request_close(s, req_id);
+            }
+            return 1;
         }
 
         case LWS_CALLBACK_PROTOCOL_DESTROY: {
@@ -1313,12 +1351,13 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
 }
 
 /*
- * Find a request by ID in the server's active requests hash table.
+ * Find a request by ID in the server's active requests hash table. Once the client has
+ * ended its side, nothing can be added to its response any more.
  */
 static TJSHttpRequest *tjs_http_find_request(TJSHttpServer *s, uint64_t req_id) {
     TJSHttpRequest *req = NULL;
     HASH_FIND(hh, s->active_requests, &req_id, sizeof(req_id), req);
-    return req;
+    return req && !req->client_ended ? req : NULL;
 }
 
 /*
@@ -2162,6 +2201,7 @@ static JSValue tjs_httpserver_send_response(JSContext *ctx, JSValue this_val, in
     }
 
     req->responded = true;
+    req->ended = true;
     tjs_http_queue_write(req, head_pw);
     tjs_http_queue_write(req, body_pw);
 
@@ -2283,6 +2323,7 @@ static JSValue tjs_httpserver_send_body(JSContext *ctx, JSValue this_val, int ar
     }
     memcpy(w + chunk_hdr_len + data_len, chunk_end, chunk_end_len);
 
+    req->ended = is_final;
     tjs_http_queue_write(req, pw);
 
     return JS_TRUE;

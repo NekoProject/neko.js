@@ -70,6 +70,8 @@ If the handler throws, or returns something other than a `Response`, the client 
 
 The body of the `Response` can be a `ReadableStream`. If it fails after the headers went out, it's too late for another status. The server breaks off the response instead, so the client gets an error rather than a body that looks complete: over HTTP/1.1 the connection closes, over HTTP/2 and HTTP/3 the stream is reset. Only an HTTP/1.0 client can't tell that from the end of the body. The error is printed here too.
 
+An HTTP/1.1 client can end its side of the connection right after the request, as `nc -N` does. As with Node.js, it still gets what the handler has returned by then, but nothing that comes later, because a client that is gone looks the same. So it gets no response from a handler that reads a file first, and a stream that isn't complete is cancelled.
+
 A response to `HEAD`, a `204` and a `304` have no body. If the handler gives one, it's not sent, and a stream is cancelled.
 
 The server decides how the response is sent, so the `Connection`, `Keep-Alive`, `Transfer-Encoding` and `Content-Length` of the handler are ignored, with two exceptions:
