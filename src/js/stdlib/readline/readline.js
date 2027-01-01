@@ -634,6 +634,14 @@ class ReadlineInterface {
         this.#redoStack.length = 0;
     }
 
+    // For the next line. Undo must not bring back what was in this one.
+    #resetLine() {
+        this.#line = '';
+        this.#cursor = 0;
+        this.#undoStack.length = 0;
+        this.#redoStack.length = 0;
+    }
+
     #killRegion(start, end, dir) {
         this.#saveUndo();
 
@@ -1133,8 +1141,7 @@ class ReadlineInterface {
         if (this.#multilineEnabled) {
             // In multiline mode, Enter inserts a newline.
             this.#multilineBuffer += (this.#multilineBuffer ? '\n' : '') + this.#line;
-            this.#line = '';
-            this.#cursor = 0;
+            this.#resetLine();
             this.#printPrompt('... ');
 
             return undefined;
@@ -1150,8 +1157,7 @@ class ReadlineInterface {
         const canceled = this.#line;
 
         this.#leaveLine();
-        this.#line = '';
-        this.#cursor = 0;
+        this.#resetLine();
         this.#historyDraft = '';
         this.#multilineBuffer = '';
 
@@ -1387,8 +1393,7 @@ class ReadlineInterface {
     }
 
     #enqueueLine(line) {
-        this.#line = '';
-        this.#cursor = 0;
+        this.#resetLine();
         this.#historyIndex = this.#historyArr.length;
         this.#prompted = false;
 
