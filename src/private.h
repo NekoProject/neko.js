@@ -485,6 +485,8 @@ int tjs__lws_load_http(TJSRuntime *qrt, TBuf *dbuf, const char *url);
 lws_parse_uri_t *tjs__lws_parse_url(const char *url);
 void tjs__lws_format_host(char *buf, size_t buflen, const char *scheme, const char *host, int port);
 char *tjs__lws_request_path(const char *url);
+/* What LWS_CALLBACK_CLIENT_HANDSHAKE_HEADER_LEN wants for a header besides its name and value. */
+#define TJS_LWS_HEADER_OVERHEAD 8
 
 uv_loop_t *TJS_GetLoop(TJSRuntime *qrt);
 /* Stop a worker runtime, from any thread, aborting the JS it is running (unlike

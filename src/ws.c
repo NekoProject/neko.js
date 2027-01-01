@@ -57,6 +57,7 @@ typedef struct {
     /* Custom request headers (parallel arrays). */
     JSValue header_names;
     JSValue header_values;
+    size_t headers_len; /* at most what they take in the handshake */
 } TJSWs;
 
 static void tjs_ws_finalizer(JSRuntime *rt, JSValue val) {
@@ -175,6 +176,9 @@ static int tjs_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, v
     }
 
     switch (reason) {
+        case LWS_CALLBACK_CLIENT_HANDSHAKE_HEADER_LEN:
+            return (int) w->headers_len;
+
         case LWS_CALLBACK_CLIENT_APPEND_HANDSHAKE_HEADER: {
             if (!JS_IsArray(w->header_names)) {
                 break;
@@ -372,6 +376,24 @@ static JSValue emit_abnormal_close(JSContext *ctx, int argc, JSValue *argv) {
     return JS_UNDEFINED;
 }
 
+/* At most what the strings of a list, header names or values, take in the handshake. */
+static size_t headers_length(JSContext *ctx, JSValue list) {
+    int64_t n;
+    size_t total = 0;
+
+    JS_GetLength(ctx, list, &n);
+    for (int64_t i = 0; i < n; i++) {
+        JSValue item = JS_GetPropertyUint32(ctx, list, i);
+        size_t len = 0;
+        const char *str = JS_ToCStringLen(ctx, &len, item);
+        total += len + TJS_LWS_HEADER_OVERHEAD;
+        JS_FreeCString(ctx, str);
+        JS_FreeValue(ctx, item);
+    }
+
+    return total;
+}
+
 static JSValue tjs_ws_constructor(JSContext *ctx, JSValue new_target, int argc, JSValue *argv) {
     JSValue obj = JS_NewObjectClass(ctx, tjs__class_id(ctx, TJS_CLASS_WS));
     if (JS_IsException(obj)) {
@@ -412,6 +434,7 @@ static JSValue tjs_ws_constructor(JSContext *ctx, JSValue new_target, int argc, 
     if (argc > 3 && JS_IsArray(argv[2])) {
         w->header_names = JS_DupValue(ctx, argv[2]);
         w->header_values = JS_DupValue(ctx, argv[3]);
+        w->headers_len = headers_length(ctx, argv[2]) + headers_length(ctx, argv[3]);
     }
 
     /* Parse the URL. */

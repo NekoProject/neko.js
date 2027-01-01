@@ -76,6 +76,7 @@ typedef struct {
     char *method;
     char *url_str;
     TBuf req_headers;
+    size_t req_headers_len; /* at most what they take in a request, over any protocol */
     TBuf send_buf;
     size_t send_offset;     /* bytes of send_buf written (all but chunked bodies) */
     int64_t content_length; /* of a streaming body, -1 if unknown */
@@ -776,6 +777,10 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
     }
 
     switch (reason) {
+        case LWS_CALLBACK_CLIENT_HANDSHAKE_HEADER_LEN:
+            /* Those we add ourselves are small: lws has room for them anyway. */
+            return (int) h->req_headers_len;
+
         case LWS_CALLBACK_CONNECTING:
             h->connecting = true;
             break;
@@ -1733,6 +1738,7 @@ static JSValue tjs_httpclient_setrequestheader(JSContext *ctx, JSValue this_val,
     const char *value = httpclient_filter_request_header(h, h_name, h_value);
     if (value) {
         tbuf_printf(&h->req_headers, "%s: %s\r\n", h_name, value);
+        h->req_headers_len += strlen(h_name) + strlen(value) + TJS_LWS_HEADER_OVERHEAD;
     }
 
     JS_FreeCString(ctx, h_name);

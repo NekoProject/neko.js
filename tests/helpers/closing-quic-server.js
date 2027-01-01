@@ -291,25 +291,30 @@ export function closingQuicServer(level, send, credit = {}) {
             }
 
             const pieces = requests.get(id);
-            let request = none;
+            const request = []; // joined only once it is complete, as it can come in many packets
+            let length = 0;
             let complete = false;
 
             pieces.push([ offset, data, type & 0x01 ]);
             pieces.sort(([ a ], [ b ]) => a - b);
 
             for (const [ start, piece, fin ] of pieces) {
-                if (start > request.length) {
+                if (start > length) {
                     break;
                 }
 
                 // sent again, a piece may be cut differently
-                request = bytes(request, piece.slice(request.length - start));
+                if (start + piece.length > length) {
+                    request.push(piece.subarray(length - start));
+                    length = start + piece.length;
+                }
+
                 complete ||= !!fin;
             }
 
             if (complete) {
                 requests.set(id, null);
-                await level(id, write, request);
+                await level(id, write, bytes(...request));
             }
         }
 
