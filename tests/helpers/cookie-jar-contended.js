@@ -3,7 +3,7 @@
 // Runs in a child process with an isolated NEKO_HOME. The jar has cookies for
 // as many paths as there are requests: what one request has read from the file
 // is kept in memory, so each needs cookies that none before it had. Meanwhile
-// a Worker takes and releases the lock of the jar, as other processes do.
+// a Worker replaces the jar again and again, as other processes do.
 // Prints the error or the Cookie header of each request.
 import path from 'neko:path';
 
@@ -19,11 +19,11 @@ const server = neko.serve({
     fetch: req => new Response(req.headers.get('cookie') ?? ''),
 });
 
-const locker = new Worker(path.join(import.meta.dirname, 'cookie-jar-locker.js'));
+const replacer = new Worker(path.join(import.meta.dirname, 'cookie-jar-replacer.js'));
 
-locker.postMessage(path.join(neko.env.NEKO_HOME, 'cookies.txt.LCK'));
+replacer.postMessage(path.join(neko.env.NEKO_HOME, 'cookies.txt'));
 await new Promise(resolve => {
-    locker.onmessage = resolve;
+    replacer.onmessage = resolve;
 });
 
 const results = [];
@@ -38,7 +38,7 @@ for (let i = 0; i < Number(requests); i++) {
     }
 }
 
-locker.terminate();
+replacer.terminate();
 await server.close();
 
 console.log(JSON.stringify(results));

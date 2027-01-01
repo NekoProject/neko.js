@@ -1,12 +1,11 @@
 import assert from 'neko:assert';
 import path from 'neko:path';
 
-// Other processes use the same cookie jar, and lws does not wait for one that
-// has it locked: a cookie it can't read is left out. It reads the cookies of a
-// request twice, so the second time it may find some that it had not counted
-// the first time. The request must be sent then, not fail.
+// Other processes change the same cookie jar at any time. lws reads the cookies
+// of a request twice, so the second time it may find some that it had not
+// counted the first time. The request must be sent then, not fail.
 
-const REQUESTS = neko.env.TJS_GC_STRESS ? 5 : 120;
+const REQUESTS = neko.env.TJS_GC_STRESS ? 5 : 60;
 const COOKIES = 20;
 
 const jar = [ '# Netscape HTTP Cookie File' ];

@@ -1,5 +1,6 @@
-// Worker for cookie-jar-contended.js: takes and releases the lock file it is
-// sent the path of, until it is terminated. Says so once it had the lock.
+// Worker for cookie-jar-rewrite.js: takes and releases the lock file it is sent
+// the path of, until it gets another message. Says so once it had the lock, and
+// again when it has released it for good.
 
 async function take(lockPath) {
     try {
@@ -24,7 +25,13 @@ async function release(lockPath) {
 }
 
 self.onmessage = async ({ data: lockPath }) => {
-    for (let told = false; ; told = true) {
+    let stop = false;
+
+    self.onmessage = () => {
+        stop = true;
+    };
+
+    for (let told = false; !stop; told = true) {
         while (!await take(lockPath));
 
         if (!told) {
@@ -33,4 +40,6 @@ self.onmessage = async ({ data: lockPath }) => {
 
         while (!await release(lockPath));
     }
+
+    self.postMessage('released');
 };
