@@ -1305,7 +1305,13 @@ declare global {
              * {@link serve} throws an error with the `code` `'EADDRINUSE'`.
              */
             port?: number;
-            /** IP address to bind to. Defaults to `'0.0.0.0'`. */
+            /**
+             * IP address to listen on, such as `'127.0.0.1'` or `'::1'`. Defaults
+             * to `'0.0.0.0'`, which is every IPv4 address of this machine.
+             *
+             * {@link serve} throws a `TypeError` for anything else. For a host
+             * name, pass `(await neko.lookup('localhost')).ip`.
+             */
             listenIp?: string;
             /**
              * Optional WebSocket event handlers for upgraded connections.

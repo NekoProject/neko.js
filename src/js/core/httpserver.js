@@ -38,10 +38,6 @@ const kDynamicPortMax = 65535;
 
 // lws doesn't tell why it can't listen on an address, so have libuv try the same. Returns undefined if that works.
 function listenError({ listenIp, port }) {
-    if (!isIP(listenIp)) {
-        return undefined;
-    }
-
     const handle = new core.TCP();
 
     try {
@@ -108,6 +104,10 @@ class Server {
 
         if (typeof handler !== 'function') {
             throw new TypeError('fetch handler must be a function');
+        }
+
+        if (!isIP(listenIp)) {
+            throw new TypeError('listenIp must be an IP address');
         }
 
         this.#handler = handler;

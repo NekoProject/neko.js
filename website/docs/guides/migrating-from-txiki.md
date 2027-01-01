@@ -257,6 +257,8 @@ The table leaves out the scheme and the host. Take the parts from `new URL(reque
 
 As in Node.js, `neko.serve()` throws an error with the code `EADDRINUSE` if another server of your program already uses the same `port` and `listenIp`. In txiki.js the second server starts, but the first one gets all the requests until you close it. To replace a server, wait for `await server.close()` before you start the next one.
 
+The `listenIp` of `neko.serve()` must be an IP address. For anything else it throws a `TypeError`. In txiki.js, the name of a network interface such as `eth0` also works on Linux and macOS, and so does a host name on Windows. With any other string, the server starts, but gets no requests. To listen on the address of an interface, find it in `neko.system.networkInterfaces`. For a host name, use `(await neko.lookup('localhost')).ip`.
+
 `server.upgrade()` accepts a WebSocket client whatever subprotocols it offers. In txiki.js, the client gets a `400` if you don't choose one of them. To refuse such a client, check the `Sec-WebSocket-Protocol` header of the request, and return a `Response` with an error status instead of calling `server.upgrade()`.
 
 `server.close()` closes open WebSockets with the code `1001` and calls the `close` handler for each. In txiki.js, clients see a lost connection and the handler isn't called. If a client doesn't answer, `await server.close()` takes up to 5 seconds. An error thrown in the `close` handler ends the program, as it does at any other time.

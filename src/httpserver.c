@@ -1658,7 +1658,8 @@ static JSValue tjs_httpserver_constructor(JSContext *ctx, JSValue new_target, in
     vhost_info.user = s;
     vhost_info.vhost_name = "tjs-http-server";
     vhost_info.log_cx = &qrt->lws.log_cx;
-    vhost_info.options = tls_options;
+    /* Without it, lws starts the server although it can't listen, and tries again later. */
+    vhost_info.options = tls_options | LWS_SERVER_OPTION_FAIL_UPON_UNABLE_TO_BIND;
     /* lws >= 5.1 cuts a request body that falls below a minimum rate after a
      * grace period; keep uploads unlimited, as they always were. */
     vhost_info.http_body_min_rate = LWS_HTTP_BODY_MIN_RATE_NONE;
