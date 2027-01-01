@@ -1,0 +1,41 @@
+Copy SIMD values with memcpy() in the fast interpreter. bh_memcpy_s() is a
+function in another file, so every variable that it got the address of had to
+exist in memory. clang keeps them all apart: over 1000 of 16 bytes each, so the
+interpreter's frame had 16.6 KB, and JS and a module could only call each other
+40 levels deep. The sizes are constants, and are the same.
+
+With memcpy() the variables disappear. The frame has less than 800 bytes, and
+SIMD instructions don't call a function for each operand any more.
+
+Upstream still has it.
+
+diff --git a/core/iwasm/interpreter/wasm_interp_fast.c b/core/iwasm/interpreter/wasm_interp_fast.c
+--- a/core/iwasm/interpreter/wasm_interp_fast.c
++++ b/core/iwasm/interpreter/wasm_interp_fast.c
+@@ -5868,14 +5868,14 @@
+     ({                                                                  \
+         bh_assert(sizeof(V128) == sizeof(simde_v128_t));                \
+         simde_v128_t se_v;                                              \
+-        bh_memcpy_s(&se_v, sizeof(simde_v128_t), &(s_v), sizeof(V128)); \
++        memcpy(&se_v, &(s_v), sizeof(V128));                            \
+         se_v;                                                           \
+     })
+ 
+ #define SIMDE_V128_TO_SIMD_V128(sv, v)                                \
+     do {                                                              \
+         bh_assert(sizeof(V128) == sizeof(simde_v128_t));              \
+-        bh_memcpy_s(&(v), sizeof(V128), &(sv), sizeof(simde_v128_t)); \
++        memcpy(&(v), &(sv), sizeof(V128));                            \
+     } while (0)
+ 
+             HANDLE_OP(WASM_OP_SIMD_PREFIX)
+@@ -6002,8 +6002,7 @@
+                     case SIMD_v8x16_shuffle:
+                     {
+                         V128 indices;
+-                        bh_memcpy_s(&indices, sizeof(V128), frame_ip,
+-                                    sizeof(V128));
++                        memcpy(&indices, frame_ip, sizeof(V128));
+                         frame_ip += sizeof(V128);
+ 
+                         V128 v2 = POP_V128();

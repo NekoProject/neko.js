@@ -1,6 +1,6 @@
 // Endless recursion through two instances throws, wherever the native stack ends. WAMR checked
 // that there were 16 KB left, or 3 KB for a WASI function. The interpreter of the released
-// builds needs more, so the program crashed from some depths (NJS-489).
+// builds needed more, so the program crashed from some depths (NJS-489).
 
 import assert from 'neko:assert';
 

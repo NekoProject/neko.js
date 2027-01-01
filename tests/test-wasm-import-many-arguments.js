@@ -79,7 +79,7 @@ function assertArguments(actual, args, what) {
 }
 
 // 1000 is the most that Node.js allows.
-for (const count of [ 31, 32, 33, 34, 200, 1000 ]) {
+for (const count of [ 15, 16, 17, 33, 200, 1000 ]) {
     const args = Array.from({ length: count }, (_, n) => kinds[n % kinds.length](n));
     let received = [];
     const env = {

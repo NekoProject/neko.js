@@ -107,7 +107,7 @@ function thrownBy(fn) {
 }
 
 // 1000 is the most that Node.js allows.
-for (const count of [ 31, 32, 33, 34, 200, 1000 ]) {
+for (const count of [ 4, 5, 16, 17, 33, 200, 1000 ]) {
     const values = mixed(count, kinds.length);
     const args = values.map(([ , , value ]) => value);
     const { exports } = new WebAssembly.Instance(build(values, false));

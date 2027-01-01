@@ -43,7 +43,10 @@
 /* WAMR has no header for it. */
 uint32 get_libc_wasi_export_apis(NativeSymbol **p_libc_wasi_apis);
 
-#define TJS__WASM_STACK_ARGS     32
+/* Every nested call between JS and a module has arrays of these sizes on the stack, whose limit is
+ * 1 MB. More arguments or results are allocated. */
+#define TJS__WASM_STACK_ARGS     16
+#define TJS__WASM_STACK_RESULTS  4
 #define TJS__WASM_ERROR_BUF_SIZE 256
 #define TJS__WASI_EXIT           "wasi proc exit"
 
@@ -1880,8 +1883,8 @@ static JSValue tjs__call_wasm_func_inst(JSContext *ctx,
 
     /* The module decides how many there are. */
     wasm_val_t stack_params[TJS__WASM_STACK_ARGS];
-    wasm_val_t stack_results[TJS__WASM_STACK_ARGS];
-    JSValue stack_rets[TJS__WASM_STACK_ARGS];
+    wasm_val_t stack_results[TJS__WASM_STACK_RESULTS];
+    JSValue stack_rets[TJS__WASM_STACK_RESULTS];
     wasm_val_t *params = stack_params;
     wasm_val_t *results = stack_results;
     JSValue *rets = stack_rets;
