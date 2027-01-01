@@ -1559,7 +1559,7 @@ void tjs__runtime_terminate(TJSRuntime *qrt) {
     CHECK_NOT_NULL(qrt);
     /* Set before the rest, so the worker sees the flag no later than what follows. */
     atomic_store(&qrt->terminating, true);
-    JS_InterruptAtomicsWait(qrt->rt);
+    JS_RequestInterrupt(qrt->ctx);
     TJS_Stop(qrt);
 }
 

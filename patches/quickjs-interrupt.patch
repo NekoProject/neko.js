@@ -1,8 +1,20 @@
 diff --git a/quickjs.c b/quickjs.c
-index 8cbc85e..9c6ab23 100644
+index 8cbc85e..24182d3 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -8652,6 +8652,10 @@ static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
+@@ -608,6 +608,11 @@ struct JSContext {
+ 
+     /* when the counter reaches zero, JSRutime.interrupt_handler is called */
+     int interrupt_counter;
++#ifdef CONFIG_ATOMICS
++    /* instead of zero: JS_RequestInterrupt() sets it to INT_MAX from another
++       thread, which couldn't change the counter itself reliably */
++    atomic_int interrupt_limit;
++#endif
+ 
+     struct list_head loaded_modules; /* list of JSModuleDef.link */
+ 
+@@ -8652,6 +8657,10 @@ static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
  
  static void JS_ThrowInterrupted(JSContext *ctx)
  {
@@ -13,7 +25,7 @@ index 8cbc85e..9c6ab23 100644
      JS_ThrowInternalError(ctx, "interrupted");
      JS_SetUncatchableError(ctx, ctx->rt->current_exception);
  }
-@@ -8669,6 +8673,11 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
+@@ -8669,9 +8678,19 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
      return 0;
  }
  
@@ -24,8 +36,17 @@ index 8cbc85e..9c6ab23 100644
 +
  static inline __exception int js_poll_interrupts(JSContext *ctx)
  {
-     if (unlikely(--ctx->interrupt_counter <= 0)) {
-@@ -62767,6 +62776,7 @@ typedef struct JSAtomicsWaiter {
+-    if (unlikely(--ctx->interrupt_counter <= 0)) {
++#ifdef CONFIG_ATOMICS
++    int limit = atomic_load_explicit(&ctx->interrupt_limit, memory_order_relaxed);
++#else
++    int limit = 0;
++#endif
++    if (unlikely(--ctx->interrupt_counter <= limit)) {
+         return __js_poll_interrupts(ctx);
+     } else {
+         return 0;
+@@ -62767,6 +62786,7 @@ typedef struct JSAtomicsWaiter {
      bool linked;
      js_cond_t cond;
      int32_t *ptr;
@@ -33,7 +54,7 @@ index 8cbc85e..9c6ab23 100644
  } JSAtomicsWaiter;
  
  static js_once_t js_atomics_once = JS_ONCE_INIT;
-@@ -62800,6 +62810,13 @@ static JSValue js_atomics_pause(JSContext *ctx, JSValueConst this_obj,
+@@ -62800,6 +62820,13 @@ static JSValue js_atomics_pause(JSContext *ctx, JSValueConst this_obj,
      return JS_UNDEFINED;
  }
  
@@ -47,7 +68,7 @@ index 8cbc85e..9c6ab23 100644
  static JSValue js_atomics_wait(JSContext *ctx,
                                 JSValueConst this_obj,
                                 int argc, JSValueConst *argv)
-@@ -62812,6 +62829,7 @@ static JSValue js_atomics_wait(JSContext *ctx,
+@@ -62812,6 +62839,7 @@ static JSValue js_atomics_wait(JSContext *ctx,
      JSObject *p;
      JSAtomicsWaiter waiter_s, *waiter;
      int ret, size_log2, res;
@@ -55,11 +76,11 @@ index 8cbc85e..9c6ab23 100644
      double d;
  
      p = js_atomics_get_buf(ctx, argv[0], argv[1], NULL, &idx, 2);
-@@ -62856,8 +62874,17 @@ static JSValue js_atomics_wait(JSContext *ctx,
+@@ -62856,8 +62884,17 @@ static JSValue js_atomics_wait(JSContext *ctx,
          return JS_AtomToString(ctx, JS_ATOM_not_equal);
      }
  
-+    /* JS_InterruptAtomicsWait() locks the mutex too: it either did so before
++    /* JS_RequestInterrupt() locks the mutex too: it either did so before
 +       this check or finds the waiter in the list */
 +    if (js_atomics_interrupted(ctx)) {
 +        js_mutex_unlock(&js_atomics_mutex);
@@ -73,7 +94,7 @@ index 8cbc85e..9c6ab23 100644
      js_cond_init(&waiter->cond);
      waiter->linked = true;
      list_add_tail(&waiter->link, &js_atomics_waiter_list);
-@@ -62870,9 +62897,13 @@ static JSValue js_atomics_wait(JSContext *ctx,
+@@ -62870,9 +62907,13 @@ static JSValue js_atomics_wait(JSContext *ctx,
      }
      if (waiter->linked)
          list_del(&waiter->link);
@@ -88,20 +109,22 @@ index 8cbc85e..9c6ab23 100644
          return JS_AtomToString(ctx, JS_ATOM_timed_out);
      } else {
          return JS_AtomToString(ctx, JS_ATOM_ok);
-@@ -62971,6 +63002,22 @@ static int JS_AddIntrinsicAtomics(JSContext *ctx)
+@@ -62971,6 +63012,24 @@ static int JS_AddIntrinsicAtomics(JSContext *ctx)
  
  #endif /* CONFIG_ATOMICS */
  
-+void JS_InterruptAtomicsWait(JSRuntime *rt)
++void JS_RequestInterrupt(JSContext *ctx)
 +{
 +#ifdef CONFIG_ATOMICS
 +    struct list_head *el;
++
++    atomic_store(&ctx->interrupt_limit, INT_MAX);
 +
 +    js_once(&js_atomics_once, js__atomics_init);
 +    js_mutex_lock(&js_atomics_mutex);
 +    list_for_each(el, &js_atomics_waiter_list) {
 +        JSAtomicsWaiter *waiter = list_entry(el, JSAtomicsWaiter, link);
-+        if (waiter->rt == rt)
++        if (waiter->rt == ctx->rt)
 +            js_cond_signal(&waiter->cond);
 +    }
 +    js_mutex_unlock(&js_atomics_mutex);
@@ -112,7 +135,7 @@ index 8cbc85e..9c6ab23 100644
  
  int JS_AddIntrinsicTypedArrays(JSContext *ctx)
 diff --git a/quickjs.h b/quickjs.h
-index d0f8a7f..3c131b1 100644
+index d0f8a7f..69cb824 100644
 --- a/quickjs.h
 +++ b/quickjs.h
 @@ -1191,6 +1191,14 @@ JS_EXTERN void JS_SetHostPromiseRejectionTracker(JSRuntime *rt, JSHostPromiseRej
@@ -123,10 +146,10 @@ index d0f8a7f..3c131b1 100644
 +   and loop iterations; return -1 with an uncatchable exception if it returns
 +   != 0 */
 +JS_EXTERN int JS_PollInterrupts(JSContext *ctx);
-+/* end an Atomics.wait() in which 'rt' is blocked, for a handler that returns
-+   != 0 from now on; unlike the other functions, this one may be called from
-+   another thread */
-+JS_EXTERN void JS_InterruptAtomicsWait(JSRuntime *rt);
++/* for a handler that returns != 0 from now on: call it on the next call or loop
++   iteration in 'ctx', and end an Atomics.wait() that 'ctx' is blocked in;
++   unlike the other functions, this one may be called from another thread */
++JS_EXTERN void JS_RequestInterrupt(JSContext *ctx);
  /* if can_block is true, Atomics.wait() can be used */
  JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
  /* set the [IsHTMLDDA] internal slot */
