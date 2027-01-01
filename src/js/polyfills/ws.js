@@ -1,5 +1,6 @@
 import core from 'tjs:internal/core';
 
+import { toClampedInteger } from './blob.js';
 import { defineEventAttribute, fireEvent } from './event-target.js';
 import { isIterableObject, isValidHeaderName } from './fetch/headers.js';
 import { asksForBasic, urlAuthorization } from './http-client.js';
@@ -301,18 +302,23 @@ class WebSocket extends EventTarget {
     }
 
     close(code, reason = '') {
-        if (this.#readyState === WebSocket.CLOSING || this.#readyState === WebSocket.CLOSED) {
-            return;
-        }
-
-        if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) {
-            throw new RangeError('Invalid code value');
+        if (code !== undefined) {
+            // `[Clamp] unsigned short` in Web IDL. Clamping can't make a code valid.
+            code = toClampedInteger(code);
         }
 
         reason = `${reason}`;
 
+        if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) {
+            throw new DOMException('Invalid code value', 'InvalidAccessError');
+        }
+
         if (new TextEncoder().encode(reason).length > 123) {
-            throw new SyntaxError('Invalid reason value');
+            throw new DOMException('Invalid reason value', 'SyntaxError');
+        }
+
+        if (this.#readyState === WebSocket.CLOSING || this.#readyState === WebSocket.CLOSED) {
+            return;
         }
 
         this.#startClosing(code ?? (reason === '' ? kNoCode : 1000), reason);

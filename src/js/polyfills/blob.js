@@ -90,7 +90,7 @@ async function * toIterator (parts) {
 
 /**
  * `[Clamp] long long` in Web IDL: the nearest integer, and the even one of two
- * that are equally near. It isn't clamped here, slice() limits it to the size.
+ * that are equally near. It isn't clamped here, each caller has its own limits.
  */
 function toClampedInteger (value) {
     const number = +value;
@@ -397,7 +397,17 @@ class Blob {
 
 registerCloneable(writeBlob, data => restoreBlob(data, Blob));
 
-export { flattenParts, getBlobParts, getBlobSize, getFileInfo, setFileInfo, toIterator, writeBlob, restoreBlob };
+export {
+    flattenParts,
+    getBlobParts,
+    getBlobSize,
+    getFileInfo,
+    setFileInfo,
+    toClampedInteger,
+    toIterator,
+    writeBlob,
+    restoreBlob
+};
 
 Object.defineProperties(Blob.prototype, {
     size: { enumerable: true },
