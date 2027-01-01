@@ -73,6 +73,10 @@ export function x25519DeriveBits(algorithm, baseKey, length, requiredUsage = 'de
         return Promise.reject(new TypeError('algorithm.public must be a CryptoKey'));
     }
 
+    if (getKeyType(pubKey) !== 'public') {
+        return Promise.reject(new DOMException('algorithm.public must be a public key', 'InvalidAccessError'));
+    }
+
     if (getKeyAlgorithm(pubKey).name !== 'X25519') {
         return Promise.reject(new DOMException('Public key algorithm mismatch', 'InvalidAccessError'));
     }
