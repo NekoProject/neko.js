@@ -1,0 +1,36 @@
+Continue at the right place in the frame after a block whose end can't be reached
+from the instruction before it, as after br or unreachable. The loader keeps track
+of the next free cell of the frame, which was wrong in two cases:
+
+- A br that takes a value out of several blocks sets it to the cell after the
+  results of the outermost of them. What followed the inner block then overwrote
+  values that were on the stack before it.
+- The loader assumes that a result which is never computed is in cell 0. In a
+  function without parameters and locals, a block can have its result there, too.
+  The loader then skipped the copy, and with it the step that reserves the cells.
+  The next instruction overwrote the result, and the frame could be too short.
+
+The mini loader, which we don't build, has the same bugs. Upstream has them, too.
+
+--- a/core/iwasm/interpreter/wasm_loader.c
++++ b/core/iwasm/interpreter/wasm_loader.c
+@@ -12457,6 +12457,19 @@
+                     goto fail;
+                 }
+ 
++                /* The code before an end that it doesn't reach can leave any
++                 * dynamic offset. What follows must not overwrite the results
++                 * of the block, nor what was on the stack before it. */
++                if (cur_block->is_stack_polymorphic) {
++                    loader_ctx->dynamic_offset = cur_block->dynamic_offset
++                                                 + loader_ctx->stack_cell_num
++                                                 - cur_block->stack_cell_num;
++                    if (loader_ctx->dynamic_offset
++                        > loader_ctx->max_dynamic_offset)
++                        loader_ctx->max_dynamic_offset =
++                            loader_ctx->dynamic_offset;
++                }
++
+                 apply_label_patch(loader_ctx, 0, PATCH_END);
+                 free_label_patch_list(loader_ctx->frame_csp);
+                 if (loader_ctx->frame_csp->label_type == LABEL_TYPE_FUNCTION) {
