@@ -321,7 +321,7 @@ target.dispatchEvent(event); // a listener calls event.detail.pending.push(save(
 await Promise.all(event.detail.pending);
 ```
 
-The same goes for `open()` and `send()` of an `XMLHttpRequest`. For events that come from outside, such as messages and responses, nothing changes.
+The same goes for `open()`, `send()` and `abort()` of an `XMLHttpRequest`, and for the other calls that end a request: `abort()` of an `AbortController`, `cancel()` of a response body and `close()` of an `EventSource`. It also goes for `close()` of a server from `neko.listen()`. For events that come from outside, such as messages and responses, nothing changes.
 
 Two smaller differences:
 

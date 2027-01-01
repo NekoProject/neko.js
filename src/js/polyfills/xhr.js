@@ -352,7 +352,6 @@ class XMLHttpRequest extends EventTarget {
             this.dispatchEvent(new Event('loadend'));
         }
 
-        // Last, because it runs pending microtasks, which may use this object.
         client?.abort();
     }
 
@@ -395,7 +394,7 @@ class XMLHttpRequest extends EventTarget {
             parsedUrl.password = password;
         }
 
-        // Not with abort(): microtasks could use this object before the caller goes on to send().
+        // Not with abort(), which would report the end of that request here: #client is still set.
         this.#client?.cancel();
 
         // Reset state for reuse

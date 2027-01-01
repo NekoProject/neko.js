@@ -213,8 +213,7 @@ class HttpClient {
         }
     }
 
-    // Like abort(), but calls nothing back. Pending microtasks run after every call from
-    // native code, so abort() runs them before it returns, and this does not.
+    // Like abort(), but calls nothing back.
     cancel() {
         const client = this.#client;
 

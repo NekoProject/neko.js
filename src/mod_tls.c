@@ -429,10 +429,9 @@ static void maybe_invoke_tls_callback(TJSTlsStream *s, int callback, int argc, J
     }
 }
 
-/* Like maybe_invoke_tls_callback, but for JS-callable natives: JS frames are
- * still on the stack, so pending jobs must not run here (they would run in the
- * middle of the caller), and an exception is left pending for the caller to
- * propagate. Returns false if the callback threw. */
+/* Like maybe_invoke_tls_callback, but for JS-callable natives: an exception is
+ * not reported as uncaught, but left pending for the caller to propagate.
+ * Returns false if the callback threw. */
 static bool invoke_tls_callback_from_js(TJSTlsStream *s, int callback, int argc, JSValue *argv) {
     JSContext *ctx = s->ctx;
     bool ok = true;

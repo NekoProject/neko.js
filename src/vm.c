@@ -288,6 +288,8 @@ static JSValue tjs__js_report_uncaught(JSContext *ctx, JSValue this_val, int arg
     return JS_UNDEFINED;
 }
 
+static void tjs__run_microtasks(TJSRuntime *qrt);
+
 static JSValue tjs__js_drain_microtasks(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
@@ -301,7 +303,7 @@ static JSValue tjs__js_drain_microtasks(JSContext *ctx, JSValue this_val, int ar
     }
 
     qrt->draining_microtasks = true;
-    tjs__drain_microtasks(ctx);
+    tjs__run_microtasks(qrt);
     qrt->draining_microtasks = false;
 
     return JS_UNDEFINED;
@@ -1283,19 +1285,16 @@ static void uv__prepare_cb(uv_prepare_t *handle) {
     uv_update_time(handle->loop);
 }
 
-void tjs__drain_microtasks(JSContext *ctx) {
+static void tjs__run_microtasks(TJSRuntime *qrt) {
     JSContext *ctx1;
     int err;
-
-    TJSRuntime *qrt = TJS_GetRuntime(ctx);
-    CHECK_NOT_NULL(qrt);
 
     /* From the callback that ran before the microtasks. */
     tjs__stop_with_reported(qrt);
 
     qrt->callback_depth++;
     while (tjs__can_run_js(qrt)) {
-        err = JS_ExecutePendingJob(JS_GetRuntime(ctx), &ctx1);
+        err = JS_ExecutePendingJob(qrt->rt, &ctx1);
         if (err == 0) {
             break;
         }
@@ -1308,6 +1307,17 @@ void tjs__drain_microtasks(JSContext *ctx) {
     qrt->callback_depth--;
 
     tjs__stop_with_reported(qrt);
+}
+
+void tjs__drain_microtasks(JSContext *ctx) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    CHECK_NOT_NULL(qrt);
+
+    if (qrt->callback_depth > 0) {
+        return;
+    }
+
+    tjs__run_microtasks(qrt);
 }
 
 static bool tjs__worker_terminating(TJSRuntime *qrt) {

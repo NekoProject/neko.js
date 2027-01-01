@@ -166,9 +166,9 @@ struct TJSRuntime {
     bool tearing_down;
     bool draining_microtasks;
     /* How many callbacks and microtask runs are on the stack. A native that JS calls
-     * can call a handler before it returns (e.g. when aborting a fetch closes its
-     * connection), and the JS around it may still handle a promise that is rejected
-     * by then. So rejections are only checked once this is back to 0. */
+     * can call a handler before it returns (e.g. HttpClient.abort()). As in Node.js,
+     * no microtask may run in the middle of the JS around it, which may also still
+     * handle a promise that is rejected by then. So both wait until this is back to 0. */
     unsigned int callback_depth;
     /* The uncaught error that is stopping the runtime; TJS_Run dumps it before it
      * returns. JS_UNINITIALIZED when there is none, since JS can throw undefined.
@@ -384,6 +384,8 @@ JSValue tjs_throw_errno(JSContext *ctx, int err);
 JSValue tjs_new_pipe(JSContext *ctx);
 uv_stream_t *tjs_pipe_get_stream(JSContext *ctx, JSValue obj);
 
+/* Run the pending microtasks, unless a callback or a microtask is still running: they
+ * come after it then. Must follow every callback; tjs_call_handler does it. */
 void tjs__drain_microtasks(JSContext *ctx);
 /* Report the promises that are still rejected without a handler. Must follow every
  * callback, as in Node.js: the next one may already be due, and it could hide the
