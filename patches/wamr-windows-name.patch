@@ -1,0 +1,244 @@
+Keep the names that a module gives in the directory it gives them for. On
+Windows, WAMR joined the two with PathCchCombine, which returns the second path
+if that has a drive: a module could open, create and remove files anywhere with
+"C:\name", or "C:name" for the current directory of a drive. Windows now looks
+for a file called "C:" in the directory, as in Node, and finds none.
+
+"neko run program.wasm C:\dir\name" depended on it, as wasi-libc takes such a
+path for a name in the current directory. So a path into any directory that the
+module has open still works, from the outermost of them. A drive can stand for
+a directory ("subst") or a share, which the paths of open directories show
+instead, so the drive is resolved first.
+
+Links with an absolute target were followed in the same way, wherever they led.
+Junctions have no other targets, so links into an open directory are still
+followed, also from the outermost.
+
+diff --git a/core/iwasm/libraries/libc-wasi/sandboxed-system-primitives/src/posix.c b/core/iwasm/libraries/libc-wasi/sandboxed-system-primitives/src/posix.c
+--- a/core/iwasm/libraries/libc-wasi/sandboxed-system-primitives/src/posix.c
++++ b/core/iwasm/libraries/libc-wasi/sandboxed-system-primitives/src/posix.c
+@@ -1295,6 +1295,51 @@
+     struct fd_object *fd_object; // Internal: directory file descriptor object.
+ };
+ 
++#ifdef BH_PLATFORM_WINDOWS
++// Only "/" starts an absolute path in wasi-libc, so it gives us "C:\name" for
++// the current directory. Such a path means the file in whichever directory that
++// the module has open, and so does the target of a link. Makes the path
++// relative to the outermost of these directories, so that ".." and links may
++// lead anywhere the module has access to. Returns false if it is in none.
++static bool
++find_directory(struct fd_table *ft, __wasi_fd_t *fd, char **path)
++{
++    char *absolute = os_resolve_drive(*path);
++    if (absolute == NULL)
++        return false;
++
++    size_t shortest = 0;
++    rwlock_rdlock(&ft->lock);
++    for (size_t i = 0; i < ft->size; ++i) {
++        struct fd_object *fo = ft->entries[i].object;
++        if (fo == NULL || fo->type != __WASI_FILETYPE_DIRECTORY)
++            continue;
++
++        size_t length = os_directory_prefix(fo->file_handle, absolute);
++        if (length > 0 && (shortest == 0 || length < shortest)) {
++            shortest = length;
++            *fd = (__wasi_fd_t)i;
++        }
++    }
++    rwlock_unlock(&ft->lock);
++
++    if (shortest == 0) {
++        wasm_runtime_free(absolute);
++        return false;
++    }
++
++    const char *rest = absolute + shortest;
++    rest += strspn(rest, "\\");
++    if (*rest == '\0')
++        rest = ".";
++    memmove(absolute, rest, strlen(rest) + 1);
++
++    wasm_runtime_free(*path);
++    *path = absolute;
++    return true;
++}
++#endif
++
+ // Creates a lease to a file descriptor and pathname pair. If the
+ // operating system does not implement Capsicum, it also normalizes the
+ // pathname to ensure the target path is placed underneath the
+@@ -1310,6 +1355,10 @@
+     if (path == NULL)
+         return convert_errno(errno);
+ 
++#ifdef BH_PLATFORM_WINDOWS
++    find_directory(curfds, &fd, &path);
++#endif
++
+     // Fetch the directory file descriptor.
+     struct fd_object *fo;
+     __wasi_errno_t error =
+@@ -1493,6 +1542,27 @@
+             goto fail;
+         }
+ 
++#ifdef BH_PLATFORM_WINDOWS
++        // Junctions have no other targets than absolute ones. If this one is in
++        // no open directory, it fails below, as no file is called "C:".
++        if (find_directory(curfds, &fd, &symlink)) {
++            struct fd_object *target_fo;
++            error = fd_object_get(curfds, &target_fo, fd, rights_base,
++                                  rights_inheriting);
++            if (error != 0) {
++                wasm_runtime_free(symlink);
++                goto fail;
++            }
++
++            symlink_len = strlen(symlink) + 1;
++            while (curfd > 0)
++                os_close(fds[curfd--], false);
++            fd_object_release(NULL, fo);
++            fo = target_fo;
++            fds[0] = fo->file_handle;
++        }
++#endif
++
+         if (*paths[curpath] == '\0') {
+             // The original path already finished processing. Replace it by
+             // this symlink entirely.
+diff --git a/core/shared/platform/windows/platform_internal.h b/core/shared/platform/windows/platform_internal.h
+--- a/core/shared/platform/windows/platform_internal.h
++++ b/core/shared/platform/windows/platform_internal.h
+@@ -184,6 +184,19 @@
+ typedef uint32_t os_raw_file_handle;
+ #endif
+ 
++#if WASM_ENABLE_UVWASI == 0
++// Returns a path that starts with a drive as an absolute one without drives that
++// only stand for a directory ("subst") or a share, or NULL if there is no such
++// drive or the path has none. The caller frees it with wasm_runtime_free().
++char *
++os_resolve_drive(const char *path);
++
++// Returns how many bytes at the start of a path from os_resolve_drive() are the
++// path of the directory, or 0 if it does not lead into the directory.
++size_t
++os_directory_prefix(os_file_handle directory, const char *path);
++#endif
++
+ #define bh_socket_t windows_handle *
+ 
+ // UWP apps do not have stdout/stderr handles so provide a default
+diff --git a/core/shared/platform/windows/win_file.c b/core/shared/platform/windows/win_file.c
+--- a/core/shared/platform/windows/win_file.c
++++ b/core/shared/platform/windows/win_file.c
+@@ -177,8 +177,9 @@
+     if (error != __WASI_ESUCCESS)
+         return error;
+ 
+-    wchar_t relative_wpath[PATH_MAX];
+-    error = convert_to_wchar(relative_path, relative_wpath, PATH_MAX);
++    // PathCchCombine ignores the directory if the other path has a drive.
++    wchar_t relative_wpath[PATH_MAX + 2] = L".\\";
++    error = convert_to_wchar(relative_path, relative_wpath + 2, PATH_MAX);
+ 
+     if (error != __WASI_ESUCCESS)
+         return error;
+@@ -191,6 +192,83 @@
+     return error;
+ }
+ 
++char *
++os_resolve_drive(const char *path)
++{
++    // "C:name" is a path in the current directory of the drive.
++    if (path[0] == '\0' || path[1] != ':'
++        || (path[2] != '\0' && path[2] != '/' && path[2] != '\\'))
++        return NULL;
++
++    wchar_t root[] = L"?:\\";
++    root[0] = (unsigned char)path[0];
++
++    CREATEFILE2_EXTENDED_PARAMETERS create_params = { 0 };
++    create_params.dwSize = sizeof(create_params);
++    create_params.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS;
++
++    HANDLE drive =
++        CreateFile2(root, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                    OPEN_EXISTING, &create_params);
++    if (drive == INVALID_HANDLE_VALUE)
++        return NULL;
++
++    wchar_t absolute[2 * PATH_MAX + 6];
++    __wasi_errno_t error = get_handle_filepath(drive, absolute, PATH_MAX + 6);
++    CloseHandle(drive);
++    if (error != __WASI_ESUCCESS)
++        return NULL;
++
++    size_t len = wcslen(absolute);
++    if (absolute[len - 1] == L'\\')
++        --len;
++
++    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path + 2, -1,
++                            absolute + len, 2 * PATH_MAX + 6 - (int)len)
++        == 0)
++        return NULL;
++
++    for (wchar_t *c = absolute + len; *c != L'\0'; ++c) {
++        if (*c == L'/')
++            *c = L'\\';
++    }
++
++    int size =
++        WideCharToMultiByte(CP_UTF8, 0, absolute, -1, NULL, 0, NULL, NULL);
++    char *result = BH_MALLOC(size);
++    if (result != NULL)
++        WideCharToMultiByte(CP_UTF8, 0, absolute, -1, result, size, NULL, NULL);
++
++    return result;
++}
++
++size_t
++os_directory_prefix(os_file_handle directory, const char *path)
++{
++    wchar_t directory_path[PATH_MAX + 6];
++    wchar_t wpath[2 * PATH_MAX + 6];
++
++    if (get_handle_filepath(directory->raw.handle, directory_path, PATH_MAX + 6)
++            != __WASI_ESUCCESS
++        || convert_to_wchar(path, wpath, 2 * PATH_MAX + 6) != __WASI_ESUCCESS)
++        return 0;
++
++    size_t len = wcslen(directory_path);
++
++    // Only the root of a drive or share ends with a separator.
++    if (directory_path[len - 1] == L'\\')
++        --len;
++
++    if (wcslen(wpath) < len
++        || CompareStringOrdinal(wpath, (int)len, directory_path, (int)len, TRUE)
++               != CSTR_EQUAL
++        || (wpath[len] != L'\\' && wpath[len] != L'\0'))
++        return 0;
++
++    return (size_t)WideCharToMultiByte(CP_UTF8, 0, wpath, (int)len, NULL, 0,
++                                       NULL, NULL);
++}
++
+ static bool
+ has_directory_attribute(DWORD attributes)
+ {
+@@ -1443,7 +1521,10 @@
+     if (error != __WASI_ESUCCESS)
+         goto fail;
+ 
+-    if (is_directory(absolute_old_path))
++    // Unlike a name in the directory, a target may have a drive.
++    bool has_drive = old_path[0] != '\0' && old_path[1] == ':';
++
++    if (is_directory(has_drive ? old_wpath : absolute_old_path))
+         target_type |= SYMBOLIC_LINK_FLAG_DIRECTORY;
+ 
+     bool success =

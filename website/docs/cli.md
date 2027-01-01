@@ -184,6 +184,8 @@ When the argument to `neko run` ends in `.wasm`, neko.js instantiates it as a [W
 neko run module.wasm arg1 arg2
 ```
 
+On Windows, the root is that of the drive you start neko.js from. The module can open `C:\dir\file` there as well as `/dir/file`, but no files on other drives.
+
 For programmatic control over WASI, use the [`neko:wasi`](/docs/api/neko-wasi) module directly.
 
 ## Environment variables
