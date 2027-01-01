@@ -62,6 +62,11 @@ static void tjs_sqlite3_finalizer(JSRuntime *rt, JSValue val) {
     }
 
     if (h->handle) {
+        if (sqlite3_is_interrupted(h->handle)) {
+            /* Only a new statement clears that, and SQLite would leave the WAL file behind otherwise. */
+            sqlite3_stmt *stmt;
+            sqlite3_prepare_v2(h->handle, "", -1, &stmt, NULL);
+        }
         sqlite3_close_v2(h->handle);
     }
     js_free_rt(rt, h);
@@ -157,6 +162,27 @@ JSValue tjs_throw_sqlite3_errno(JSContext *ctx, int err) {
     return JS_Throw(ctx, obj);
 }
 
+/* An interrupt only stops the statement that is running, because SQLite clears it when one starts. terminate() may have
+ * returned by then, if the connection had to wait for a lock. So these two stop what an interrupt doesn't reach.
+ *
+ * SQLite asks the first one whenever it prepares a statement, which sqlite3_step() does again after the schema has
+ * changed. */
+static int tjs__sqlite3_authorizer(void *arg,
+                                   int action,
+                                   const char *arg1,
+                                   const char *arg2,
+                                   const char *db_name,
+                                   const char *trigger_or_view) {
+    TJSRuntime *qrt = arg;
+    return atomic_load(&qrt->terminating) ? SQLITE_DENY : SQLITE_OK;
+}
+
+/* SQLite calls this when it has all locks for a commit, which it turns into a rollback if this doesn't return 0. */
+static int tjs__sqlite3_commit_hook(void *arg) {
+    TJSRuntime *qrt = arg;
+    return atomic_load(&qrt->terminating);
+}
+
 static JSValue tjs_sqlite3_open(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     const char *db_name = tjs_to_cstring_without_nul(ctx, argv[0], "path");
 
@@ -186,6 +212,12 @@ static JSValue tjs_sqlite3_open(JSContext *ctx, JSValue this_val, int argc, JSVa
     if (r != SQLITE_OK) {
         sqlite3_close_v2(handle);
         return tjs_throw_sqlite3_errno(ctx, r);
+    }
+
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    if (qrt->is_worker) {
+        sqlite3_set_authorizer(handle, tjs__sqlite3_authorizer, qrt);
+        sqlite3_commit_hook(handle, tjs__sqlite3_commit_hook, qrt);
     }
 
     JSValue obj = tjs_new_sqlite3(ctx, handle);
@@ -266,6 +298,25 @@ static JSValue tjs_sqlite3_load_extension(JSContext *ctx, JSValue this_val, int 
     return JS_UNDEFINED;
 }
 
+/* sqlite3_exec(), but it doesn't start a statement if this worker was terminated while SQLite waited for a lock to
+ * prepare it. For some, such as PRAGMA integrity_check, it asks the authorizer only before that. */
+static int tjs__sqlite3_exec(TJSRuntime *qrt, sqlite3 *db, const char *sql) {
+    int r = SQLITE_OK;
+
+    while (r == SQLITE_OK && *sql) {
+        sqlite3_stmt *stmt = NULL;
+        r = sqlite3_prepare_v2(db, sql, -1, &stmt, &sql);
+        /* There is none for a comment or white space. */
+        if (stmt) {
+            while (!atomic_load(&qrt->terminating) && sqlite3_step(stmt) == SQLITE_ROW) {
+            }
+            r = sqlite3_finalize(stmt);
+        }
+    }
+
+    return r;
+}
+
 static JSValue tjs_sqlite3_exec(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSSqlite3Handle *h = tjs_sqlite3_get(ctx, argv[0]);
 
@@ -279,9 +330,18 @@ static JSValue tjs_sqlite3_exec(JSContext *ctx, JSValue this_val, int argc, JSVa
         return JS_EXCEPTION;
     }
 
-    int r = sqlite3_exec(h->handle, sql, NULL, NULL, NULL);
+    if (!tjs__begin_c_call(ctx, h->handle)) {
+        JS_FreeCString(ctx, sql);
+        return JS_EXCEPTION;
+    }
+
+    int r = tjs__sqlite3_exec(TJS_GetRuntime(ctx), h->handle, sql);
 
     JS_FreeCString(ctx, sql);
+
+    if (!tjs__end_c_call(ctx)) {
+        return JS_EXCEPTION;
+    }
 
     if (r != SQLITE_OK) {
         return tjs_throw_sqlite3_errno(ctx, r);
@@ -303,10 +363,20 @@ static JSValue tjs_sqlite3_prepare(JSContext *ctx, JSValue this_val, int argc, J
         return JS_EXCEPTION;
     }
 
+    if (!tjs__begin_c_call(ctx, h->handle)) {
+        JS_FreeCString(ctx, sql);
+        return JS_EXCEPTION;
+    }
+
     sqlite3_stmt *stmt = NULL;
     int r = sqlite3_prepare_v2(h->handle, sql, -1, &stmt, NULL);
 
     JS_FreeCString(ctx, sql);
+
+    if (!tjs__end_c_call(ctx)) {
+        sqlite3_finalize(stmt);
+        return JS_EXCEPTION;
+    }
 
     if (r != SQLITE_OK) {
         return tjs_throw_sqlite3_errno(ctx, r);
@@ -668,6 +738,41 @@ static int tjs__stmt_end(sqlite3_stmt *stmt, int r) {
     return r == SQLITE_DONE ? reset_r : r;
 }
 
+/* Resets a statement that may not have finished. After an INSERT with RETURNING, this commits. */
+static void tjs__stmt_abort(JSContext *ctx, sqlite3_stmt *stmt) {
+    sqlite3 *db = sqlite3_db_handle(stmt);
+
+    if (tjs__begin_c_call(ctx, db)) {
+        sqlite3_reset(stmt);
+        tjs__end_c_call(ctx);
+    } else if (stmt) {
+        /* SQLite waits for a lock before it calls the commit hook, and the thread that is waiting in terminate() may
+         * hold that lock. */
+        sqlite3_busy_timeout(db, 0);
+        sqlite3_reset(stmt);
+    }
+}
+
+/* Runs a statement until its next row or its end. Returns false, with an exception that JS can't catch, if this worker
+ * is being terminated. */
+static bool tjs__stmt_step(JSContext *ctx, sqlite3_stmt *stmt, int *r) {
+    bool ok = tjs__begin_c_call(ctx, sqlite3_db_handle(stmt));
+
+    if (ok) {
+        *r = sqlite3_step(stmt);
+        if (*r != SQLITE_ROW) {
+            *r = tjs__stmt_end(stmt, *r);
+        }
+        ok = tjs__end_c_call(ctx);
+    }
+
+    if (!ok) {
+        tjs__stmt_abort(ctx, stmt);
+    }
+
+    return ok;
+}
+
 static JSValue tjs_sqlite3_stmt_all(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     TJSSqlite3Stmt *h = tjs_sqlite3_stmt_get(ctx, argv[0]);
 
@@ -691,17 +796,25 @@ static JSValue tjs_sqlite3_stmt_all(JSContext *ctx, JSValue this_val, int argc, 
     uint32_t i = 0;
     int r;
 
-    while ((r = sqlite3_step(h->stmt)) == SQLITE_ROW) {
+    for (;;) {
+        if (!tjs__stmt_step(ctx, h->stmt, &r)) {
+            JS_FreeValue(ctx, result);
+            return JS_EXCEPTION;
+        }
+        if (r != SQLITE_ROW) {
+            break;
+        }
+
+        /* An error here can run JS, in Error.prepareStackTrace(), which may also have closed the database. */
         JSValue row = tjs__stmt2obj(ctx, h);
         if (JS_IsException(row) || JS_DefinePropertyValueUint32(ctx, result, i, row, JS_PROP_C_W_E) < 0) {
-            sqlite3_reset(h->stmt);
             JS_FreeValue(ctx, result);
+            tjs__stmt_abort(ctx, h->stmt);
             return JS_EXCEPTION;
         }
         i++;
     }
 
-    r = tjs__stmt_end(h->stmt, r);
     if (r != SQLITE_OK) {
         JS_FreeValue(ctx, result);
         return tjs_throw_sqlite3_errno(ctx, r);
@@ -729,12 +842,21 @@ static JSValue tjs_sqlite3_stmt_run(JSContext *ctx, JSValue this_val, int argc, 
         }
     }
 
+    if (!tjs__begin_c_call(ctx, sqlite3_db_handle(h->stmt))) {
+        return JS_EXCEPTION;
+    }
+
     int r;
 
     while ((r = sqlite3_step(h->stmt)) == SQLITE_ROW) {
     }
 
     r = tjs__stmt_end(h->stmt, r);
+
+    if (!tjs__end_c_call(ctx)) {
+        return JS_EXCEPTION;
+    }
+
     if (r != SQLITE_OK) {
         return tjs_throw_sqlite3_errno(ctx, r);
     }

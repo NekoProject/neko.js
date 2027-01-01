@@ -18,6 +18,17 @@
  * db.close();
  * ```
  *
+ * A query blocks the thread that runs it, so run one that takes long in a `Worker`.
+ * `worker.terminate()` stops the query. SQLite rolls back the statement that it was
+ * running, and the transaction if one is open. Earlier statements stay.
+ *
+ * SQLite can't stop while it waits for a lock (`PRAGMA busy_timeout`) or sorts many
+ * rows. `terminate()` returns after about 20 ms then, and SQLite goes on in the
+ * background until it can stop. It changes nothing in the database any more, unless it
+ * was already writing a commit to the disk. Until it has stopped, the program doesn't
+ * end, the database stays open, and other Workers that this Worker has started go on.
+ * No JS of the Worker itself runs any more.
+ *
  * @module neko:sqlite
  */
 declare module 'neko:sqlite'{

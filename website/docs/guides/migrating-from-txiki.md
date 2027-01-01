@@ -539,6 +539,8 @@ After `self.close()`, only the callback that called it goes on to its end. In tx
 
 If the Worker is in a C function that it has called through FFI, `terminate()` gives it about 20 ms to return. After that, the function goes on in the background, and the program only ends once it has returned. In txiki.js, `terminate()` blocks until then. See [Blocking calls](ffi.md#blocking-calls).
 
+If the Worker is running a query of `neko:sqlite`, `terminate()` stops it, and SQLite rolls back the statement and any open transaction. In txiki.js, `terminate()` blocks until the query has finished, and its changes are kept. If SQLite is waiting for a lock or sorting many rows, it goes on in the background like a C function. See [`neko:sqlite`](/docs/api/neko-sqlite).
+
 As in Node.js, a `MessagePort` with a `message` listener stops keeping the program running once the other port is closed, or the Worker that has it has ended. In txiki.js, it does so until you close that port, too.
 
 As in Node.js, a `MessagePort` only keeps the program running while it has a `message` listener. In txiki.js, a started port does so until you close it, even without one. If you have called `start()` only to keep the program running, add a `message` listener.

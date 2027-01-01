@@ -682,16 +682,13 @@ JSClassDef js_ffi_cif_class = { "FfiCif", .finalizer = js_ffi_cif_finalizer, .gc
 
 /* Returns false, with an exception that JS can't catch, if this worker is being terminated. */
 static bool js_ffi_call_c(JSContext *ctx, ffi_cif *cif, void *func, void *ret, void **args) {
-    TJSRuntime *qrt = TJS_GetRuntime(ctx);
-
-    tjs__set_in_ffi_call(qrt, true);
-    if (!atomic_load(&qrt->terminating)) {
-        ffi_call(cif, func, ret, args);
+    if (!tjs__begin_c_call(ctx, NULL)) {
+        return false;
     }
-    tjs__set_in_ffi_call(qrt, false);
 
-    /* Without the poll, JS goes on for a while. */
-    return !atomic_load(&qrt->terminating) || !JS_PollInterrupts(ctx);
+    ffi_call(cif, func, ret, args);
+
+    return tjs__end_c_call(ctx);
 }
 
 static JSValue js_ffi_cif_call(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
@@ -1379,14 +1376,14 @@ void js_ffi_closure_invoke(ffi_cif *cif, void *ret, void **args, void *userptr) 
     }
 
     TJSRuntime *qrt = TJS_GetRuntime(jscl->ctx);
-    bool in_call = tjs__set_in_ffi_call(qrt, false);
+    bool in_call = tjs__set_in_c_call(qrt, false);
     // C doesn't know about terminate() and may go on calling back.
     if (!atomic_load(&qrt->terminating)) {
         js_ffi_closure_call(jscl, cif, ret, args);
     } else if (cif->rtype->type != FFI_TYPE_VOID) {
         memset(ret, 0, ffi_type_get_sz(cif->rtype));
     }
-    tjs__set_in_ffi_call(qrt, in_call);
+    tjs__set_in_c_call(qrt, in_call);
 }
 
 static void js_ffi_closure_call(js_ffi_closure *jscl, ffi_cif *cif, void *ret, void **args) {

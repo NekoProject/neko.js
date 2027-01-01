@@ -2053,6 +2053,7 @@ declare global {
     *
     * `terminate()` waits until the worker has stopped, but not for a C function
     * called through `neko:ffi` that takes long: it goes on in the background.
+    * It stops a query of `neko:sqlite`, see the description of that module.
     *
     * An uncaught error ends the worker and fires an `ErrorEvent` on this
     * object. Before that, the worker gets an event of its own, and nothing

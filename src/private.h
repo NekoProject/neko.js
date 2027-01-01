@@ -160,10 +160,13 @@ struct TJSRuntime {
     /* Whether the worker's thread may be waiting in the system for a WASI call. It does not
      * see `terminating` there, so the parent thread interrupts the call. */
     atomic_bool in_blocking_op;
-    /* Whether the worker's thread is in a C function that JS called through FFI. False while
-     * that calls back into JS. Nothing can stop a C function, so worker_reap() doesn't wait
-     * for one that takes long. */
-    atomic_bool in_ffi_call;
+    /* Whether the worker's thread is in C code that can take long and that nothing can stop: a
+     * function that JS called through FFI, or SQLite. False while that calls back into JS.
+     * worker_reap() doesn't wait for it if it takes long. */
+    atomic_bool in_c_call;
+    /* The SQLite connection that the C code uses, or NULL. Only set while in_c_call is false. The
+     * parent thread interrupts the query, and only looks at this while in_c_call is true. */
+    struct sqlite3 *c_call_db;
     /* How the worker's thread and its parent agree on who frees this runtime. Both are guarded
      * by worker_lock in worker.c. */
     bool worker_ended;
@@ -406,9 +409,17 @@ void tjs__execute_jobs(JSContext *ctx);
 /* Forward an uncaught error from a worker to its parent so the parent's Worker
  * 'error' handler fires. No-op on the main runtime or if the worker has no pipe. */
 void tjs__worker_post_error(JSContext *ctx, JSValueConst error);
-/* Set in_ffi_call, and return what it was. Look at `terminating` afterwards, not before: see
+/* Set in_c_call, and return what it was. Look at `terminating` afterwards, not before: see
  * worker_wait(). */
-bool tjs__set_in_ffi_call(TJSRuntime *qrt, bool in_call);
+bool tjs__set_in_c_call(TJSRuntime *qrt, bool in_call);
+/* For C code that can take long: call these before and after it. Both return false, with an
+ * exception that JS can't catch, if this worker is being terminated. Leave the code out if the
+ * first one does. No JS may run in between, unless in_c_call is false meanwhile.
+ *
+ * `db` is the SQLite connection whose query to interrupt then, or NULL. Until the second one
+ * returns, nothing may close it. */
+bool tjs__begin_c_call(JSContext *ctx, struct sqlite3 *db);
+bool tjs__end_c_call(JSContext *ctx);
 /* Take the pending exception as an uncaught error: fire an 'error' event for it. JS goes
  * on if a listener cancels that. Otherwise report it to the parent if this is a worker,
  * then stop the runtime, which dumps it to stderr. Runs JS, so callback_depth must be

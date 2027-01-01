@@ -32,6 +32,10 @@
 #endif
 #include <string.h>
 
+#ifdef TJS_HAVE_SQLITE
+#include <sqlite3.h>
+#endif
+
 
 extern const uint8_t tjs__worker_bootstrap[];
 extern const uint32_t tjs__worker_bootstrap_size;
@@ -281,8 +285,8 @@ static void worker_global_init(void) {
     CHECK_EQ(uv_cond_init(&worker_cond), 0);
 }
 
-bool tjs__set_in_ffi_call(TJSRuntime *qrt, bool in_call) {
-    bool before = atomic_exchange(&qrt->in_ffi_call, in_call);
+bool tjs__set_in_c_call(TJSRuntime *qrt, bool in_call) {
+    bool before = atomic_exchange(&qrt->in_c_call, in_call);
 
     /* A callback of the C function has just stopped, and the parent waited for that. */
     if (in_call && atomic_load(&qrt->terminating)) {
@@ -292,6 +296,36 @@ bool tjs__set_in_ffi_call(TJSRuntime *qrt, bool in_call) {
     }
 
     return before;
+}
+
+bool tjs__begin_c_call(JSContext *ctx, struct sqlite3 *db) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+
+    qrt->c_call_db = db;
+    tjs__set_in_c_call(qrt, true);
+
+    if (atomic_load(&qrt->terminating)) {
+        return tjs__end_c_call(ctx);
+    }
+
+    return true;
+}
+
+bool tjs__end_c_call(JSContext *ctx) {
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+
+    tjs__set_in_c_call(qrt, false);
+
+    bool terminating = atomic_load(&qrt->terminating);
+    if (terminating) {
+        /* worker_wait() may just be interrupting the query. */
+        uv_mutex_lock(&worker_lock);
+        uv_mutex_unlock(&worker_lock);
+    }
+    qrt->c_call_db = NULL;
+
+    /* Without the poll, JS goes on for a while. */
+    return !terminating || !JS_PollInterrupts(ctx);
 }
 
 void TJS_WaitForWorkers(void) {
@@ -407,22 +441,22 @@ static void worker_interrupt(TJSWorker *w) {
     }
 }
 
-/* For the C function that a worker is in, in ns. Most return sooner, so that the worker has
- * stopped and closed its files by the time that terminate() returns, as without FFI. */
-#define TJS__FFI_CALL_GRACE (20 * 1000000ull)
+/* For the C code that a worker is in, in ns. Most of it returns sooner, so that the worker has
+ * stopped and closed its files by the time that terminate() returns, as if it ran JS. */
+#define TJS__C_CALL_GRACE (20 * 1000000ull)
 
-/* Wait until the worker's loop has ended. Returns false if its thread is in a C function that
- * takes too long: it frees the runtime itself then, and JS has stopped for good.
+/* Wait until the worker's loop has ended. Returns false if its thread is in C code that takes
+ * too long: it frees the runtime itself then, and JS has stopped for good.
  *
- * That is certain because `terminating` is set before this looks at in_ffi_call, and the
- * worker's thread looks at `terminating` after it has set in_ffi_call. So at least one of them
+ * That is certain because `terminating` is set before this looks at in_c_call, and the
+ * worker's thread looks at `terminating` after it has set in_c_call. So at least one of them
  * notices the other. */
 static bool worker_wait(TJSWorker *w) {
-    uint64_t deadline = uv_hrtime() + TJS__FFI_CALL_GRACE;
+    uint64_t deadline = uv_hrtime() + TJS__C_CALL_GRACE;
 
     uv_mutex_lock(&worker_lock);
     while (!w->wrt->worker_ended) {
-        if (!atomic_load(&w->wrt->in_ffi_call)) {
+        if (!atomic_load(&w->wrt->in_c_call)) {
             uv_cond_wait(&worker_cond, &worker_lock);
             continue;
         }
@@ -432,7 +466,15 @@ static bool worker_wait(TJSWorker *w) {
             workers_detached++;
             break;
         }
-        uv_cond_timedwait(&worker_cond, &worker_lock, deadline - now);
+        uint64_t timeout = deadline - now;
+#ifdef TJS_HAVE_SQLITE
+        if (w->wrt->c_call_db) {
+            /* More than once, because it has no effect on a query that has not started yet. */
+            sqlite3_interrupt(w->wrt->c_call_db);
+            timeout = timeout < 1000000 ? timeout : 1000000;
+        }
+#endif
+        uv_cond_timedwait(&worker_cond, &worker_lock, timeout);
     }
     bool ended = w->wrt->worker_ended;
     uv_mutex_unlock(&worker_lock);
@@ -441,7 +483,7 @@ static bool worker_wait(TJSWorker *w) {
 }
 
 /* Stop the worker (if still running), wait for its thread to finish and free its
- * runtime. If a C function keeps the thread busy, leave both of that to the thread:
+ * runtime. If C code keeps the thread busy, leave both of that to the thread:
  * see worker_wait(). Until then the parent owns the runtime, so this is safe whether
  * the worker is still running or has already stopped itself. */
 static void worker_reap(TJSWorker *w) {
