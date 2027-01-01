@@ -1,0 +1,58 @@
+Convert powers of two to the shortest string that gives the same number, as
+ECMAScript asks for and V8 does: 2**-24 is 5.960464477539063e-8 and not
+5.9604644775390625e-8.
+
+js_dtoa() only tried the nearest number with each count of digits. That is not
+enough for powers of two, because the next double below is closer than the next
+one above. Upstream and bellard/quickjs have the same bug.
+
+diff --git a/dtoa.c b/dtoa.c
+index a89e824..5b44d91 100644
+--- a/dtoa.c
++++ b/dtoa.c
+@@ -1181,7 +1181,7 @@ int js_dtoa(char *buf, double d, int radix, int n_digits, int flags,
+     E = 1 + mul_log2_radix(e - 1, radix);
+     
+     if (fmt == JS_DTOA_FORMAT_FREE) {
+-        int P_max, E0, e1, E_found, P_found;
++        int P_max, P1, E0, e1, E_found, P_found, up;
+         uint64_t m1, mant_found, mant, mant_max1;
+         /* P_max is guarranteed to work by construction */
+         P_max = dtoa_max_digits_table[radix - 2];
+@@ -1189,6 +1189,7 @@ int js_dtoa(char *buf, double d, int radix, int n_digits, int flags,
+         E_found = 0;
+         P_found = 0;
+         mant_found = 0;
++        up = 0;
+         /* find the minimum number of digits by successive tries */
+         P = P_max; /* P_max is guarateed to work */
+         for(;;) {
+@@ -1196,10 +1197,12 @@ int js_dtoa(char *buf, double d, int radix, int n_digits, int flags,
+             mant_max1 = pow_ui(radix, P);
+             /* compute the mantissa in base B */
+             E = E0;
++            P1 = P;
+             for(;;) {
+                 /* XXX: add inexact flag */
+-                mul_pow_round(tmp1, m, e - 53, radix1, radix_shift, P - E, JS_RNDN);
+-                mant = mpb_get_u64(tmp1);
++                mul_pow_round(tmp1, m, e - 53, radix1, radix_shift, P - E,
++                              up ? JS_RNDZ : JS_RNDN);
++                mant = mpb_get_u64(tmp1) + up;
+                 if (mant < mant_max1)
+                     break;
+                 E++; /* at most one iteration is possible */
+@@ -1226,6 +1229,13 @@ int js_dtoa(char *buf, double d, int radix, int n_digits, int flags,
+                 if (P == 1)
+                     break;
+                 P--; /* try lower exponent */
++                up = 0;
++            } else if (m == (uint64_t)1 << 52 && !up) {
++                /* The doubles below a power of two are twice as close as the
++                   ones above it. The nearest mantissa can then be too far
++                   below while the next one above still gives 'd'. */
++                P = P1;
++                up = 1;
+             } else {
+                 break;
+             }

@@ -353,6 +353,10 @@ As in the standard, the name of a mark or measure is always a string: `performan
 
 `performance.getEntriesByName()` uses its second argument, the type: `getEntriesByName('a', 'mark')` returns no measures. txiki.js ignores it.
 
+## Numbers as strings
+
+As in Node.js, a power of two becomes a string with as few digits as possible: `String(2 ** -24)` is `'5.960464477539063e-8'`. In txiki.js it is `'5.9604644775390625e-8'`, and 53 other powers of two have too many digits as well. `JSON.stringify()` and `toExponential()` without an argument change in the same way, and so does `toString()` with another radix, such as `(0.5).toString(3)`. Both strings give the same number, so this only matters if you compare strings, for example with saved output or as the keys of an object.
+
 ## Top-level await
 
 As in Node.js, a program exits with 13 and a warning if it ends while a top-level `await` is still waiting, because the rest of it never ran. txiki.js exits with 0. If such an `await` is there on purpose, call `neko.exit()` instead.
