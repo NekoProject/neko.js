@@ -12,7 +12,7 @@
 //
 // closeFirst: the first connection does not get to neko.serve, but is closed
 // with its first request on the way, or left without an answer, or answered by
-// a function, see closing-quic-server.js for the values.
+// a function, see closing-quic-server.js for the values, and for credit.
 
 import cert from '../fixtures/server-cert.pem' with { type: 'text' };
 import key from '../fixtures/server-key.pem' with { type: 'text' };
@@ -36,7 +36,7 @@ async function inUse(port) {
     }
 }
 
-export async function serveH3ThroughRelay(handler, { closeFirst } = {}) {
+export async function serveH3ThroughRelay(handler, { closeFirst, credit } = {}) {
     const relay = { toServer: 0, holdToClient: false, holdToServer: false, ports: [], overTcp: 0 };
     const front = await neko.listen('udp', '127.0.0.1', 0);
     const { readable, writable, localPort } = await front.opened;
@@ -82,7 +82,7 @@ export async function serveH3ThroughRelay(handler, { closeFirst } = {}) {
             if (closeFirst && !backs.size) {
                 const send = datagram => closed || toClient.write({ data: datagram, remoteAddress, remotePort });
 
-                backs.set(remotePort, { writer: closingQuicServer(closeFirst, send) });
+                backs.set(remotePort, { writer: closingQuicServer(closeFirst, send, credit) });
             } else if (!backs.has(remotePort)) {
                 backs.set(remotePort, connectBack(remoteAddress, remotePort));
             }

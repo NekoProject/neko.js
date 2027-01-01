@@ -8,6 +8,7 @@ import {
     HANDSHAKE, INITIAL, INITIAL_SALT, bytes, certificateVerify, cryptoFrame, expand, extension, fromPem, hmac,
     longHeader, nextSecret, none, open, packetKeys, parseFrames, readVarint, seal, sha256, uint, varint, vec, zeros,
 } from './quic-crypto.js';
+import { Credit } from './quic-credit.js';
 
 const APPLICATION = 4; // not a packet type: these have a short header
 const P256 = { name: 'ECDH', namedCurve: 'P-256' };
@@ -173,10 +174,17 @@ function parseSettings(data) {
  * the client's half of the handshake, so before the client can know whether the server takes its
  * certificate.
  *
+ * With credit: { stream, connection }, each [ first, more ] as in quic-credit.js, the server may only send
+ * as much on the stream of the request, or on the connection, and it throws if the server sends more. What
+ * is given `ahead` for the stream goes in a packet before the request.
+ *
  * head is the header block as it came: neko.serve encodes nothing in it, so the names and values that
  * are not in the static table of QPACK can be found in it.
  */
-export async function requestOverH3(port, { cert, key, request, stall } = {}) {
+export async function requestOverH3(port, { cert, key, request, stall, credit = {} } = {}) {
+    const streamCredit = new Credit(credit.stream);
+    const connectionCredit = new Credit(stall?.by === 'credit' ? [ 1000, 0 ] : credit.connection);
+    const requestStream = request?.stream ?? 0;
     const socket = await neko.connect('udp', '127.0.0.1', port);
     const { readable, writable } = await socket.opened;
     const writer = writable.getWriter();
@@ -200,7 +208,7 @@ export async function requestOverH3(port, { cert, key, request, stall } = {}) {
     };
     const secretNow = async (from, label) => expand(from, label, await sha256(transcript));
 
-    const credit = id => bytes(id, vec(1, varint(id === 4 && stall?.by === 'credit' ? 1000 : 1 << 20)));
+    const parameter = (id, value) => bytes(id, vec(1, varint(value)));
     const hello = message(1, 3, 3, crypto.getRandomValues(new Uint8Array(32)), 0,
         vec(2, 0x13, 0x01 /* TLS_AES_128_GCM_SHA256 */), vec(1, 0), vec(2,
             extension(10, vec(2, uint(2, 0x0017))), // P-256
@@ -208,7 +216,8 @@ export async function requestOverH3(port, { cert, key, request, stall } = {}) {
             extension(16, vec(2, vec(1, 'h3'))),
             extension(43, vec(1, 3, 4)),
             extension(51, vec(2, uint(2, 0x0017), vec(2, share))),
-            extension(57, 0x0f, vec(1, scid), ...[ 4, 5, 6, 7 ].map(credit),
+            extension(57, 0x0f, vec(1, scid), parameter(4, connectionCredit.limit),
+                parameter(5, streamCredit.limit), parameter(6, 1 << 20), parameter(7, 1 << 20),
                 0x08, vec(1, varint(100)), 0x09, vec(1, varint(100)))));
 
     let handshake, clientSecret, serverSecret, requestContext, appKeys, limits;
@@ -254,6 +263,8 @@ export async function requestOverH3(port, { cert, key, request, stall } = {}) {
         }
     }
 
+    const maxStreamData = () => bytes(0x11, varint(requestStream), varint(streamCredit.limit));
+
     async function onMessage(m) {
         if (m[0] === 2 /* ServerHello */) {
             transcript = bytes(transcript, m);
@@ -297,6 +308,11 @@ export async function requestOverH3(port, { cert, key, request, stall } = {}) {
             const frame = cryptoFrame(0, bytes(...flight));
 
             await send(await seal(await packetKeys(clientSecret), longHeader(HANDSHAKE, dcid, scid, frame), 0, frame));
+
+            if (credit.ahead) {
+                streamCredit.limit = credit.ahead;
+                await sendFrames(maxStreamData());
+            }
 
             for (const packet of request?.before?.({ ...limits }) ?? []) {
                 await sendFrames(packet);
@@ -374,10 +390,17 @@ export async function requestOverH3(port, { cert, key, request, stall } = {}) {
     }
 
     const streams = new Map();
-    const requestStream = request?.stream ?? 0;
     let stalled;
     let ended = false;
     let reset;
+
+    function use(id, size) {
+        connectionCredit.use(size);
+
+        if (id === requestStream) {
+            streamCredit.use(size);
+        }
+    }
 
     // Keeps the data of a STREAM frame. Returns whether the stream has ended.
     function onStream(type, id, data, offset) {
@@ -389,7 +412,10 @@ export async function requestOverH3(port, { cert, key, request, stall } = {}) {
             throw new Error('the packets of the server came out of order');
         }
 
-        stream.data = bytes(stream.data, data.slice(stream.data.length - offset));
+        const more = data.slice(stream.data.length - offset);
+
+        stream.data = bytes(stream.data, more);
+        use(id, more.length);
 
         if (type & 0x01) {
             stream.size = offset + data.length;
@@ -436,18 +462,6 @@ export async function requestOverH3(port, { cert, key, request, stall } = {}) {
 
                 const { pn, frames } = await open(readKeys[type], packet, pnPos);
 
-                if (type === APPLICATION && stall?.by !== 'ack') {
-                    // Or the server stops after the first few packets of a long answer.
-                    const ack = bytes(0x02, varint(pn), 0, 0, varint(pn) /* and all before */);
-
-                    // a stalled client may have closed the socket meanwhile
-                    await sendFrames(ack).catch(e => {
-                        if (!stalled) {
-                            throw e;
-                        }
-                    });
-                }
-
                 for (const [ frame, first, body, offset ] of parseFrames(frames)) {
                     if (frame === 0x06) {
                         await onCrypto(type, first, body);
@@ -457,12 +471,20 @@ export async function requestOverH3(port, { cert, key, request, stall } = {}) {
                         throw new Error(`the server closed the connection with error ${first}`);
                     } else if (frame === 0x04 && first === requestStream) {
                         reset = body;
+                        use(requestStream, offset - (streams.get(requestStream)?.data.length ?? 0)); // its final size
+                    } else if (frame === 0x14) {
+                        connectionCredit.blocked();
+                    } else if (frame === 0x15 && first === requestStream) {
+                        streamCredit.blocked();
+                    } else if (frame === 0x15 && first % 4 === 0 && !request?.halfPosts && !stall) {
+                        // To a client that is an error, as it has not opened the stream (RFC 9000 §19.13).
+                        throw new Error(`the server is blocked on stream ${first}, which the client has not opened`);
                     } else if (frame === 0x10 || frame === 0x12) {
                         const limit = frame === 0x10 ? 'data' : 'streams';
 
                         limits[limit] = Math.max(limits[limit], first);
                         await sendRequest();
-                    } else if (stall && frame >= 0x08 && first === requestStream) {
+                    } else if (stall && frame >= 0x08 && frame <= 0x0f && first === requestStream) {
                         stalled ??= setTimeout(async () => {
                             for (const packet of getPackets(stall.requests)) {
                                 await sendFrames(packet);
@@ -470,9 +492,23 @@ export async function requestOverH3(port, { cert, key, request, stall } = {}) {
 
                             socket.close();
                         }, 200);
-                    } else if (frame >= 0x08 && onStream(frame, first, body, offset) && first === requestStream) {
+                    } else if (frame >= 0x08 && frame <= 0x0f && onStream(frame, first, body, offset) && first === requestStream) {
                         ended = true;
                     }
+                }
+
+                if (type === APPLICATION && stall?.by !== 'ack') {
+                    // Or the server stops after the first few packets of a long answer.
+                    const ack = bytes(0x02, varint(pn), 0, 0, varint(pn) /* and all before */);
+
+                    // a stalled client may have closed the socket meanwhile
+                    await sendFrames(bytes(ack,
+                        connectionCredit.raise() ? bytes(0x10 /* MAX_DATA */, varint(connectionCredit.limit)) : none,
+                        streamCredit.raise() ? maxStreamData() : none)).catch(e => {
+                        if (!stalled) {
+                            throw e;
+                        }
+                    });
                 }
 
                 const result = (ended || reset !== undefined) && answer(reset);

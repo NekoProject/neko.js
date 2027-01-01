@@ -19,6 +19,10 @@
 // The client gets credit to send 16 MiB, so that with 'never' it is QUIC's
 // congestion window that holds an upload back.
 //
+// With credit: { stream, connection }, each [ first, more ] as in quic-credit.js, it
+// gets only as much on the stream of a request, or on the connection, and the test
+// fails if the client sends more.
+//
 // send(data) sends a datagram to the client; write({ data }) takes one from it.
 
 import cert from '../fixtures/server-cert.pem' with { type: 'text' };
@@ -28,6 +32,7 @@ import {
     HANDSHAKE, INITIAL, INITIAL_SALT, bytes, certificateVerify, cryptoFrame, expand, extension, fromPem, hmac,
     longHeader, nextSecret, none, open, packetKeys, parseFrames, readVarint, seal, sha256, uint, varint, vec, zeros,
 } from './quic-crypto.js';
+import { Credit } from './quic-credit.js';
 
 const GROUPS = { 0x0017: { name: 'ECDH', namedCurve: 'P-256' }, 0x001d: { name: 'X25519' } };
 const CONNECTION_CLOSE = new Uint8Array([ 0x1c, 1 /* INTERNAL_ERROR */, 0, 0 ]);
@@ -143,11 +148,14 @@ function ackFrame([ [ first, last ], ...others ]) {
     }));
 }
 
-export function closingQuicServer(level, send) {
+export function closingQuicServer(level, send, credit = {}) {
     const received = []; // pieces of the ClientHello
     const scid = crypto.getRandomValues(new Uint8Array(8));
     const requests = new Map(); // the pieces of each by its stream, null once it is answered
     const packets = []; // the numbers of the client's 1-RTT packets, see addToRanges()
+    const connectionCredit = new Credit(credit.connection);
+    const streamCredits = new Map();
+    const taken = new Map(); // how much of each stream has come
     let close, clientKeys, write;
 
     async function answer({ dcid, scid: clientId, pn, secret, pieces }) {
@@ -184,11 +192,12 @@ export function closingQuicServer(level, send) {
         const serverSecret = await secretNow(handshake, 's hs traffic');
 
         const parameter = (id, value) => bytes(id, vec(1, value));
-        const credit = varint(1 << 24);
+        const limit = (id, value) => parameter(id, varint(value));
         const flight = [
             message(8, vec(2, extension(16, vec(2, vec(1, 'h3'))), extension(57,
                 parameter(0x00, dcid), parameter(0x0f, scid),
-                parameter(0x04, credit), parameter(0x05, credit), parameter(0x06, credit), parameter(0x07, credit),
+                limit(0x04, connectionCredit.limit), limit(0x05, 1 << 24),
+                limit(0x06, new Credit(credit.stream).limit), limit(0x07, 1 << 24),
                 parameter(0x08, varint(typeof level === 'function' ? 1 << 24 : 100)), parameter(0x09, varint(100))))),
             message(11, vec(1), vec(3, vec(3, fromPem(cert)), vec(2))),
         ];
@@ -224,6 +233,9 @@ export function closingQuicServer(level, send) {
         write = async (...streams) => send(await seal(appKeys, bytes(0x41, clientId), written++, bytes(
             0x1e /* HANDSHAKE_DONE */,
             write.acknowledges ? ackFrame(packets.slice(0, 8)) : none, // the rest would only be sent again
+            connectionCredit.raise() ? bytes(0x10 /* MAX_DATA */, varint(connectionCredit.limit)) : none,
+            ...[ ...streamCredits ].filter(([ , credit ]) => credit.raise()).map(([ id, { limit } ]) =>
+                bytes(0x11 /* MAX_STREAM_DATA */, varint(id), varint(limit))),
             ...streams.map(s => {
                 if (s instanceof Uint8Array) {
                     return s;
@@ -236,14 +248,37 @@ export function closingQuicServer(level, send) {
         write.acknowledges = true;
     }
 
+    const creditOf = id => streamCredits.getOrInsertComputed(id, () => new Credit(credit.stream));
+
+    function take(id, end) {
+        const before = taken.get(id) ?? 0;
+        const more = Math.max(0, end - before);
+
+        taken.set(id, before + more);
+        connectionCredit.use(more);
+
+        if (credit.stream && id % 4 === 0) { // else there is nothing to raise, and may be thousands of streams
+            creditOf(id).use(more);
+        }
+    }
+
     async function answerRequests(packet) {
         const { pn, frames } = await open(clientKeys, packet, 1 + scid.length);
-        let hasStreams = false;
+        let elicits = false; // an acknowledgment
 
         addToRanges(packets, pn);
 
         for (const [ type, id, data, offset ] of parseFrames(frames)) {
-            hasStreams ||= type >= 0x08 && type <= 0x0f;
+            if (type >= 0x08 && type <= 0x0f) {
+                elicits = true;
+                take(id, offset + data.length);
+            } else if (type === 0x14) {
+                elicits = true;
+                connectionCredit.blocked();
+            } else if (type === 0x15) {
+                elicits = true;
+                creditOf(id).blocked();
+            }
 
             // the other streams are the client's control streams
             if (type < 0x08 || type > 0x0f || id % 4 !== 0 || requests.get(id) === null) {
@@ -279,7 +314,7 @@ export function closingQuicServer(level, send) {
         }
 
         // not for a packet that only acknowledges ours, that would never end
-        if (hasStreams && write.acknowledges) {
+        if (elicits && write.acknowledges) {
             await write();
         }
     }
