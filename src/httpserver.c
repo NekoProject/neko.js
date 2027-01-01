@@ -593,13 +593,21 @@ static void tjs_http_invoke_handler(TJSHttpServer *s, TJSHttpRequest *req) {
  * clears the stream's timeout and, on a mux stream, keeps the connection
  * immortal while the stream is open.
  *
- * Only once the request body is complete: lws_http_mark_sse() detaches the
- * request headers (we copied them already) and lws then closes an h1 SSE
- * connection on any further rx, which would cut a chunked request body that
- * is still streaming in.
+ * lws_http_mark_sse() is not for HTTP/1.x: lws then closes the connection when
+ * anything comes in on it, but that is the client's next request, sent early.
+ * Like that function, give the buffer of the headers back (we copied them
+ * already), or each open stream would hold one.
+ *
+ * Only once the request body is complete: lws needs the buffer while it reads
+ * an HTTP/1.x body, and would take a new one, with a timeout of its own.
  */
 static void tjs_http_mark_stream_idle_ok(TJSHttpRequest *req) {
-    lws_http_mark_sse(req->wsi);
+    if (tjs_http_is_mux(req->wsi)) {
+        lws_http_mark_sse(req->wsi);
+    } else {
+        lws_http_headers_detach(req->wsi);
+        lws_set_timeout(req->wsi, NO_PENDING_TIMEOUT, 0);
+    }
 }
 
 /*
@@ -610,9 +618,9 @@ static void tjs_http_mark_stream_idle_ok(TJSHttpRequest *req) {
  * arrive" and only h1 clears it at body completion, so a bodyless request and
  * every h2/h3 stream would otherwise be cut mid-handler.
  *
- * Once the response has started, lws's response watchdog (and, for a
- * streaming response, the SSE mark) owns the stream and must not be cleared
- * here. Request-receive timeouts stay armed: this runs only when both
+ * Once the response has started, lws's response watchdog (or, for a streaming
+ * response, tjs_http_mark_stream_idle_ok()) owns the stream and must not be
+ * cleared here. Request-receive timeouts stay armed: this runs only when both
  * body_complete and dispatched are set, so a body that is still arriving, or
  * a handler that has not run yet, keeps its timeout.
  *
