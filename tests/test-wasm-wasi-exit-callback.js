@@ -1,5 +1,5 @@
 // start() returns the exit code also when JS functions are between `_start` and proc_exit(), as
-// long as they pass the error on (NJS-541).
+// long as they pass the error on (NJS-541). proc_exit() itself can be one of them (NJS-506).
 
 import assert from 'neko:assert';
 import { WASI } from 'neko:wasi';
@@ -49,6 +49,17 @@ const ways = {
 for (const [ way, callback ] of Object.entries(ways)) {
     assert.eq(start(callback), 3, way);
 }
+
+{
+    const wasi = newWasi();
+    const wasi_snapshot_preview1 = { proc_exit: code => wasi.wasiImport.proc_exit(code) };
+    const env = { callback() {} };
+    const module = newExiting({ exitName: '_start' });
+
+    assert.eq(wasi.start(new WebAssembly.Instance(module, { wasi_snapshot_preview1, env })), 3, 'a wrapped proc_exit()');
+}
+
+assert.eq(start((_, wasi) => wasi.wasiImport.proc_exit(4)), 4, 'proc_exit() called by JS');
 
 const other = new RangeError('other');
 

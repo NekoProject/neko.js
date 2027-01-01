@@ -43,7 +43,8 @@ declare module 'neko:wasi' {
         /**
          * By default, when the WASI application calls `proc_exit()`,
          * {@link WASI.start} returns the exit code rather than terminating the
-         * process. If you called another function of the module, that throws a
+         * process. If you called another function of the module, or `proc_exit()`
+         * on {@link WASI.wasiImport} yourself, that throws a
          * `WebAssembly.RuntimeError`.
          *
          * Set to `false` to make the process exit with that code instead, as
@@ -92,8 +93,30 @@ declare module 'neko:wasi' {
          * If the module imports a function that is not there, its instantiation throws a
          * `LinkError`.
          *
-         * Only WebAssembly instances can call these functions, and an instance can only use
-         * those of one `WASI` object. Any other call throws an `Error`.
+         * You can also call the functions yourself, for example to log what the module does:
+         *
+         * ```js
+         * const { fd_write } = wasi.wasiImport;
+         *
+         * wasiImport.fd_write = (...args) => {
+         *     const error = fd_write(...args);
+         *
+         *     console.error('fd_write', args, error);
+         *
+         *     return error;
+         * };
+         * ```
+         *
+         * A call from JS uses the memory of the instance that you passed to {@link WASI.start}
+         * or {@link WASI.initialize}. Before that, it throws an `Error`. An i64 parameter takes
+         * a `BigInt`, any other one an integer. With arguments of another number or type, the
+         * function does nothing and returns 28 (`EINVAL`). An address outside of the memory
+         * throws a `WebAssembly.RuntimeError`.
+         *
+         * With `returnOnExit: true`, `proc_exit()` throws a `WebAssembly.RuntimeError`. A
+         * function around it must not catch that. Otherwise the module goes on, and `start()`
+         * does not return the exit code. With `returnOnExit: false`, `proc_exit()` ends the
+         * process or the Worker.
          */
         readonly wasiImport: Record<string, Function>;
 
@@ -111,15 +134,18 @@ declare module 'neko:wasi' {
          * return). When `returnOnExit` is `false`, the process is terminated
          * with that code and this function does not return.
          *
-         * If `_start` calls a JS function that calls the module again,
-         * `proc_exit()` throws a `WebAssembly.RuntimeError` there. Let it pass,
-         * and this function returns the exit code. If you catch it, the module
-         * goes on after the call of your function.
+         * If `_start` calls a JS function that calls the module again, or
+         * `proc_exit()` on {@link WASI.wasiImport}, `proc_exit()` throws a
+         * `WebAssembly.RuntimeError` there. Let it pass, and this function
+         * returns the exit code. If you catch it, the module goes on after the
+         * call of your function.
          *
          * Throws a `WebAssembly.RuntimeError` if the module traps. Throws a
          * `TypeError` if the module has no `_start`, also exports `_initialize`,
          * or does not export its memory as `memory`. Throws an `Error` if the
-         * instance uses functions of another `WASI` object.
+         * instance only uses functions of other `WASI` objects. Throws a
+         * `WebAssembly.LinkError` if the options cannot be used, for example
+         * because a directory in `preopens` does not exist.
          */
         start(instance: WebAssembly.Instance): number;
 
@@ -129,8 +155,10 @@ declare module 'neko:wasi' {
          * call it before any other export.
          *
          * Throws a `TypeError` if the module exports `_start`, or does not export its
-         * memory as `memory`. Throws an `Error` if the instance uses functions of another
-         * `WASI` object. A `WASI` object can start or initialize only one instance.
+         * memory as `memory`. Throws an `Error` if the instance only uses functions of other
+         * `WASI` objects. Throws a `WebAssembly.LinkError` if the options cannot be used, for
+         * example because a directory in `preopens` does not exist. A `WASI` object can start
+         * or initialize only one instance.
          */
         initialize(instance: WebAssembly.Instance): void;
     }

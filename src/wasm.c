@@ -1556,6 +1556,11 @@ static void tjs__wasi_proc_exit(wasm_exec_env_t exec_env, uint32_t code) {
     wasm_runtime_set_exception(inst->module_inst, "interrupted");
 }
 
+/* What implements a WASI function, for which WAMR has `func`. */
+static void *tjs__wasi_native(const char *name, void *func) {
+    return strcmp(name, "proc_exit") == 0 ? (void *) tjs__wasi_proc_exit : func;
+}
+
 /* What JS sees as the value that WAMR passes to an imported function. */
 static JSValue tjs__wasm_import_arg_to_js(JSContext *ctx, uint8_t type, uint64_t arg) {
     switch (type) {
@@ -2199,6 +2204,27 @@ static JSValue tjs_wasm_moduleimports(JSContext *ctx, JSValue this_val, int argc
     return imports;
 }
 
+/* Link an imported function to the one of WASI with this name, if the module declares the type
+ * that WAMR has for it. Both versions of WASI have the same functions there. */
+static bool tjs__wasi_link_function(WASMFunctionImport *import, const char *name) {
+    /* WAMR doesn't notice additional results. */
+    if (import->func_type->result_count > 1) {
+        return false;
+    }
+
+    void *func = wasm_native_resolve_symbol("wasi_snapshot_preview1",
+                                            name,
+                                            import->func_type,
+                                            &import->signature,
+                                            &import->attachment,
+                                            &import->call_conv_raw);
+    if (!func) {
+        return false;
+    }
+    import->func_ptr_linked = tjs__wasi_native(name, func);
+    return true;
+}
+
 /* Link each imported function to the JS function for it, or to the one of WASI that JS names.
  * By position and not by name: a module can import the same name twice with different types,
  * and must not get WASI for the one that doesn't fit the JS function. */
@@ -2206,6 +2232,7 @@ static bool tjs__wasm_link_functions(JSContext *ctx,
                                      TJSWasmModule *m,
                                      TJSWasmInstance *inst,
                                      JSValue funcs,
+                                     JSValue wasi_names,
                                      bool has_wasi) {
     WASMModule *module = (WASMModule *) m->module;
     uint32_t n = module->import_function_count;
@@ -2224,13 +2251,32 @@ static bool tjs__wasm_link_functions(JSContext *ctx,
         WASMFunctionImport *import = &inst->func_imports[j];
         *import = module->import_functions[j].u.function;
 
+        inst->import_funcs[j] = JS_UNDEFINED;
+        inst->import_func_count++;
+
+        JSValue js_name = JS_GetPropertyUint32(ctx, wasi_names, j);
+        if (JS_IsException(js_name)) {
+            return false;
+        }
+        if (has_wasi && JS_IsString(js_name)) {
+            const char *name = JS_ToCString(ctx, js_name);
+            JS_FreeValue(ctx, js_name);
+            if (!name) {
+                return false;
+            }
+            bool is_linked = tjs__wasi_link_function(import, name);
+            JS_FreeCString(ctx, name);
+            if (is_linked) {
+                continue;
+            }
+        } else {
+            JS_FreeValue(ctx, js_name);
+        }
+
         JSValue func = JS_GetPropertyUint32(ctx, funcs, j);
         if (JS_IsException(func)) {
             return false;
         }
-        inst->import_funcs[j] = JS_UNDEFINED;
-        inst->import_func_count++;
-
         if (JS_IsFunction(ctx, func)) {
             inst->import_funcs[j] = func;
             import->func_ptr_linked = tjs__wasm_has_type(import->func_type, VALUE_TYPE_V128)
@@ -2239,28 +2285,6 @@ static bool tjs__wasm_link_functions(JSContext *ctx,
             import->signature = NULL;
             import->attachment = import;
             import->call_conv_raw = true;
-        } else if (has_wasi && JS_IsString(func)) {
-            const char *name = JS_ToCString(ctx, func);
-            JS_FreeValue(ctx, func);
-            if (!name) {
-                return false;
-            }
-            /* Both versions of WASI have the same functions in WAMR. One that the module
-             * declares with another type stays unlinked, and a call to it traps: Node.js
-             * creates such an instance, too. WAMR doesn't notice additional results. */
-            import->func_ptr_linked = NULL;
-            if (import->func_type->result_count <= 1) {
-                import->func_ptr_linked = wasm_native_resolve_symbol("wasi_snapshot_preview1",
-                                                                     name,
-                                                                     import->func_type,
-                                                                     &import->signature,
-                                                                     &import->attachment,
-                                                                     &import->call_conv_raw);
-                if (import->func_ptr_linked && strcmp(name, "proc_exit") == 0) {
-                    import->func_ptr_linked = tjs__wasi_proc_exit;
-                }
-            }
-            JS_FreeCString(ctx, name);
         } else {
             JS_FreeValue(ctx, func);
             char msg[TJS__WASM_ERROR_BUF_SIZE];
@@ -2630,10 +2654,9 @@ static bool tjs__wasm_is_segment_trap(const char *error) {
 }
 
 /*
- * buildInstance(module, funcs, globals, memory, tables, wasiOptions, wrappers)
+ * buildInstance(module, funcs, globals, memory, tables, wasiOptions, wrappers, wasiNames)
  *
- * funcs has the JS function for each function import, by position, or a string for one of
- * WASI: its name in getWasiFunctionNames().
+ * funcs has the JS function for each function import, by position.
  *
  * globals has an entry for each global import, by position:
  *  - a native Global of exactly the declared type: shared if it's mutable, copied if not;
@@ -2648,6 +2671,10 @@ static bool tjs__wasm_is_segment_trap(const char *error) {
  *
  * wrappers has the function again for each function import that belongs to another
  * instance, by position.
+ *
+ * wasiNames has the name in getWasiFunctionNames() for each function import that is a function
+ * of the WASI object with these options, by position. If the module declares another type for
+ * it, the instance gets the JS function.
  */
 static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const TJSWasiOptions *wasi, JSValue *argv) {
     JSValue obj = tjs_new_wasm_instance(ctx);
@@ -2663,9 +2690,10 @@ static JSValue tjs__wasm_build_instance(JSContext *ctx, TJSWasmModule *m, const 
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     uint32_t stack_size = qrt->wasm_ctx.stack_size;
 
-    if (!tjs__wasm_link_functions(ctx, m, i, argv[1], wasi->is_given) || !tjs__wasm_link_globals(ctx, m, i, argv[2]) ||
-        !tjs__wasm_init_memory(ctx, m, i, argv[3]) || !tjs__wasm_init_tables(ctx, m, i, argv[4]) ||
-        !tjs__wasm_register_instance(ctx, m, i) || !tjs__wasm_init_func_wrappers(ctx, i, argv[6])) {
+    if (!tjs__wasm_link_functions(ctx, m, i, argv[1], argv[7], wasi->is_given) ||
+        !tjs__wasm_link_globals(ctx, m, i, argv[2]) || !tjs__wasm_init_memory(ctx, m, i, argv[3]) ||
+        !tjs__wasm_init_tables(ctx, m, i, argv[4]) || !tjs__wasm_register_instance(ctx, m, i) ||
+        !tjs__wasm_init_func_wrappers(ctx, i, argv[6])) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
@@ -3615,6 +3643,106 @@ static JSValue tjs_wasm_callfuncbyindex(JSContext *ctx, JSValue this_val, int ar
     return tjs__call_wasm_func_inst(ctx, i, func, argc - 2, argv + 2);
 }
 
+/* No WASI function has more. */
+#define TJS__WASI_MAX_PARAMS 16
+
+/* A call of a WASI function in the form that WAMR takes. */
+typedef struct {
+    union {
+        WASMFuncType type;
+        uint8_t storage[sizeof(WASMFuncType) + TJS__WASI_MAX_PARAMS];
+    } u;
+    uint32_t cells[2 * TJS__WASI_MAX_PARAMS];
+} TJSWasiCall;
+
+/* Convert the arguments of a call to the types in the signature of the function, such as
+ * "(i*~I)i". Returns false if one of them has another type or their number is different. Runs no
+ * JS code. */
+static bool tjs__wasi_call_init(JSContext *ctx, const char *signature, int argc, JSValue *argv, TJSWasiCall *call) {
+    WASMFuncType *type = &call->u.type;
+    uint32_t *cell = call->cells;
+    const char *p = signature + 1;
+
+    memset(call, 0, sizeof(*call));
+    for (; *p != ')'; p++) {
+        CHECK(type->param_count < TJS__WASI_MAX_PARAMS);
+        if (type->param_count == argc) {
+            return false;
+        }
+        JSValue arg = argv[type->param_count];
+        if (*p == 'I') {
+            int64_t i64;
+            if (!JS_IsBigInt(arg) || JS_ToBigInt64(ctx, &i64, arg)) {
+                return false;
+            }
+            PUT_I64_TO_ADDR(cell, i64);
+            cell += 2;
+            type->types[type->param_count++] = VALUE_TYPE_I64;
+        } else {
+            double f64;
+            /* An i32 from a module is negative from 2 ** 31 on. */
+            if (!JS_IsNumber(arg) || JS_ToFloat64(ctx, &f64, arg) || !(f64 >= INT32_MIN && f64 <= UINT32_MAX) ||
+                f64 != (double) (int64_t) f64) {
+                return false;
+            }
+            *cell++ = (uint32_t) (int64_t) f64;
+            type->types[type->param_count++] = VALUE_TYPE_I32;
+        }
+    }
+    type->param_cell_num = cell - call->cells;
+    if (p[1] != '\0') {
+        type->types[type->param_count] = VALUE_TYPE_I32;
+        type->result_count = type->ret_cell_num = 1;
+    }
+    return type->param_count == argc;
+}
+
+/* callWasiFunction(instance, index, ...args): call a function of getWasiFunctionNames() as if
+ * code of the instance did, so with its memory and its WASI options. As in Node.js, the result
+ * is EINVAL for arguments of other types, and the instance only matters after that. */
+static JSValue tjs_wasm_callwasifunction(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
+    NativeSymbol *symbols;
+    uint32_t n = get_libc_wasi_export_apis(&symbols);
+    uint32_t idx;
+    if (JS_ToUint32(ctx, &idx, argv[1])) {
+        return JS_EXCEPTION;
+    }
+    CHECK(idx < n);
+    const NativeSymbol *symbol = &symbols[idx];
+
+    TJSWasiCall call;
+    if (!tjs__wasi_call_init(ctx, symbol->signature, argc - 2, argv + 2, &call)) {
+        return JS_NewInt32(ctx, __WASI_EINVAL);
+    }
+
+    if (JS_IsUndefined(argv[0])) {
+        return JS_ThrowPlainError(ctx, "wasi.start() or wasi.initialize() has not been called");
+    }
+    TJSWasmInstance *i = tjs_wasm_instance_get(ctx, argv[0]);
+    if (!i) {
+        return JS_EXCEPTION;
+    }
+
+    WASMModuleInstance *previous = tjs__wasm_enter(ctx, i);
+    uint32_t result[2] = { 0 };
+    wasm_exec_env_set_thread_info(i->exec_env);
+    bool ok = wasm_runtime_detect_native_stack_overflow(i->exec_env) &&
+              wasm_runtime_invoke_native(i->exec_env,
+                                         tjs__wasi_native(symbol->symbol, symbol->func_ptr),
+                                         &call.u.type,
+                                         symbol->signature,
+                                         symbol->attachment,
+                                         call.cells,
+                                         call.u.type.param_cell_num,
+                                         result);
+    tjs__wasm_leave(ctx, i, previous);
+
+    if (!ok) {
+        return tjs__wasm_throw(ctx, i, "call failed");
+    }
+    return call.u.type.result_count == 0 ? JS_UNDEFINED : JS_NewUint32(ctx, result[0]);
+}
+
 /* getWasiFunctionNames(): what buildInstance can link. */
 static JSValue tjs_wasm_getwasifunctionnames(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     NativeSymbol *symbols;
@@ -3683,8 +3811,9 @@ static JSValue tjs_wasm_setfuncreffuncs(JSContext *ctx, JSValue this_val, int ar
 }
 
 static const JSCFunctionListEntry tjs_wasm_funcs[] = {
-    TJS_CFUNC_DEF("buildInstance", 7, tjs_wasm_buildinstance),
+    TJS_CFUNC_DEF("buildInstance", 8, tjs_wasm_buildinstance),
     TJS_CFUNC_DEF("callFuncByIndex", 3, tjs_wasm_callfuncbyindex),
+    TJS_CFUNC_DEF("callWasiFunction", 2, tjs_wasm_callwasifunction),
     TJS_CFUNC_DEF("copyModule", 1, tjs_wasm_copymodule),
     TJS_CFUNC_DEF("getFuncIndex", 2, tjs_wasm_getfuncindex),
     TJS_CFUNC_DEF("getFuncWrapper", 2, tjs_wasm_getfuncwrapper),

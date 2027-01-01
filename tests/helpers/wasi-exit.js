@@ -7,8 +7,8 @@ const [ way, returnOnExit ] = neko.args.slice(3);
 const wasi = new WASI({ version: 'wasi_snapshot_preview1', returnOnExit: returnOnExit === 'true' });
 let instance;
 
-function instantiate(options, callback = () => {}) {
-    instance = new WebAssembly.Instance(newExiting(options), { ...wasi.getImportObject(), env: { callback } });
+function instantiate(options, callback = () => {}, wasi_snapshot_preview1 = wasi.wasiImport) {
+    instance = new WebAssembly.Instance(newExiting(options), { wasi_snapshot_preview1, env: { callback } });
 
     return instance.exports;
 }
@@ -29,6 +29,16 @@ const ways = {
     'start callback': () => {
         instantiate({ callName: '_start' }, () => instance.exports.exit());
         wasi.start(instance);
+    },
+    'from JS': () => {
+        instantiate();
+        wasi.initialize(instance);
+        wasi.wasiImport.proc_exit(3);
+    },
+    'wrapped': () => {
+        instantiate({}, undefined, { proc_exit: code => wasi.wasiImport.proc_exit(code) });
+        wasi.initialize(instance);
+        instance.exports.exit();
     },
     // Without JS between the two instances. The caller has no WASI itself.
     'other instance': () => new WebAssembly.Instance(newCaller('call'), { env: instantiate() }).exports.call(),

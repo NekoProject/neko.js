@@ -1,10 +1,12 @@
-// A module that declares a WASI function with another type can be instantiated, as in Node.js,
-// but does not get the function (NJS-431).
+// A module that declares a WASI function with another type can be instantiated, as in Node.js
+// (NJS-431). A call of it does the same as one from JS with these arguments (NJS-506).
 
 import assert from 'neko:assert';
 import { WASI } from 'neko:wasi';
 
-const { Instance, RuntimeError } = WebAssembly;
+import { newForwarding } from './helpers/wasi-forwarding-module.js';
+
+const { Instance } = WebAssembly;
 
 // (module (import "wasi_snapshot_preview1" "sched_yield" (func $param (param i32) (result i32)))
 //         (import "wasi_snapshot_preview1" "sched_yield" (func $noResult))
@@ -35,9 +37,22 @@ const module = new WebAssembly.Module(new Uint8Array([
 ]));
 
 const wasi = new WASI({ version: 'wasi_snapshot_preview1' });
-const { param, noResult, results, right } = new Instance(module, wasi.getImportObject()).exports;
+const instance = new Instance(module, wasi.getImportObject());
+const { param, noResult, results, right } = instance.exports;
 
-for (const fn of [ param, noResult, results ]) {
-    assert.throws(fn, RuntimeError);
-    assert.eq(right(), 0, 'the instance still works');
+assert.throws(noResult, /has not been called/);
+wasi.initialize(instance);
+
+assert.eq(param(), 28, 'EINVAL');
+assert.eq(noResult(), undefined);
+assert.throws(results, TypeError, 'the function does not return two results');
+assert.eq(right(), 0, 'the instance still works');
+
+{
+    const wasi = new WASI({ version: 'wasi_snapshot_preview1' });
+    const instance = new Instance(newForwarding({ fd_close: 'e:i' }), wasi.getImportObject());
+
+    wasi.initialize(instance);
+    assert.eq(instance.exports.fd_close({}), 28, 'an externref for an i32');
+    assert.eq(instance.exports.fd_close(77), 8, 'EBADF: the function sees the value');
 }

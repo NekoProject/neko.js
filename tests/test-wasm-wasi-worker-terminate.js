@@ -21,7 +21,7 @@ try {
     await neko.writeFile(path.join(dir, 'file'), '');
 
     // WAMR has no poll_oneoff on Windows, there are no FIFOs, and stdout is not a socket.
-    const calls = [ 'read', 'write', 'late', 'close' ];
+    const calls = [ 'read', 'write', 'late', 'close', 'js' ];
 
     if (!isWindows) {
         const mkfifo = neko.spawn([ 'mkfifo', path.join(dir, 'fifo') ]);

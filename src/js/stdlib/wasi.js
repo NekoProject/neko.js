@@ -24,18 +24,10 @@ function validateFd(value, name) {
     return value;
 }
 
-// Stands for a function that WAMR implements, which needs the instance that calls it.
-function newWasiFunction(name) {
-    return {
-        [name]() {
-            throw new Error(`${name}() can only be called by a WebAssembly instance ` +
-                'that has all its WASI functions from the same WASI object');
-        }
-    }[name];
-}
-
 export class WASI {
     #started = false;
+    // Has the memory, the options and the open files for the functions that JS calls.
+    #nativeInstance;
     #options;
     #version;
     #wasiImport = {};
@@ -80,8 +72,11 @@ export class WASI {
             returnOnExit
         };
 
-        for (const name of functionNames) {
-            const fn = newWasiFunction(name);
+        for (let index = 0; index < functionNames.length; index++) {
+            const name = functionNames[index];
+            const fn = {
+                [name]: (...args) => core.callWasiFunction(this.#nativeInstance, index, args)
+            }[name];
 
             core.wasiFunctions.set(fn, { options: this.#options, name });
             this.#wasiImport[name] = fn;
@@ -96,12 +91,12 @@ export class WASI {
         return { [this.#version]: this.#wasiImport };
     }
 
-    // Throws if start() and initialize() cannot run this one.
-    #checkInstance(instance) {
+    // Lets JS call the functions. Throws if start() and initialize() cannot run this instance.
+    #bind(instance) {
         const found = core.getWasmInstance(instance);
 
         // As in Node.js, one without any WASI function needs nothing from us.
-        if (!found || (found.wasiOptions && found.wasiOptions !== this.#options)) {
+        if (!found || (found.wasiOptions.length > 0 && !found.wasiOptions.includes(this.#options))) {
             throw new Error('WASI was not bound to this instance; ' +
                 'pass wasi.getImportObject() or wasi.wasiImport to WebAssembly.Instance');
         }
@@ -110,6 +105,12 @@ export class WASI {
         if (!(instance.exports.memory instanceof WebAssembly.Memory)) {
             throw new TypeError('WASI module does not export a memory with the name "memory"');
         }
+
+        // The functions that WAMR has linked and those that JS calls have to share their files.
+        this.#nativeInstance = found.wasiOptions[0] === this.#options
+            ? found.instance
+            : core.newWasiInstance(found.instance, this.#options);
+        this.#started = true;
     }
 
     start(instance) {
@@ -127,8 +128,7 @@ export class WASI {
             throw new TypeError('WASI module exports both _start and _initialize');
         }
 
-        this.#checkInstance(instance);
-        this.#started = true;
+        this.#bind(instance);
 
         let code = 0;
 
@@ -164,8 +164,7 @@ export class WASI {
             throw new TypeError('WASI module exports _initialize, but it is not a function');
         }
 
-        this.#checkInstance(instance);
-        this.#started = true;
+        this.#bind(instance);
         _initialize?.();
     }
 }

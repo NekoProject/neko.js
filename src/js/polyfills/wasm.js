@@ -205,13 +205,21 @@ function toUnsignedLong(value, where) {
     return number >>> 0;
 }
 
-function buildInstance(mod, funcs, globals, memory, tables, wasiOptions, wrappers) {
+function buildInstance(mod, funcs, globals, memory, tables, wasiOptions, wrappers, wasiNames) {
     try {
-        return wasm.buildInstance(mod, funcs, globals, memory, tables, wasiOptions, wrappers);
+        return wasm.buildInstance(mod, funcs, globals, memory, tables, wasiOptions, wrappers, wasiNames);
     } catch (e) {
         throw getWasmError(e);
     }
 }
+
+core.callWasiFunction = (instance, index, args) => {
+    try {
+        return wasm.callWasiFunction(instance, index, ...args);
+    } catch (e) {
+        throw getWasmError(e);
+    }
+};
 
 function parseModule(buf) {
     try {
@@ -220,6 +228,17 @@ function parseModule(buf) {
         throw getWasmError(e);
     }
 }
+
+// (module (import "" "" (memory 0)))
+const MEMORY_IMPORT = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 2, 6, 1, 0, 0, 2, 0, 0);
+let memoryModule;
+
+// A native instance with the memory of another one, but with the options of this WASI object.
+core.newWasiInstance = (instance, wasiOptions) => {
+    memoryModule ??= parseModule(MEMORY_IMPORT);
+
+    return buildInstance(memoryModule, {}, {}, wasm.getInstanceMemory(instance), {}, wasiOptions, {}, {});
+};
 
 // The bytes for the constructor are from another Module.
 const kCopy = Symbol('kCopy');
@@ -310,13 +329,13 @@ function checkImportObject(importObject, where) {
 class Instance {
     #instance;
     #exports;
-    // Of the WASI object that it has functions of, if any.
+    // Of each WASI object that it has functions of. WAMR uses the first ones for the instance.
     #wasiOptions;
 
     static {
         // For start() and initialize() of tjs:wasi, which is in another bundle.
         core.getWasmInstance = value => (typeof value === 'object' && value !== null && #instance in value
-            ? { wasiOptions: value.#wasiOptions }
+            ? { instance: value.#instance, wasiOptions: value.#wasiOptions }
             : undefined);
     }
 
@@ -330,11 +349,14 @@ class Instance {
 
         // Validate and collect imports from importObject
         const moduleImports = Module.imports(module);
-        // Of the WASI object that the module has functions of.
-        let wasiOptions;
+        const wasiOptions = [];
         // By position among the function imports, because a module can import the same name
-        // twice. One of WASI is its name there.
+        // twice.
         const funcs = { __proto__: null };
+        // The names of those that are functions of the first WASI object, which WAMR links itself.
+        // One of another object must not run with the options of the first, so it stays a JS
+        // function.
+        const wasiNames = { __proto__: null };
         // Those that are functions of an instance already, which stay the same object for JS.
         // For any other one, this instance makes a new function.
         const wrappers = { __proto__: null };
@@ -375,25 +397,27 @@ class Instance {
 
                 const wasiFunction = wasiFunctions.get(value);
 
-                wasiOptions ??= wasiFunction?.options;
+                funcs[funcIndex] = value;
 
-                // An instance has the options of one WASI object only. A function of another
-                // one must not run with those, so it is called like any other and throws.
-                if (wasiFunction && wasiFunction.options === wasiOptions) {
-                    funcs[funcIndex] = wasiFunction.name;
-                } else {
-                    funcs[funcIndex] = value;
-
-                    const ref = funcRefs.get(value);
-
-                    if (ref) {
-                        if (!wasm.matchesFuncImport(nativeModule, funcIndex, ref.instance, ref.index)) {
-                            throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name}: ` +
-                                'imported function does not match the expected type');
-                        }
-
-                        wrappers[funcIndex] = value;
+                if (wasiFunction) {
+                    if (!wasiOptions.includes(wasiFunction.options)) {
+                        wasiOptions.push(wasiFunction.options);
                     }
+
+                    if (wasiFunction.options === wasiOptions[0]) {
+                        wasiNames[funcIndex] = wasiFunction.name;
+                    }
+                }
+
+                const ref = funcRefs.get(value);
+
+                if (ref) {
+                    if (!wasm.matchesFuncImport(nativeModule, funcIndex, ref.instance, ref.index)) {
+                        throw new LinkError(`WebAssembly.Instance(): Import #${imp.module}#${imp.name}: ` +
+                            'imported function does not match the expected type');
+                    }
+
+                    wrappers[funcIndex] = value;
                 }
             } else if (imp.kind === 'global') {
                 globals[globalIndex] = resolveGlobalImport(value, globalTypes[globalIndex],
@@ -419,7 +443,7 @@ class Instance {
         }
 
         const instance = buildInstance(nativeModule, funcs, globals, memory && getNativeMemory(memory),
-            nativeTables, wasiOptions, wrappers);
+            nativeTables, wasiOptions[0], wrappers, wasiNames);
 
         const _exports = Module.exports(module);
         const exports = Object.create(null);

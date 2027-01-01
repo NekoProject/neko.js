@@ -18,7 +18,9 @@ async function check(way, returnOnExit, code, output) {
     assert.eq(lines.join(' '), output, `${what}: output`);
 }
 
-const throwing = [ 'export', 'table', 'initialize', 'start function', 'callback', 'other instance' ];
+const throwing = [
+    'export', 'table', 'initialize', 'start function', 'callback', 'other instance', 'from JS', 'wrapped',
+];
 
 await Promise.all([
     ...[ ...throwing, 'start', 'start callback' ].map(way => check(way, false, 3, '')),

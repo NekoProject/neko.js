@@ -1,6 +1,7 @@
 // Terminates a Worker while a WASI call of it waits in the system.
 //
-// Usage: wasi-worker-terminate.js <sleep|until|poll|read|write|send|open|late|close> <directory with a FIFO "fifo" and a file "file">
+// Usage: wasi-worker-terminate.js <sleep|until|poll|read|write|send|open|late|close|js> <directory with a FIFO "fifo" and a file "file">
+// "js" is the same as "read", but JS calls fd_read and not the module.
 // Nothing may arrive on stdin, and nobody may read stdout. It has to be a socket for "send".
 import assert from 'neko:assert';
 
@@ -132,11 +133,19 @@ const url = URL.createObjectURL(new Blob([ `
             },
         });
         const { memory } = instance.exports;
+        const calls = {
+            ...instance.exports,
+            js() {
+                postMessage(0);
+                wasi.wasiImport.fd_read(0, 96, 1, 320);
+                ran[0] = 1;
+            },
+        };
 
         new DataView(memory.buffer).setBigUint64(152, BigInt(Date.now() + 60000) * 1000000n, true);
         wasi.initialize(instance);
         try {
-            instance.exports[call]();
+            calls[call]();
             ran[1] = 1;
         } catch {
             ran[1] = 2;

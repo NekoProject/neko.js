@@ -12,6 +12,12 @@ const { path_open, ...rest } = wasi.wasiImport;
 new WebAssembly.Instance(module, { wasi_snapshot_preview1: { ...rest, fd_write: () => 0 } });
 new WebAssembly.Instance(module, { wasi_snapshot_preview1: { fd_write: wasi.wasiImport.fd_write } });
 
+const { fd_write } = wasi.wasiImport;
+
+new WebAssembly.Instance(module, {
+    wasi_snapshot_preview1: { ...rest, fd_write: (...args: unknown[]) => fd_write(...args) },
+});
+
 // @ts-expect-error
 wasi.wasiImport = {};
 

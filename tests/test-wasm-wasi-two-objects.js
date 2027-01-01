@@ -1,5 +1,5 @@
-// An instance has the options of one WASI object. A function of another one does not run with
-// those: it could do more than the program allows (NJS-434).
+// An instance can use functions of several WASI objects (NJS-506). Each one runs with the options of
+// its own object: with those of another one it could do more than the program allows (NJS-434).
 
 import assert from 'neko:assert';
 import { WASI } from 'neko:wasi';
@@ -35,14 +35,17 @@ const newInstance = (args, prestat) => new Instance(module, {
         args_sizes_get: args.wasiImport.args_sizes_get,
         fd_prestat_get: prestat.wasiImport.fd_prestat_get,
     }
-}).exports;
+});
 
 {
-    const exports = newInstance(wide, narrow);
+    const instance = newInstance(wide, narrow);
+    const { exports } = instance;
 
     assert.eq(exports.args(), 2);
-    assert.throws(exports.prestat, /^Error: fd_prestat_get\(\) can only be called/, 'not with the directory of `wide`');
+    assert.throws(exports.prestat, /^Error: wasi\.start\(\) or/, 'not with the directory of `wide`');
+    narrow.initialize(instance);
+    assert.eq(exports.prestat(), EBADF, 'with the options of `narrow`');
 }
 
-assert.eq(newInstance(wide, wide).prestat(), 0);
-assert.eq(newInstance(narrow, narrow).prestat(), EBADF);
+assert.eq(newInstance(wide, wide).exports.prestat(), 0);
+assert.eq(newInstance(narrow, narrow).exports.prestat(), EBADF);

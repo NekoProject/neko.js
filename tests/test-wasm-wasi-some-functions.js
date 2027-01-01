@@ -52,7 +52,6 @@ function newWasi(args) {
 
     assert.ok(functions.length > 40, 'the functions are visible');
     assert.ok(functions.every(([ name, fn ]) => typeof fn === 'function' && fn.name === name));
-    // In JS there is no instance whose memory they could use.
-    assert.throws(() => proc_exit(0), /^Error: proc_exit\(\) can only be called by a WebAssembly instance/);
+    assert.throws(() => proc_exit(0), /^Error: wasi\.start\(\) or wasi\.initialize\(\) has not been called/);
     assert.throws(() => args_sizes_get(0, 4), Error);
 }
