@@ -1657,6 +1657,14 @@ JSValue TJS_EvalModule(JSContext *ctx, const char *filename, bool is_main) {
         return JS_EXCEPTION;
     }
 
+    /* A preload may have loaded this file. As in Node.js, it doesn't run again then, and its
+     * import.meta.main stays false. */
+    ret = JS_FindModule(ctx, name);
+    if (!JS_IsUndefined(ret)) {
+        js_free(ctx, name);
+        return JS_IsException(ret) ? ret : JS_EvalFunction(ctx, ret);
+    }
+
     tbuf_init(ctx, &dbuf);
     r = tjs__load_file(ctx, &dbuf, name);
     if (r != 0) {

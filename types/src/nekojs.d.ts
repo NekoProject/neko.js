@@ -1540,8 +1540,8 @@ declare global {
     // `dirname` can't be optional here. `basename` and `path` follow it.
     interface ImportMeta {
         /**
-         * Whether this is the module the program was started with. Always `false` in a Worker, and
-         * in the file given to `neko serve`.
+         * Whether this is the module the program was started with. Always `false` in a Worker, in
+         * the file given to `neko serve`, and if a `--preload` module has already loaded the file.
          */
         main: boolean;
         /**

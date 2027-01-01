@@ -109,7 +109,7 @@ All three types expose their value as the `default` export.
 | Property | Value |
 |---|---|
 | `url` | URL of the module, but only its file name in programs compiled with `neko compile` |
-| `main` | `true` in the module the program was started with, `false` in all others. Also `false` in Workers and in the file given to `neko serve` |
+| `main` | `true` in the module the program was started with, `false` in all others. Also `false` in Workers, in the file given to `neko serve`, and if a [`--preload`](../cli.md#global-options) module has already loaded the file |
 | `dirname` | Absolute path of the directory the module is in |
 | `basename` | File name of the module |
 | `path` | Absolute path of the module |

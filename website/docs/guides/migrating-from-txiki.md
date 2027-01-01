@@ -34,6 +34,7 @@ Some code that works in txiki.js throws an error or behaves differently in neko.
 - [Imports in `eval()` and `new Function()`](#imports-in-eval-and-new-function)
 - [HTTP imports](#http-imports)
 - [Text imports](#text-imports)
+- [Preloads](#preloads)
 - [Workers](#workers)
 - [SQLite](#sqlite)
 - [Files](#files)
@@ -471,6 +472,10 @@ Importing an `https:` URL fails if the server redirects to an `http:` URL. A mod
 
 As in Node.js, an import with `type: 'text'` drops the byte order mark that some editors on Windows write at the start of a file. In txiki.js, the string starts with `\uFEFF`. To see whether a file has one, import it with `type: 'bytes'`.
 
+## Preloads
+
+As in Node.js, a file runs only once if a `--preload` module loads it before it is run as the program or in a Worker. In txiki.js, it runs twice, and `import.meta.main` is `true` the second time if it is the program. In neko.js, `import.meta.main` stays `false`, so a program that checks it before it starts does nothing. If a preload needs something from the program, move that to a separate module and import it in both.
+
 ## Workers
 
 As in Node.js, a Worker ends once it has nothing left to do: its module has run, and there is no timer, request, server or `message` listener that could still call its code. In txiki.js, it runs until you call `terminate()` or `self.close()`, and keeps the program running until then. If the Worker is still waiting at a top-level `await` when it ends, there is a warning on stderr.
@@ -479,7 +484,7 @@ An open `BroadcastChannel` keeps a Worker running, as in Node.js, so close it wh
 
 As in Node.js, `neko.exit()` in a Worker ends only that Worker; in txiki.js it ends the whole program. To end the program, post a message to the main script and call `neko.exit()` there.
 
-An uncaught error, also in an event listener, ends the Worker. If the Worker object has no `error` listener, it is an uncaught error of the script that started the Worker, too, and ends the program with exit code 1. In txiki.js the program goes on.
+An uncaught error, also in an event listener, ends the Worker. If the Worker object has no `error` listener, it is an uncaught error of the script that started the Worker, too, and ends the program with exit code 1. In txiki.js the program goes on. This also applies if code in the Worker imports the Worker's own file and handles the error there. In txiki.js, such an error is lost.
 
 The Worker goes on after an error in a timer, a microtask, an event listener or another callback if its own `error` listener calls `preventDefault()`, as it does with an `uncaughtException` listener in Node.js. In txiki.js, an error in a timer or a microtask ends the Worker anyway.
 

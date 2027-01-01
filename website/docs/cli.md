@@ -34,6 +34,8 @@ For example, to make a polyfill available to code you can't or don't want to cha
 neko --preload ./buffer-shim.js run app.js
 ```
 
+A preload is an ordinary module, and a module only runs once. If a preload is the file of the program or imports it, that file has already run when the program would start, and doesn't run again. As in Node.js, `import.meta.main` is `false` in it. The same applies to the file of a Worker.
+
 ## Subcommands
 
 ### `neko run`

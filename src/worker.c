@@ -166,8 +166,15 @@ static JSValue worker_eval(JSContext *ctx, int argc, JSValue *argv) {
     }
     JS_FreeCString(ctx, specifier);
 
+    /* A promise of its own, like each import() gets: if a preload or the program imports this module
+     * too, it may handle the rejection, but the parent still has to hear of the error. */
+    if (!JS_IsException(ret)) {
+        JSValue promise = ret;
+        ret = JS_PromiseThen(ctx, promise, JS_UNDEFINED, JS_UNDEFINED);
+        JS_FreeValue(ctx, promise);
+    }
+
     if (JS_IsException(ret)) {
-        JS_FreeValue(ctx, ret);
         goto error;
     }
 
