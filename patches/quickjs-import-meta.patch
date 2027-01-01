@@ -1,0 +1,103 @@
+Let import.meta belong to the module whose code reads it.
+
+QuickJS looked for the first loaded module with the name of the file. Modules with
+different import attributes share that name, and so do two modules that JS_Eval() or
+JS_ReadObject() made under one name. If a file was imported as text before its code,
+import.meta was the empty object of the text module.
+
+Each function now knows its module. That needs no reference, because a module whose code
+has run is only freed with its context, which the function keeps alive. The bytecode
+format doesn't change.
+
+Upstream has the same bug (56499f4).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..03f6ba3 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -882,6 +882,8 @@ typedef struct JSFunctionBytecode {
+     uint16_t closure_var_count;
+     int cpool_count;
+     JSContext *realm; /* function realm */
++    JSModuleDef *module; /* the module this code belongs to, or NULL; lives
++                            as long as the realm */
+     JSValue *cpool; /* constant pool (self pointer) */
+     JSAtom filename;
+     int line_num;
+@@ -1477,7 +1479,7 @@ static int js_module_attributes_equal(JSContext *ctx, JSValueConst attr1,
+                                       JSValueConst attr2);
+ static void js_mark_module_def(JSRuntime *rt, JSModuleDef *m,
+                                JS_MarkFunc *mark_func);
+-static JSValue js_import_meta(JSContext *ctx);
++static JSValue js_import_meta(JSContext *ctx, JSModuleDef *m);
+ static JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier,
+                                  JSValueConst options);
+ static void free_var_ref(JSRuntime *rt, JSVarRef *var_ref);
+@@ -18359,7 +18361,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                         goto exception;
+                     break;
+                 case OP_SPECIAL_OBJECT_IMPORT_META:
+-                    *sp++ = js_import_meta(ctx);
++                    *sp++ = js_import_meta(ctx, b->module);
+                     if (unlikely(JS_IsException(sp[-1])))
+                         goto exception;
+                     break;
+@@ -31775,21 +31777,9 @@ JSValue JS_GetImportMeta(JSContext *ctx, JSModuleDef *m)
+     return js_dup(obj);
+ }
+ 
+-static JSValue js_import_meta(JSContext *ctx)
++static JSValue js_import_meta(JSContext *ctx, JSModuleDef *m)
+ {
+-    JSAtom filename;
+-    JSModuleDef *m;
+-
+-    filename = JS_GetScriptOrModuleName(ctx, 0);
+-    if (filename == JS_ATOM_NULL)
+-        goto fail;
+-
+-    /* XXX: inefficient, need to add a module or script pointer in
+-       JSFunctionBytecode */
+-    m = js_find_loaded_module_by_name(ctx, filename);
+-    JS_FreeAtom(ctx, filename);
+     if (!m) {
+-    fail:
+         JS_ThrowTypeError(ctx, "import.meta not supported in this context");
+         return JS_EXCEPTION;
+     }
+@@ -37200,6 +37190,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+     b->arguments_allowed = fd->arguments_allowed;
+     b->backtrace_barrier = fd->backtrace_barrier;
+     b->realm = JS_DupContext(ctx);
++    /* only the outermost function knows it */
++    for(JSFunctionDef *fd1 = fd; fd1 != NULL; fd1 = fd1->parent)
++        b->module = fd1->module;
+ 
+     add_gc_object(ctx->rt, &b->header, JS_GC_OBJ_TYPE_FUNCTION_BYTECODE);
+ 
+@@ -39403,6 +39396,7 @@ uint8_t *JS_WriteObject(JSContext *ctx, size_t *psize, JSValueConst obj,
+ 
+ typedef struct BCReaderState {
+     JSContext *ctx;
++    JSModuleDef *module; /* of the functions being read, or NULL */
+     const uint8_t *buf_start, *ptr, *buf_end;
+     uint32_t first_atom;
+     uint32_t idx_to_atom_count;
+@@ -39997,6 +39991,7 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
+ 
+  nodebug:
+     b->realm = JS_DupContext(ctx);
++    b->module = s->module;
+     return obj;
+ 
+  fail:
+@@ -40119,7 +40114,9 @@ static JSValue JS_ReadModule(BCReaderState *s)
+         goto fail;
+     m->has_tla = (v8 != 0);
+ 
++    s->module = m;
+     m->func_obj = JS_ReadObjectRec(s);
++    s->module = NULL;
+     if (JS_IsException(m->func_obj))
+         goto fail;
+     return obj;
