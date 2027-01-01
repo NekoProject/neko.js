@@ -1,0 +1,23 @@
+Let a module that has waited for a dependency with top-level await be imported again.
+
+Such a module runs in js_async_module_execution_fulfilled() of its dependency. It kept its
+async_evaluation flag after that, although it had finished. The next import() of it never
+settled, and neither did a module that imported it later, because both waited for an
+evaluation that was over. Only the module that the first import() named was not affected.
+
+The specification clears [[AsyncEvaluationOrder]] at this point.
+
+Upstream has the same bug (7b5f588e).
+
+diff --git a/quickjs.c b/quickjs.c
+index 9807c4e..1e7de31 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -32456,6 +32456,7 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst
+                 JS_FreeValue(ctx, m_obj);
+                 JS_FreeValue(ctx, error);
+             } else {
++                m->async_evaluation = false;
+                 js_set_module_evaluated(ctx, m);
+             }
+         }
