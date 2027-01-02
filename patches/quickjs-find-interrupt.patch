@@ -1,0 +1,19 @@
+Don't free a value twice when `Array.prototype.find()`, findLast(), findIndex() or
+findLastIndex() is interrupted. They freed each value after its callback, and again if
+the check before the next one stopped the code. The program crashed later, often only
+when it freed the runtime, or hung.
+
+Backport of upstream e22ce4de (#1826).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..b87fa56 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -44088,6 +44088,7 @@ static JSValue js_array_find(JSContext *ctx, JSValueConst this_val,
+             }
+         }
+         JS_FreeValue(ctx, val);
++        val = JS_UNDEFINED;
+         JS_FreeValue(ctx, index_val);
+     }
+     JS_FreeValue(ctx, obj);
