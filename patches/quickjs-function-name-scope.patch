@@ -52,18 +52,22 @@ the default values. Only if the body declares the parameter again (`var x` or
 parameters are evaluated, and not when the body starts: a generator can be suspended in
 between, while a function in a default value assigns to the parameter.
 
+JS_VAR_IMPORT belongs to quickjs-read-only-variables.patch. It is here because two patches
+cannot add lines at the same place.
+
 Upstream has the same code in 2605c2ae.
 
 diff --git a/quickjs.c b/quickjs.c
 index 8cbc85e..7b5d56b 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -806,6 +806,8 @@ typedef enum {
+@@ -806,6 +806,9 @@ typedef enum {
      JS_VAR_USING_METHOD, /* hidden local holding the cached dispose method
                              for the preceding JS_VAR_USING var (always
                              allocated immediately after it). */
 +    JS_VAR_ARGUMENTS, /* see add_eval_arguments_var() */
 +    JS_VAR_PARAMETER, /* see set_outer_parameters() and share_parameters() */
++    JS_VAR_IMPORT, /* binding of a module import, see resolve_scope_var() */
  } JSVarKindEnum;
  
  /* XXX: could use a different structure in bytecode functions to save
