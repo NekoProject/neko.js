@@ -52,13 +52,17 @@ the default values. Only if the body declares the parameter again (`var x` or
 parameters are evaluated, and not when the body starts: a generator can be suspended in
 between, while a function in a default value assigns to the parameter.
 
+In sloppy code, several parameters can have the same name, and the last one counts. eval()
+found the first: `(function (x, x) { return eval('x'); })(1, 2)` returned 1, and
+`eval('x = 3')` did not change the `x` of the function.
+
 JS_VAR_IMPORT belongs to quickjs-read-only-variables.patch. It is here because two patches
 cannot add lines at the same place.
 
 Upstream has the same code in 2605c2ae.
 
 diff --git a/quickjs.c b/quickjs.c
-index 8cbc85e..7b5d56b 100644
+index 8cbc85e..a49674d 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -806,6 +806,9 @@ typedef enum {
@@ -71,7 +75,7 @@ index 8cbc85e..7b5d56b 100644
  } JSVarKindEnum;
  
  /* XXX: could use a different structure in bytecode functions to save
-@@ -24267,6 +24269,22 @@ static int find_arg(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
+@@ -24267,6 +24270,22 @@ static int find_arg(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
      return -1;
  }
  
@@ -94,7 +98,7 @@ index 8cbc85e..7b5d56b 100644
  static int find_var(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
  {
      JSVarDef *vd;
-@@ -24277,13 +24295,13 @@ static int find_var(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
+@@ -24277,13 +24296,13 @@ static int find_var(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
          if (i == -1)
              goto not_found;
          vd = &fd->vars[i];
@@ -110,7 +114,7 @@ index 8cbc85e..7b5d56b 100644
                  return i;
      }
  not_found:
-@@ -24504,28 +24522,18 @@ static int add_arguments_var(JSContext *ctx, JSFunctionDef *fd)
+@@ -24504,28 +24523,18 @@ static int add_arguments_var(JSContext *ctx, JSFunctionDef *fd)
      return idx;
  }
  
@@ -148,7 +152,7 @@ index 8cbc85e..7b5d56b 100644
      return 0;
  }
  
-@@ -33905,7 +33913,11 @@ static void var_object_test(JSContext *ctx, JSFunctionDef *s,
+@@ -33905,7 +33914,11 @@ static void var_object_test(JSContext *ctx, JSFunctionDef *s,
                              JSAtom var_name, int op, DynBuf *bc,
                              int *plabel_done, bool is_with)
  {
@@ -161,7 +165,7 @@ index 8cbc85e..7b5d56b 100644
      dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
      if (*plabel_done < 0) {
          *plabel_done = new_label_fd(s);
-@@ -33928,6 +33940,87 @@ static inline void capture_var(JSFunctionDef *s, JSVarDef *vd)
+@@ -33928,6 +33941,87 @@ static inline void capture_var(JSFunctionDef *s, JSVarDef *vd)
      }
  }
  
@@ -249,7 +253,7 @@ index 8cbc85e..7b5d56b 100644
  /* return the position of the next opcode */
  static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                               JSAtom var_name, int scope_level, int op,
-@@ -33972,7 +34065,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -33972,7 +34066,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
          }
          idx = vd->scope_next;
      }
@@ -258,7 +262,7 @@ index 8cbc85e..7b5d56b 100644
      if (var_idx < 0) {
          /* argument scope: variables are not visible but pseudo
             variables are visible */
-@@ -33982,13 +34075,27 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -33982,13 +34076,27 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
  
          if (var_idx < 0 && is_pseudo_var)
              var_idx = resolve_pseudo_var(ctx, s, var_name);
@@ -290,7 +294,7 @@ index 8cbc85e..7b5d56b 100644
              /* add a new variable with the function name */
              var_idx = add_func_var(ctx, s, var_name);
          }
-@@ -34026,7 +34133,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34026,7 +34134,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                      get_op = OP_get_arg;
                      var_idx -= ARGUMENT_VAR_OFFSET;
                  } else {
@@ -299,7 +303,7 @@ index 8cbc85e..7b5d56b 100644
                          get_op = OP_get_loc_check;
                      else
                          get_op = OP_get_loc;
-@@ -34070,7 +34177,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34070,7 +34178,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                  dbuf_put_u16(bc, var_idx - ARGUMENT_VAR_OFFSET);
              } else {
                  if (is_put) {
@@ -308,7 +312,7 @@ index 8cbc85e..7b5d56b 100644
                          if (op == OP_scope_put_var_init) {
                              /* 'this' can only be initialized once */
                              if (var_name == JS_ATOM_this)
-@@ -34084,7 +34191,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34084,7 +34192,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                          dbuf_putc(bc, OP_put_loc);
                      }
                  } else {
@@ -317,7 +321,7 @@ index 8cbc85e..7b5d56b 100644
                          dbuf_putc(bc, OP_get_loc_check);
                      } else {
                          dbuf_putc(bc, OP_get_loc);
-@@ -34099,18 +34206,6 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34099,18 +34207,6 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
          }
          goto done;
      }
@@ -336,7 +340,7 @@ index 8cbc85e..7b5d56b 100644
  
      /* check parent scopes */
      for (fd = s; fd->parent;) {
-@@ -34140,29 +34235,16 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34140,29 +34236,16 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
              }
              idx = vd->scope_next;
          }
@@ -370,7 +374,7 @@ index 8cbc85e..7b5d56b 100644
  
          /* check eval object */
          if (!is_arg_scope && fd->var_object_idx >= 0 && !is_pseudo_var) {
-@@ -34175,6 +34257,13 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34175,6 +34258,13 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
              dbuf_put_u16(bc, idx);
              var_object_test(ctx, s, var_name, op, bc, &label_done, 0);
          }
@@ -384,7 +388,7 @@ index 8cbc85e..7b5d56b 100644
  
          /* check eval object in argument scope */
          if (fd->arg_var_object_idx >= 0 && !is_pseudo_var) {
-@@ -34188,6 +34277,12 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34188,6 +34278,12 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
              var_object_test(ctx, s, var_name, op, bc, &label_done, 0);
          }
  
@@ -397,7 +401,7 @@ index 8cbc85e..7b5d56b 100644
          if (fd->is_eval)
              break; /* it it necessarily the top level function */
      }
-@@ -34197,10 +34292,15 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34197,10 +34293,15 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
      if (!fd)
          fd = s;
      if (var_idx < 0 && fd->is_eval) {
@@ -415,7 +419,7 @@ index 8cbc85e..7b5d56b 100644
                  if (fd != s) {
                      idx = get_closure_var(ctx, s, fd,
                                            JS_CLOSURE_REF,
-@@ -34227,6 +34327,11 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34227,6 +34328,11 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                  dbuf_putc(bc, OP_get_var_ref);
                  dbuf_put_u16(bc, idx);
                  var_object_test(ctx, s, var_name, op, bc, &label_done, is_with);
@@ -427,7 +431,7 @@ index 8cbc85e..7b5d56b 100644
              }
          }
      }
-@@ -34244,7 +34349,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -34244,7 +34350,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                                    JS_CLOSURE_LOCAL, var_idx,
                                    var_name,
                                    fd->vars[var_idx].is_const,
@@ -436,7 +440,7 @@ index 8cbc85e..7b5d56b 100644
                                    fd->vars[var_idx].var_kind);
          }
          if (idx >= 0) {
-@@ -34589,7 +34694,33 @@ static bool is_var_in_arg_scope(const JSVarDef *vd)
+@@ -34589,7 +34695,33 @@ static bool is_var_in_arg_scope(const JSVarDef *vd)
              vd->var_name == JS_ATOM_new_target ||
              vd->var_name == JS_ATOM_this ||
              vd->var_name == JS_ATOM__arg_var_ ||
@@ -471,7 +475,7 @@ index 8cbc85e..7b5d56b 100644
  }
  
  static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
-@@ -34597,20 +34728,27 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -34597,20 +34729,27 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
      JSFunctionDef *fd;
      JSVarDef *vd;
      int i, scope_level, scope_idx;
@@ -507,7 +511,7 @@ index 8cbc85e..7b5d56b 100644
      has_this_binding = s->has_this_binding;
      if (has_this_binding) {
          if (s->this_var_idx < 0)
-@@ -34622,15 +34760,6 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -34622,15 +34761,6 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
          if (s->has_home_object && s->home_object_var_idx < 0)
              s->home_object_var_idx = add_var(ctx, s, JS_ATOM_home_object);
      }
@@ -523,7 +527,7 @@ index 8cbc85e..7b5d56b 100644
      if (s->is_func_expr && s->func_name != JS_ATOM_NULL)
          add_func_var(ctx, s, s->func_name);
  
-@@ -34671,11 +34800,12 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -34671,11 +34801,12 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
          }
          /* add 'arguments' if it was not previously added */
          if (!has_arguments_binding && fd->has_arguments_binding) {
@@ -539,7 +543,7 @@ index 8cbc85e..7b5d56b 100644
              add_func_var(ctx, fd, fd->func_name);
  
          /* add lexical variables */
-@@ -34684,32 +34814,34 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -34684,32 +34815,36 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
              vd = &fd->vars[scope_idx];
              capture_var(fd, vd);
              get_closure_var(ctx, s, fd, JS_CLOSURE_LOCAL, scope_idx,
@@ -552,7 +556,10 @@ index 8cbc85e..7b5d56b 100644
          if (!is_arg_scope) {
              /* add unscoped variables */
 -            /* XXX: propagate is_const and var_kind too ? */
-             for(i = 0; i < fd->arg_count; i++) {
+-            for(i = 0; i < fd->arg_count; i++) {
++            /* eval() takes the first variable with a name, but of several parameters with
++               the same name, the last one counts, see find_arg() */
++            for(i = fd->arg_count; i-- > 0;) {
                  vd = &fd->args[i];
                  if (vd->var_name != JS_ATOM_NULL) {
                      capture_var(fd, vd);
@@ -580,7 +587,7 @@ index 8cbc85e..7b5d56b 100644
                  }
              }
          } else {
-@@ -34719,8 +34851,9 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -34719,8 +34854,9 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
                  if (vd->scope_level == 0 && is_var_in_arg_scope(vd)) {
                      capture_var(fd, vd);
                      get_closure_var(ctx, s, fd,
@@ -592,7 +599,7 @@ index 8cbc85e..7b5d56b 100644
                  }
              }
          }
-@@ -34774,6 +34907,7 @@ static __exception int add_closure_variables(JSContext *ctx, JSFunctionDef *s,
+@@ -34774,28 +34910,32 @@ static __exception int add_closure_variables(JSContext *ctx, JSFunctionDef *s,
          if (vd->scope_level > 0) {
              JSClosureVar *cv = &s->closure_var[s->closure_var_count++];
              set_closure_from_var(ctx, cv, vd, i);
@@ -600,7 +607,14 @@ index 8cbc85e..7b5d56b 100644
          }
          i = vd->scope_next;
      }
-@@ -34786,16 +34920,19 @@ static __exception int add_closure_variables(JSContext *ctx, JSFunctionDef *s,
+     is_arg_scope = (i == ARG_SCOPE_END);
+     if (!is_arg_scope) {
+-        /* Add argument variables */
+-        for(i = 0; i < b->arg_count; i++) {
++        /* Add argument variables, in the order of add_eval_variables() */
++        for(i = b->arg_count; i-- > 0;) {
+             JSClosureVar *cv = &s->closure_var[s->closure_var_count++];
+             vd = &b->vardefs[i];
              cv->closure_type = JS_CLOSURE_ARG;
              cv->is_const = false;
              cv->is_lexical = false;
@@ -622,7 +636,7 @@ index 8cbc85e..7b5d56b 100644
              }
          }
      } else {
-@@ -35424,7 +35561,11 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -35424,7 +35564,11 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
                  for(scope_idx = s->scopes[scope].first; scope_idx >= 0;) {
                      JSVarDef *vd = &s->vars[scope_idx];
                      if (vd->scope_level == scope) {
@@ -635,7 +649,7 @@ index 8cbc85e..7b5d56b 100644
                              dbuf_putc(&bc_out, OP_close_loc);
                              dbuf_put_u16(&bc_out, scope_idx);
                          }
-@@ -35891,9 +36032,8 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
+@@ -35891,9 +36035,8 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
              dbuf_putc(&bc_out, OP_special_object);
              dbuf_putc(&bc_out, OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS);
          }
@@ -647,7 +661,7 @@ index 8cbc85e..7b5d56b 100644
      }
      /* initialize a reference to the current function if needed */
      if (s->func_var_idx >= 0) {
-@@ -37031,9 +37171,15 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+@@ -37031,9 +37174,15 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
      for (scope = 0; scope < fd->scope_count; scope++) {
          fd->scopes[scope].first = -1;
      }
@@ -663,7 +677,7 @@ index 8cbc85e..7b5d56b 100644
      }
      for (idx = 0; idx < fd->var_count; idx++) {
          JSVarDef *vd = &fd->vars[idx];
-@@ -37781,10 +37927,10 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+@@ -37781,10 +37930,10 @@ static __exception int js_parse_function_decl2(JSParseState *s,
      if (fd->has_parameter_expressions) {
          int idx;
  
@@ -678,7 +692,7 @@ index 8cbc85e..7b5d56b 100644
          idx = fd->scopes[fd->scope_level].first;
          while (idx >= 0) {
              JSVarDef *vd = &fd->vars[idx];
-@@ -37794,12 +37940,6 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+@@ -37794,12 +37943,6 @@ static __exception int js_parse_function_decl2(JSParseState *s,
                  if (add_var(ctx, fd, vd->var_name) < 0)
                      goto fail;
                  vd = &fd->vars[idx]; /* fd->vars may have been reallocated */
@@ -691,7 +705,7 @@ index 8cbc85e..7b5d56b 100644
              }
              idx = vd->scope_next;
          }
-@@ -37816,6 +37956,10 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+@@ -37816,6 +37959,10 @@ static __exception int js_parse_function_decl2(JSParseState *s,
      if (next_token(s))
          goto fail;
  

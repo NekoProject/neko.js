@@ -525,6 +525,16 @@ If the parameters have default values, destructuring or `...`, a variable that a
 
 After `delete x`, `x` is the parameter again. In txiki.js, `delete x` does nothing here, because `eval()` uses the parameter instead of declaring a variable.
 
+If several parameters have the same name, a direct `eval()` uses the last one, like the rest of the function. In txiki.js, it uses the first:
+
+```js
+(function (x, x) {
+    return eval('x'); // 2; in txiki.js: 1
+})(1, 2);
+```
+
+This only concerns code that isn't in strict mode.
+
 ## import.meta.url
 
 As in Node.js, spaces, `#`, `?`, `%`, letters outside ASCII and some other characters of the path are escaped. For `/my app/main.js`, the URL is `file:///my%20app/main.js`; in txiki.js it is `file:///my app/main.js`. On Windows, it is `file:///C:/app/main.js` instead of `file://C:\app\main.js`.
