@@ -535,6 +535,30 @@ If several parameters have the same name, a direct `eval()` uses the last one, l
 
 This only concerns code that isn't in strict mode.
 
+## Variables in `eval()`
+
+In strict mode, which modules always use, code in `eval()` has variables of its own. Another direct `eval()` in that code uses the same variables, as in Node.js:
+
+```js
+eval(`
+    var x = 1;
+    eval('x = 2');
+    x; // 2; in txiki.js: 1
+`);
+```
+
+In txiki.js, the inner `eval()` gets copies of the variables that are declared with `var` or `function`.
+
+In a loop that isn't in a function, functions that a direct `eval()` returns can share one variable in txiki.js, for example if the `eval()` is in the last part of a `for`:
+
+```js
+const list = [];
+
+for (let i = 0; i < 3; list.push(eval('() => i')), i++);
+
+list.map(f => f()); // [ 1, 2, 3 ]; in txiki.js: [ 3, 3, 3 ]
+```
+
 ## import.meta.url
 
 As in Node.js, spaces, `#`, `?`, `%`, letters outside ASCII and some other characters of the path are escaped. For `/my app/main.js`, the URL is `file:///my%20app/main.js`; in txiki.js it is `file:///my app/main.js`. On Windows, it is `file:///C:/app/main.js` instead of `file://C:\app\main.js`.

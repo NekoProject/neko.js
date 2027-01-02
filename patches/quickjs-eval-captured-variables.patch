@@ -1,0 +1,38 @@
+Mark the variables of eval() code, scripts and modules as captured if they call eval()
+directly, like those of functions.
+
+For a variable that is not marked, the code of the inner eval() gets a copy of the value
+(get_var_ref()). In strict mode, `var` and functions are local variables of the eval()
+code, and nothing else marked them:
+
+- `eval("'use strict'; var x = 1; eval('x = 2'); x")` returned 1
+
+Variables in blocks were only marked when resolve_variables() came to the inner eval().
+If the block is left before that, e.g. with `continue`, there was no OP_close_loc, and
+functions from the next rounds of a loop shared one variable.
+
+Upstream has the same bugs (fb0deb26).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..06c20b7 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -34641,13 +34641,11 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+     assert(s->is_eval || s->closure_var_count == 0);
+ 
+     /* mark all local variables as captured since eval can access any of them */
+-    if (!s->is_eval) {
+-        for (i = 0; i < s->arg_count; i++) {
+-            capture_var(s, &s->args[i]);
+-        }
+-        for (i = 0; i < s->var_count; i++) {
+-            capture_var(s, &s->vars[i]);
+-        }
++    for (i = 0; i < s->arg_count; i++) {
++        capture_var(s, &s->args[i]);
++    }
++    for (i = 0; i < s->var_count; i++) {
++        capture_var(s, &s->vars[i]);
+     }
+ 
+     /* XXX: inefficient, but eval performance is less critical */
