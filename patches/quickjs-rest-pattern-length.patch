@@ -1,0 +1,19 @@
+Don't count a destructured rest parameter in the `length` of a function.
+`(function (...[x]) {}).length` was 1, while `(function (...x) {}).length` was 0.
+
+Backport of upstream 70aaed7c (#1928).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..f0ba70e 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -37679,7 +37679,8 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+                 has_initializer = js_parse_destructuring_element(s, fd->has_parameter_expressions ? TOK_LET : TOK_VAR, true, true, -1, true, false);
+                 if (has_initializer < 0)
+                     goto fail;
+-                if (has_initializer)
++                /* a rest parameter is not counted in the length, whatever its binding */
++                if (has_initializer || rest)
+                     has_opt_arg = true;
+                 if (!has_opt_arg)
+                     fd->defined_arg_count++;

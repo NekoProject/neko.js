@@ -474,6 +474,10 @@ var x = 'k';
 
 It also can't use a parameter that comes after it: `({ [x]: a }, x) => a` throws a `ReferenceError`. In txiki.js, `x` already has its value there. If any parameter of the function has a default value, txiki.js behaves like Node.js in both cases.
 
+## Destructured rest parameters
+
+A rest parameter that is destructured doesn't count in the `length` of a function, as in Node.js: `((a, ...[b]) => b).length` is `1`. In txiki.js, it is `2`.
+
 ## Default values in `catch`
 
 The parameter of a `catch` can't have a default value, as in Node.js: `catch ({ code } = {})` is a `SyntaxError`. txiki.js uses the default value if the program throws `undefined`. Take the value apart in the block instead:
