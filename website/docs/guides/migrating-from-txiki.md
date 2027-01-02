@@ -428,6 +428,10 @@ In a `with` statement, assigning to a `let` or `class` too early throws a `Refer
 
 Also in a `with` statement, `x = f()` calls `f()` before it throws one of these errors, and `||=`, `&&=` and `??=` don't throw if they have nothing to assign, so `const x = 8; with ({}) { x ||= 3; }` runs. In txiki.js, this is a `TypeError`, and `f()` isn't called if the assignment throws.
 
+## Calls in a `with` statement
+
+An optional call such as `f?.()` runs in a `with` statement, as in Node.js. In txiki.js, it usually throws an `InternalError`.
+
 ## Parameters with default values
 
 The default values and the body of a function use the same parameters, as in Node.js. In txiki.js, each has its own copy:

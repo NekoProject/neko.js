@@ -1,0 +1,21 @@
+Let `f?.()` run in a `with` statement. A function that is called by its name can be a
+method of the object there, so the object is on the stack as well. If `f` was undefined or
+null, only the function was dropped. The two branches then left a different number of
+values, which was an InternalError, whatever `f` was.
+
+Upstream has the same bug (fb0deb26).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..d8174a6 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -27495,7 +27495,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+                                 fd->byte_code.buf[fd->last_opcode_pos] = opcode;
+                             }
+                         }
+-                        drop_count = 1;
++                        /* on stack: this func_obj, or only func_obj */
++                        drop_count = (opcode == OP_scope_get_ref) ? 2 : 1;
+                     }
+                     break;
+                 case OP_get_super_value:
