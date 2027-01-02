@@ -1,0 +1,22 @@
+Refuse a class called `arguments` or `eval`. All parts of a class are strict code, also its
+name, and strict code can't declare these two names. `class arguments {}` ran, even in a
+module, while `let arguments` was already refused there.
+
+Upstream has the same bug (fb0deb26).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..f76cbca 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -25596,6 +25596,11 @@ static __exception int js_parse_class(JS
+             js_parse_error_reserved_identifier(s);
+             goto fail;
+         }
++        if (s->token.u.ident.atom == JS_ATOM_arguments ||
++            s->token.u.ident.atom == JS_ATOM_eval) {
++            js_parse_error(s, "invalid class name");
++            goto fail;
++        }
+         class_name = JS_DupAtom(ctx, s->token.u.ident.atom);
+         if (next_token(s))
+             goto fail;

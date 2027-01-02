@@ -483,6 +483,8 @@ In a function whose parameters have default values, `var arguments` in the body 
 
 Without such a variable, the default values and the body share one `arguments`, so an assignment in one changes the other. In txiki.js, they don't if the function calls `eval()` directly.
 
+A class can't be called `arguments` or `eval`, as in Node.js: `class arguments {}` is a `SyntaxError`, also in code that isn't in strict mode. txiki.js runs it. Methods and fields of a class can still have these names.
+
 ## Variables with the name of a parameter
 
 If the parameters have default values, destructuring or `...`, a variable that a direct `eval()` declares hides the parameter of the same name, as in Node.js:
