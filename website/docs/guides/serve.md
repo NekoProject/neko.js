@@ -64,6 +64,8 @@ export default {
 
 As with Node.js, an HTTP/1.1 client has a minute to send the headers, and five minutes for the whole request. After that the connection closes, with a `408` response if the body is late. Over HTTP/2 and HTTP/3 there is no limit.
 
+For the response there is no limit: a client can pause a download and go on with it later. Only an HTTP/1.1 client that has ended its side of the connection is cut off after it takes nothing for 30 seconds, because it may be gone.
+
 ### The response
 
 If the handler throws, or returns something other than a `Response`, the client gets a `500` response, and the error is printed with `console.error()`.

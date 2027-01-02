@@ -9,7 +9,8 @@
 // A path of null leaves out :scheme too, as a CONNECT does. protocol is the
 // :protocol of an extended one. The authority is that of the server by default.
 // headers is a list of [ name, value ]. onFrame gets the type, flags and payload
-// of each frame from the server.
+// of each frame from the server. With pause, the client takes no more than the
+// first 65535 bytes of the response for that many ms.
 // Resolves with the response body text once the response ends, or null if the
 // stream or the connection is closed without one (always, after a 'reset').
 
@@ -21,6 +22,7 @@ const TYPE_HEADERS = 0x1;
 const TYPE_RST_STREAM = 0x3;
 const TYPE_SETTINGS = 0x4;
 const TYPE_GOAWAY = 0x7;
+const TYPE_WINDOW_UPDATE = 0x8;
 const FLAG_ACK = 0x1;
 const FLAG_END_STREAM = 0x1;
 const FLAG_END_HEADERS = 0x4;
@@ -41,7 +43,7 @@ function named(name, value) {
 }
 
 export async function rawH2Request(port, method, path, steps = [], {
-    authority = `127.0.0.1:${port}`, protocol, headers = [], onFrame,
+    authority = `127.0.0.1:${port}`, protocol, headers = [], onFrame, pause,
 } = {}) {
     const conn = await tjs.connect('tls', '127.0.0.1', port, { alpn: [ 'h2' ], verifyPeer: false });
     const { readable, writable } = await conn.opened;
@@ -106,6 +108,15 @@ export async function rawH2Request(port, method, path, steps = [], {
             }
         }
     })().catch(() => null);
+
+    if (pause !== undefined) {
+        const more = new Uint8Array([ 1, 0, 0, 0 ]);
+
+        await new Promise(resolve => setTimeout(resolve, pause));
+        // For the connection, and for the stream.
+        await writer.write(frame(TYPE_WINDOW_UPDATE, 0, 0, more));
+        await writer.write(h2frame(TYPE_WINDOW_UPDATE, 0, more));
+    }
 
     for (const step of steps) {
         if (typeof step === 'function') {

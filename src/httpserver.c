@@ -586,41 +586,44 @@ static void tjs_http_invoke_handler(TJSHttpServer *s, TJSHttpRequest *req) {
 }
 
 /*
- * A streaming response (e.g. SSE) may legitimately idle for any length of time
- * between chunks, and tjs.serve puts no idle limit on it. Without this, lws's
- * pending timeouts cut it mid-body: the h1 request-content timeout, the h2/h3
- * response watchdog and, on h2, the connection's keepalive-idle timeout. This
- * clears the stream's timeout and, on a mux stream, keeps the connection
- * immortal while the stream is open.
+ * Like Node, tjs.serve puts no limit on how long a handler takes, a streaming
+ * response (e.g. SSE) idles between chunks, or a client pauses before it takes
+ * more of a response. lws has several: the h1 request-content timeout, which
+ * goes on while the handler runs, the watchdog of every response that it starts
+ * with the headers, and, on h2, the connection's keepalive-idle timeout.
  *
+ * On a mux stream, clearing only its own timeout would make it "not busy", and
+ * the keepalive-idle timer (5 s by default) would close the whole connection.
+ * Mark it immortal instead, which keeps the watchdog away as well.
  * lws_http_mark_sse() is not for HTTP/1.x: lws then closes the connection when
  * anything comes in on it, but that is the client's next request, sent early.
- * Like that function, give the buffer of the headers back (we copied them
- * already), or each open stream would hold one.
- *
- * Only once the request body is complete: lws needs the buffer while it reads
- * an HTTP/1.x body, and would take a new one, with a timeout of its own.
+ * So there, this is needed once more when the headers are out.
  */
-static void tjs_http_mark_stream_idle_ok(TJSHttpRequest *req) {
-    if (tjs_http_is_mux(req->wsi)) {
-        lws_http_mark_sse(req->wsi);
+static void tjs_http_clear_timeout(struct lws *wsi) {
+    if (tjs_http_is_mux(wsi)) {
+        lws_http_mark_sse(wsi);
     } else {
-        lws_http_headers_detach(req->wsi);
-        lws_set_timeout(req->wsi, NO_PENDING_TIMEOUT, 0);
+        lws_set_timeout(wsi, NO_PENDING_TIMEOUT, 0);
     }
 }
 
 /*
- * The request is fully received and handed to JS: from here on, how long the
- * handler takes to return its Response is not lws's business. Like Node
- * (server.timeout = 0) and Deno, tjs.serve puts no limit on handler time once
- * the request is in. lws arms a request-content timeout "for the content to
- * arrive" and only h1 clears it at body completion, so a bodyless request and
- * every h2/h3 stream would otherwise be cut mid-handler.
+ * Give the buffer of the request's headers back (we copied them already), or
+ * each open HTTP/1.x stream would hold one. lws_http_mark_sse() does it for the
+ * others.
  *
- * Once the response has started, lws's response watchdog (or, for a streaming
- * response, tjs_http_mark_stream_idle_ok()) owns the stream and must not be
- * cleared here. Request-receive timeouts stay armed: this runs only when both
+ * Only once the request body is complete: lws needs the buffer while it reads
+ * an HTTP/1.x body, and would take a new one, with a timeout of its own.
+ */
+static void tjs_http_detach_stream_headers(TJSHttpRequest *req) {
+    if (req->streaming && req->body_complete && !tjs_http_is_mux(req->wsi)) {
+        lws_http_headers_detach(req->wsi);
+    }
+}
+
+/*
+ * The request is fully received and handed to JS: from here on, no time limit of
+ * lws applies. Request-receive timeouts stay armed: this runs only when both
  * body_complete and dispatched are set, so a body that is still arriving, or
  * a handler that has not run yet, keeps its timeout.
  *
@@ -642,26 +645,12 @@ static void tjs_http_request_received(struct lws *wsi, TJSHttpRequest *req) {
      * patch). The mark itself is idempotent in lws, but the flag keeps the
      * once-per-request guarantee explicit rather than leaning on lws
      * internals. */
-    if (req->request_received || !req->body_complete || !req->dispatched || req->responded) {
+    if (req->request_received || !req->body_complete || !req->dispatched) {
         return;
     }
     req->request_received = true;
 
-    if (tjs_http_is_mux(wsi)) {
-        /*
-         * h2/h3 stream: clearing only the stream timeout would make it
-         * "not busy", and the connection's keep-alive idle timer (5 s by
-         * default) would then close the whole connection mid-handler. Mark
-         * the stream immortal instead: it clears the stream timeout and
-         * keeps the connection alive until the stream closes. Safe to
-         * detach the header buffer here: txiki copies request headers into
-         * req->headers_arr at LWS_CALLBACK_HTTP and never reads lws_hdr_*
-         * on this wsi afterwards.
-         */
-        lws_http_mark_sse(wsi);
-    } else {
-        lws_set_timeout(wsi, NO_PENDING_TIMEOUT, 0);
-    }
+    tjs_http_clear_timeout(wsi);
 }
 
 static int tjs_http_write_head(TJSHttpRequest *req, uint8_t *head, size_t len) {
@@ -712,10 +701,11 @@ static int tjs_http_write_next(JSContext *ctx, TJSHttpRequest *req) {
             return 0;
         }
 
-        /* No chunk is to come any more if the client has ended its side: lws limits how
-         * long it may take nothing then. */
-        if (req->streaming && req->body_complete && !req->client_ended) {
-            tjs_http_mark_stream_idle_ok(req);
+        /* A client that has ended its side may just as well be gone: the limit of lws
+         * stays then. */
+        if (!req->client_ended && !tjs_http_is_mux(wsi)) {
+            tjs_http_clear_timeout(wsi);
+            tjs_http_detach_stream_headers(req);
         }
 
         if (list_empty(&req->pending_writes)) {
@@ -1214,13 +1204,11 @@ static int tjs_http_callback(struct lws *wsi, enum lws_callback_reasons reason, 
             }
 
             if (req->chunked) {
-                if (req->streaming) {
-                    tjs_http_mark_stream_idle_ok(req);
-                }
+                req->body_complete = true;
+                tjs_http_detach_stream_headers(req);
 
                 /* The handler already runs (it was invoked at the head, to
                  * stream the body): end its body stream instead. */
-                req->body_complete = true;
                 tjs_http_end_body_stream(s, req->id, false);
                 tjs_http_request_received(wsi, req);
                 return 0;

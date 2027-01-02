@@ -47,6 +47,9 @@ export const resetStream = (id, size) =>
 // Data of a stream, which goes on after it.
 export const streamData = (id, offset, data) => bytes(0x0e, varint(id), varint(offset), sized(data));
 
+// With padding: header protection needs a packet of some length (RFC 9001 §5.4.2).
+const PING = bytes(0x01, 0, 0, 0);
+
 const PACKET_DATA = 1000;
 
 // What each packet with the request has, the first one also the control stream every client has to
@@ -176,7 +179,8 @@ function parseSettings(data) {
  *
  * With credit: { stream, connection }, each [ first, more ] as in quic-credit.js, the server may only send
  * as much on the stream of the request, or on the connection, and it throws if the server sends more. What
- * is given `ahead` for the stream goes in a packet before the request.
+ * is given `ahead` for the stream goes in a packet before the request. With `pause`, `more` only comes after
+ * that many ms, in which the client sends nothing new but PINGs.
  *
  * head is the header block as it came: neko.serve encodes nothing in it, so the names and values that
  * are not in the static table of QPACK can be found in it.
@@ -264,6 +268,9 @@ export async function requestOverH3(port, { host = '127.0.0.1', cert, key, reque
     }
 
     const maxStreamData = () => bytes(0x11, varint(requestStream), varint(streamCredit.limit));
+    const moreCredit = () => bytes(
+        connectionCredit.raise() ? bytes(0x10 /* MAX_DATA */, varint(connectionCredit.limit)) : none,
+        streamCredit.raise() ? maxStreamData() : none);
 
     async function onMessage(m) {
         if (m[0] === 2 /* ServerHello */) {
@@ -453,6 +460,14 @@ export async function requestOverH3(port, { host = '127.0.0.1', cert, key, reque
 
     signal.addEventListener('abort', () => socket.close());
 
+    let paused = credit.pause !== undefined;
+    const pings = paused && setInterval(() => sendFrames(PING).catch(() => {}), 250);
+    const goOn = paused && setTimeout(() => {
+        paused = false;
+        clearInterval(pings);
+        sendFrames(moreCredit());
+    }, credit.pause);
+
     try {
         for await (const { data } of readable) {
             for (const [ type, packet, pnPos ] of packets(data)) {
@@ -502,9 +517,7 @@ export async function requestOverH3(port, { host = '127.0.0.1', cert, key, reque
                     const ack = bytes(0x02, varint(pn), 0, 0, varint(pn) /* and all before */);
 
                     // a stalled client may have closed the socket meanwhile
-                    await sendFrames(bytes(ack,
-                        connectionCredit.raise() ? bytes(0x10 /* MAX_DATA */, varint(connectionCredit.limit)) : none,
-                        streamCredit.raise() ? maxStreamData() : none)).catch(e => {
+                    await sendFrames(bytes(ack, paused ? none : moreCredit())).catch(e => {
                         if (!stalled) {
                             throw e;
                         }
@@ -526,6 +539,8 @@ export async function requestOverH3(port, { host = '127.0.0.1', cert, key, reque
         throw new Error('no answer from the server');
     } finally {
         done();
+        clearInterval(pings);
+        clearTimeout(goOn);
         socket.close();
     }
 }

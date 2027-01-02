@@ -54,6 +54,7 @@
             # src/bundles/c is committed and CI keeps it in sync with src/js,
             # so the build needs neither node nor pnpm.
             (lib.fileset.difference ./src ./src/js)
+            ./tests/fixtures/clock-test-lib.c
             ./tests/fixtures/ffi-test-lib.c
             ./tests/fixtures/sqlite-test-ext.c
           ];

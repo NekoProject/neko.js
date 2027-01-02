@@ -313,6 +313,11 @@ set(_tjs_test_libs ffi-test)
 if(BUILD_WITH_SQLITE)
     list(APPEND _tjs_test_libs sqlite-test)
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(clock-test SHARED tests/fixtures/clock-test-lib.c)
+    target_link_libraries(clock-test PRIVATE ${CMAKE_DL_LIBS})
+    list(APPEND _tjs_test_libs clock-test)
+endif()
 set_target_properties(${_tjs_test_libs} PROPERTIES
     PREFIX "lib"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
