@@ -18,6 +18,28 @@ function silentClose(handle) {
     }
 }
 
+// A child can leave a process in the background that still writes to its pipes after the child has
+// exited. When the GC collects the stream of such a pipe, go on reading and discard the output, as
+// Node.js does: closing the pipe would end that process with SIGPIPE.
+const collectedOutput = new FinalizationRegistry(handle => {
+    try {
+        handle.startRead();
+    } catch {
+        // The stream has closed the pipe already, or it was never opened.
+        return;
+    }
+
+    handle.onread = data => {
+        if (!data) {
+            silentClose(handle);
+        }
+    };
+
+    // A full pipe doesn't keep the program running before its stream is collected. Don't let it start
+    // to, or the GC would decide whether the program ends.
+    handle.unref();
+});
+
 async function readAllChunks(stream) {
     const reader = stream.getReader();
     const chunks = [];
@@ -53,10 +75,13 @@ async function readAllChunks(stream) {
 class ProcessReadableStream extends ReadableStream {
     constructor(handle) {
         let reading = false;
+        // Set on the handle only while it reads: it refers to the stream, and `collectedOutput` keeps
+        // the handle.
+        let onread;
 
         super({
             start(controller) {
-                handle.onread = (data, error) => {
+                onread = (data, error) => {
                     if (error) {
                         handle.stopRead();
                         reading = false;
@@ -74,6 +99,7 @@ class ProcessReadableStream extends ReadableStream {
                         if (controller.desiredSize <= 0) {
                             handle.stopRead();
                             reading = false;
+                            handle.onread = null;
                         }
                     }
                 };
@@ -82,6 +108,7 @@ class ProcessReadableStream extends ReadableStream {
                 if (!reading) {
                     reading = true;
                     handle.startRead();
+                    handle.onread = onread;
                 }
             },
             cancel() {
@@ -94,6 +121,8 @@ class ProcessReadableStream extends ReadableStream {
                 silentClose(handle);
             }
         }, outputStrategy);
+
+        collectedOutput.register(this, handle);
     }
 
     arrayBuffer() {

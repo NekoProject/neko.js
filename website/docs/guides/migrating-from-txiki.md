@@ -659,6 +659,8 @@ The pipes of a child process stay open until it exits, as in Node.js, also those
 
 As in Node.js, neko.js keeps up to 64 KiB of output that your program has not read yet, for each of `stdout` and `stderr`. txiki.js keeps only one chunk, which can be a single line, so a child that prints many short lines has to wait much earlier. While less than 64 KiB is waiting, a process that the child has left running in the background keeps your program running too, as long as it holds the pipe open. In txiki.js, that ends with the first output.
 
+A process that the child has left running in the background can go on writing to `stdout` and `stderr` after the child has exited. If your program no longer refers to a stream, neko.js reads the rest of its output and discards it, as Node.js does. In txiki.js, garbage collection closes the pipe, and that process can end with `SIGPIPE`. Output that is only discarded doesn't keep your program running. As long as your program refers to a stream, nothing is discarded, and a process that finds the pipe full waits until you read it.
+
 As in Node.js, `neko.spawn()` throws a `TypeError` if the program, an argument, `cwd` or a name or value in `env` contains a null byte (`\0`). So does `neko.exec()`. In txiki.js, the child process gets only what is before it.
 
 ## Stdout and stderr
