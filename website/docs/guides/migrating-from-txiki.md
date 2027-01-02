@@ -445,6 +445,19 @@ The same goes for an assignment in a default value: `((x, y = (x = 5)) => x)(1)`
 
 If the body declares the parameter again, for example with `var x`, that is a different variable from the one that the default values use. It starts with the value of the parameter.
 
+A computed property name in a parameter doesn't see the variables that the body declares either:
+
+```js
+var x = 'k';
+
+(function ({ [x]: a }) {
+    var x = 1;
+    return a; // 5; in txiki.js: undefined
+})({ k: 5 });
+```
+
+It also can't use a parameter that comes after it: `({ [x]: a }, x) => a` throws a `ReferenceError`. In txiki.js, `x` already has its value there. If any parameter of the function has a default value, txiki.js behaves like Node.js in both cases.
+
 ## Default values in `catch`
 
 The parameter of a `catch` can't have a default value, as in Node.js: `catch ({ code } = {})` is a `SyntaxError`. txiki.js uses the default value if the program throws `undefined`. Take the value apart in the block instead:

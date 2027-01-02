@@ -1,0 +1,70 @@
+Treat a computed name in a destructured parameter like a default value.
+
+Such a name is an expression that runs before the body, so the body needs a variable
+scope of its own (FunctionDeclarationInstantiation in the specification, step "If
+hasParameterExpressions is false"). QuickJS only gave it one if the parameter list had a
+default value somewhere. Without any, the name was looked up among the variables of the
+body:
+
+- `var x = 'k'; (({ [x]: a }) => { var x; return a; })({ k: 5 })` read the property
+  `undefined`
+- `({ [x]: a }, x) => a` could use `x` before it was initialized
+
+Names in such a parameter list are declared like `let`, which refused a parameter called
+`let`, although that is only an error in strict mode. This also concerned
+`function f({ let } = {}) {}`.
+
+Upstream has the same bugs in fb0deb2.
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..dfb7596 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -25093,6 +25093,7 @@ static bool is_regexp_allowed(int tok)
+ #define SKIP_HAS_SEMI       (1 << 0)
+ #define SKIP_HAS_ELLIPSIS   (1 << 1)
+ #define SKIP_HAS_ASSIGNMENT (1 << 2)
++#define SKIP_HAS_COMPUTED_KEY (1 << 3)
+ 
+ /* XXX: improve speed with early bailout */
+ /* XXX: no longer works if regexps are present. Could use previous
+@@ -25112,8 +25113,11 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
+     last_tok = 0;
+     for (;;) {
+         switch(s->token.val) {
+-        case '(':
+         case '[':
++            if (state[level - 1] == '{' && (last_tok == '{' || last_tok == ','))
++                bits |= SKIP_HAS_COMPUTED_KEY;
++            /* fall through */
++        case '(':
+         case '{':
+             if (level >= sizeof(state))
+                 goto done;
+@@ -26515,7 +26519,10 @@ static __exception int js_define_var(JSParseState *s, JSAtom name, int tok)
+         return js_parse_error(s, "invalid variable name in strict mode");
+     }
+     if (tok == TOK_LET || tok == TOK_CONST) {
+-        if (name == JS_ATOM_let)
++        /* the names in a parameter list are not lexical declarations, even if
++           they are in an argument scope */
++        if (name == JS_ATOM_let &&
++            (fd->in_function_body || !fd->has_parameter_expressions))
+             return js_parse_error(s, "invalid lexical variable name 'let'");
+         // |undefined| is allowed as an identifier except at the global
+         // scope of a classic script; sloppy or strict doesn't matter
+@@ -37636,10 +37643,11 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+     } else if (func_type != JS_PARSE_FUNC_CLASS_STATIC_INIT) {
+         if (s->token.val == '(') {
+             int skip_bits;
+-            /* if there is an '=' inside the parameter list, we
+-               consider there is a parameter expression inside */
++            /* if there is an '=' or a computed property name inside the
++               parameter list, we consider there is a parameter expression
++               inside */
+             js_parse_skip_parens_token(s, &skip_bits, false);
+-            if (skip_bits & SKIP_HAS_ASSIGNMENT)
++            if (skip_bits & (SKIP_HAS_ASSIGNMENT | SKIP_HAS_COMPUTED_KEY))
+                 fd->has_parameter_expressions = true;
+             if (next_token(s))
+                 goto fail;
