@@ -261,7 +261,7 @@ The table leaves out the scheme and the host. Take the parts from `new URL(reque
 
 As in Node.js, `neko.serve()` throws an error with the code `EADDRINUSE` if another server of your program already uses the same `port` and `listenIp`. In txiki.js the second server starts, but the first one gets all the requests until you close it. To replace a server, wait for `await server.close()` before you start the next one.
 
-The `listenIp` of `neko.serve()` must be an IP address. For anything else it throws a `TypeError`. In txiki.js, the name of a network interface such as `eth0` also works on Linux and macOS, and so does a host name on Windows. With any other string, the server starts, but gets no requests. To listen on the address of an interface, find it in `neko.system.networkInterfaces`. For a host name, use `(await neko.lookup('localhost')).ip`.
+The `listenIp` of `neko.serve()` must be an IP address. For anything else it throws a `TypeError`. In txiki.js, the name of a network interface such as `eth0` also works on Linux and macOS, and so does a host name on Windows. With any other string, the server starts, but gets no requests. To listen on the address of an interface, find it in `neko.system.networkInterfaces`. A link-local address (`fe80::…`) also needs the interface after it: `%` and its `name`, or its `scopeId` on Windows. For a host name, use `(await neko.lookup('localhost')).ip`.
 
 `server.upgrade()` accepts a WebSocket client whatever subprotocols it offers. In txiki.js, the client gets a `400` if you don't choose one of them. To refuse such a client, check the `Sec-WebSocket-Protocol` header of the request, and return a `Response` with an error status instead of calling `server.upgrade()`.
 
@@ -292,6 +292,8 @@ socket.close();
 For a `pipeTo()`, wait until it has finished or handle its error.
 
 If you call `close()` before a `TCPSocket`, `TLSSocket` or `PipeSocket` is open, `opened` rejects with an `AbortError`. In txiki.js it can reject with another error or stay pending. If you close such a socket and don't wait for `opened`, handle the error, or the program ends with exit code 1: `socket.opened.catch(() => {})`.
+
+As in Node.js, a link-local IPv6 address in `localAddress` or `remoteAddress` has the network interface after it, such as `fe80::1%eth0`, or `fe80::1%12` on Windows. txiki.js leaves it out. To get the address alone, use `remoteAddress.split('%')[0]`.
 
 ## TLS sockets
 

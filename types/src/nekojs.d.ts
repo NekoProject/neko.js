@@ -1311,6 +1311,10 @@ declare global {
              *
              * {@link serve} throws a `TypeError` for anything else. For a host
              * name, pass `(await neko.lookup('localhost')).ip`.
+             *
+             * A link-local IPv6 address needs its network interface, as in
+             * `'fe80::1%eth0'`. On Windows, that is a number, the `scopeId` in
+             * `neko.system.networkInterfaces`, as in `'fe80::1%12'`.
              */
             listenIp?: string;
             /**

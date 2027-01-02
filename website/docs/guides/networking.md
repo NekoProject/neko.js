@@ -109,6 +109,19 @@ await client.closed;
 | `backlog` | `number` | Pending-connection queue length |
 | `ipv6Only` | `boolean` | Bind IPv6 only (no dual-stack) |
 
+### Link-local addresses
+
+A link-local IPv6 address (`fe80::…`) needs its network interface after a `%`: the name on Linux and macOS, the number on Windows.
+
+```js
+const { address, name, scopeId } = neko.system.networkInterfaces.find(i => i.address.startsWith('fe80:'));
+const zone = navigator.userAgentData.platform === 'Windows' ? scopeId : name;
+
+const server = new TCPServerSocket(`${address}%${zone}`, { localPort: 1234 });
+```
+
+`localAddress` and `remoteAddress` have the interface, too. The same goes for TLS and UDP sockets. `neko.serve()` takes such an address as its `listenIp`.
+
 ## TLS
 
 `TLSSocket` and `TLSServerSocket` mirror the TCP classes but transparently encrypt the connection: the bytes you read and write are always plaintext — TLS framing is handled for you. The open info also carries the negotiated ALPN protocol (`alpn: string | null`).

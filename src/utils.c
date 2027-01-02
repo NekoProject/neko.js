@@ -129,8 +129,15 @@ int tjs_obj2addr(JSContext *ctx, JSValue obj, struct sockaddr_storage *ss) {
         ss->ss_family = AF_INET;
         ((struct sockaddr_in *) ss)->sin_port = htons(port);
     } else if (uv_inet_pton(AF_INET6, ip, &((struct sockaddr_in6 *) ss)->sin6_addr) == 0) {
+        struct sockaddr_in6 zoned;
+
+        /* uv_inet_pton() ignores the network interface of eg, "fe80::1%eth0". This can't replace it, as it
+         * cuts off what is too long for an address. */
+        uv_ip6_addr(ip, port, &zoned);
+
         ss->ss_family = AF_INET6;
         ((struct sockaddr_in6 *) ss)->sin6_port = htons(port);
+        ((struct sockaddr_in6 *) ss)->sin6_scope_id = zoned.sin6_scope_id;
     } else {
         tjs_throw_errno(ctx, UV_EAFNOSUPPORT);
         ret = -1;
@@ -142,7 +149,7 @@ end:
 }
 
 void tjs_addr2obj(JSContext *ctx, JSValue obj, const struct sockaddr *sa, bool skip_port) {
-    char buf[INET6_ADDRSTRLEN + 1];
+    char buf[INET6_ADDRSTRLEN + 1 + UV_IF_NAMESIZE];
 
     switch (sa->sa_family) {
         case AF_INET: {
@@ -161,6 +168,16 @@ void tjs_addr2obj(JSContext *ctx, JSValue obj, const struct sockaddr *sa, bool s
         case AF_INET6: {
             struct sockaddr_in6 *addr6 = (struct sockaddr_in6 *) sa;
             uv_ip6_name(addr6, buf, sizeof(buf));
+
+            /* Without its network interface, nobody can connect to a link-local address. As in Node.js,
+             * the result of a lookup doesn't have it. */
+            if (!skip_port && IN6_IS_ADDR_LINKLOCAL(&addr6->sin6_addr) && addr6->sin6_scope_id != 0) {
+                size_t len = strlen(buf);
+                size_t zone_size = sizeof(buf) - len - 1;
+                if (uv_if_indextoiid(addr6->sin6_scope_id, buf + len + 1, &zone_size) == 0) {
+                    buf[len] = '%';
+                }
+            }
 
             JS_DefinePropertyValueStr(ctx, obj, "family", JS_NewInt32(ctx, 6), JS_PROP_C_W_E);
             JS_DefinePropertyValueStr(ctx, obj, "ip", JS_NewString(ctx, buf), JS_PROP_C_W_E);

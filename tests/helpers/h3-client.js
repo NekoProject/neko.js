@@ -150,7 +150,7 @@ function parseSettings(data) {
 }
 
 /**
- * Makes a request to an HTTP/3 server on 127.0.0.1, GET / by default. Its headers are a list of
+ * Makes a request to an HTTP/3 server on `host`, GET / by default. Its headers are a list of
  * [ name, value ]. Its body is a list of strings, each a DATA frame, and goes out in one with the
  * headers. A path of null leaves out :scheme too, as a CONNECT does. If there are halfPosts, those
  * go first (see halfPostPackets), and nobody looks at their answers.
@@ -181,11 +181,11 @@ function parseSettings(data) {
  * head is the header block as it came: neko.serve encodes nothing in it, so the names and values that
  * are not in the static table of QPACK can be found in it.
  */
-export async function requestOverH3(port, { cert, key, request, stall, credit = {} } = {}) {
+export async function requestOverH3(port, { host = '127.0.0.1', cert, key, request, stall, credit = {} } = {}) {
     const streamCredit = new Credit(credit.stream);
     const connectionCredit = new Credit(stall?.by === 'credit' ? [ 1000, 0 ] : credit.connection);
     const requestStream = request?.stream ?? 0;
-    const socket = await neko.connect('udp', '127.0.0.1', port);
+    const socket = await neko.connect('udp', host, port);
     const { readable, writable } = await socket.opened;
     const writer = writable.getWriter();
     const send = data => writer.write({ data });
