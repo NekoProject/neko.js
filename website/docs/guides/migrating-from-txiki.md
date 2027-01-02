@@ -444,6 +444,20 @@ The same goes for an assignment in a default value: `((x, y = (x = 5)) => x)(1)`
 
 If the body declares the parameter again, for example with `var x`, that is a different variable from the one that the default values use. It starts with the value of the parameter.
 
+## Default values in `catch`
+
+The parameter of a `catch` can't have a default value, as in Node.js: `catch ({ code } = {})` is a `SyntaxError`. txiki.js uses the default value if the program throws `undefined`. Take the value apart in the block instead:
+
+```js
+try {
+    run();
+} catch (error) {
+    const { code } = error ?? {};
+}
+```
+
+Default values inside of the braces or brackets are allowed in both: `catch ({ code = 'UNKNOWN' })`
+
 ## Variables called `arguments`
 
 A parameter or variable called `arguments` replaces the arguments object, as in Node.js. In txiki.js, `arguments` can still be the object if the code calls `eval()` directly:

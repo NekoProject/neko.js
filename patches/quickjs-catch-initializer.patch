@@ -1,0 +1,19 @@
+Refuse a default value for a catch parameter that is destructured: `catch ({ x } = {})`
+is a syntax error, like `catch (x = 1)`. It was used if `undefined` was thrown. Default
+values inside of the pattern stay valid: `catch ({ x = 1 })`.
+
+Upstream has the same bug (fb0deb26).
+
+diff --git a/quickjs.c b/quickjs.c
+index 0ba184d..48b73e9 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -30251,7 +30251,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                     if (!(s->token.val == TOK_IDENT && !s->token.u.ident.is_reserved)) {
+                         if (s->token.val == '[' || s->token.val == '{') {
+                             /* XXX: TOK_LET is not completely correct */
+-                            if (js_parse_destructuring_element(s, TOK_LET, false, true, -1, true, false) < 0)
++                            if (js_parse_destructuring_element(s, TOK_LET, false, true, -1, false, false) < 0)
+                                 goto fail;
+                         } else {
+                             js_parse_error(s, "identifier expected");
