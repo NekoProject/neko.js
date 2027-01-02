@@ -89,6 +89,7 @@ typedef struct {
     bool conn_close;     /* the user asked for "Connection: close" */
     bool req_sent;       /* the whole request (headers and body) was handed to lws */
     bool got_response;   /* the (non-interim) response headers arrived */
+    bool until_close;    /* the response's body is all that comes until the connection ends */
     bool connecting;     /* this request opened a socket of its own */
     bool headers_sent;   /* lws asked us for the request headers: it was sent */
     bool sent_on_mux;    /* headers went out on an h2/h3 stream */
@@ -585,6 +586,33 @@ static bool httpclient_conn_reusable(struct lws *wsi) {
     return true;
 }
 
+/* RFC 9112 §6.3: a response that says neither how long its body is nor that it
+ * is chunked ends with the connection. */
+static bool httpclient_body_until_close(struct lws *wsi) {
+    return !httpclient_wsi_is_mux(wsi) && lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_CONTENT_LENGTH) <= 0 &&
+           lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_TRANSFER_ENCODING) <= 0;
+}
+
+/* Whether the peer has ended or reset the connection, and we have read all that
+ * came before. A server that answers with part of the request unread resets it by
+ * closing. On Linux, libuv only says that there was an error, and lws closes the
+ * connection without a read, so the error is still there to ask for. Any other,
+ * such as a peer that no longer answers, does not end a body. */
+static bool httpclient_peer_is_done(struct lws *wsi) {
+    char c;
+    int n = (int) recv(lws_get_socket_fd(wsi), &c, 1, MSG_PEEK);
+
+    if (n < 0) {
+#ifdef _WIN32
+        return WSAGetLastError() == WSAECONNRESET;
+#else
+        return errno == ECONNRESET;
+#endif
+    }
+
+    return n == 0;
+}
+
 
 typedef struct {
     struct lws *wsi;
@@ -934,6 +962,8 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
              * so there is nothing to evict here. */
             h->keepalive = !h->conn_close && httpclient_conn_reusable(wsi);
 
+            h->until_close = httpclient_body_until_close(wsi);
+
             h->encoding = detect_content_encoding(wsi);
 
             JSValue status_arg = JS_NewInt32(h->ctx, status);
@@ -1245,7 +1275,12 @@ static int tjs_lws_http_callback(struct lws *wsi, enum lws_callback_reasons reas
                 break;
             }
 
-            if (!h->completed) {
+            if (!h->completed && h->until_close && httpclient_peer_is_done(wsi)) {
+                /* Like Node, take what came as the whole body. */
+                h->completed = true;
+                JSValue error = JS_NULL;
+                maybe_invoke_callback(h, HC_CALLBACK_COMPLETE, 1, &error);
+            } else if (!h->completed) {
                 h->completed = true;
                 JSValue args[2];
                 if (httpclient_refused(h, wsi)) {
