@@ -398,11 +398,13 @@ const struct lws_protocols tjs_ws_protocol = {
 
 
 static JSValue emit_abnormal_close(JSContext *ctx, int argc, JSValue *argv) {
-    CHECK_EQ(argc, 1);
+    CHECK_EQ(argc, 2);
 
     TJSWs *w = JS_GetOpaque(argv[0], tjs__class_id(ctx, TJS_CLASS_WS));
     if (w) {
-        report_close(w, "", JS_UNDEFINED);
+        const char *error = JS_ToCString(ctx, argv[1]);
+        report_close(w, error ? error : "", JS_UNDEFINED);
+        JS_FreeCString(ctx, error);
     }
     return JS_UNDEFINED;
 }
@@ -498,6 +500,7 @@ static JSValue tjs_ws_constructor(JSContext *ctx, JSValue new_target, int argc, 
     char host_hdr[512];
     tjs__lws_format_host(host_hdr, sizeof(host_hdr), uri->scheme, uri->host, uri->port);
 
+    char fail_reason[128];
     struct lws_client_connect_info cci;
     memset(&cci, 0, sizeof(cci));
 
@@ -518,6 +521,8 @@ static JSValue tjs_ws_constructor(JSContext *ctx, JSValue new_target, int argc, 
     cci.local_protocol_name = TJS_LWS_PROTOCOL_NAME;
     cci.userdata = w;
     cci.pwsi = &w->wsi;
+    cci.fail_reason = fail_reason;
+    cci.fail_reason_len = sizeof(fail_reason);
     cci.vhost = tjs__lws_select_vhost(ctx, uri->scheme, uri->host, uri->port);
 
     struct lws *wsi = lws_client_connect_via_info(&cci);
@@ -533,10 +538,9 @@ static JSValue tjs_ws_constructor(JSContext *ctx, JSValue new_target, int argc, 
      * In the future lws should be patched, but for now we work around the bug */
     if (!wsi) {
         /* Connection failed immediately — fire error and close events asynchronously. */
-        JSValue argv[1];
-        argv[0] = JS_DupValue(ctx, obj);
-        CHECK_EQ(JS_EnqueueJob(ctx, emit_abnormal_close, 1, argv), 0);
-        JS_FreeValue(ctx, argv[0]);
+        JSValue args[2] = { obj, JS_NewString(ctx, fail_reason) };
+        CHECK_EQ(JS_EnqueueJob(ctx, emit_abnormal_close, 2, args), 0);
+        JS_FreeValue(ctx, args[1]);
         return obj;
     }
 
