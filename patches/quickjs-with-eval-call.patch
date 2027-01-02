@@ -1,0 +1,47 @@
+Give a method of the object of a `with` statement this object as `this`, also if a direct
+eval() in the statement calls it: `with (o) { eval("f()"); }`. The parser only looked for
+the statement in the code of eval(), so it compiled a call without an object.
+
+Assignments still do not look for the statement around eval(): they agree with V8 as they
+are, see has_with_object().
+
+Upstream has the same bug (fb0deb26).
+
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..70a0451 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -26219,6 +26219,24 @@ static bool has_with_scope(JSFunctionDef *s, int scope_level)
+     return false;
+ }
+ 
++/* Like has_with_scope(), but also true in the code of a direct eval() that is called
++   inside of the statement. Only for calls: get_lvalue() must not use it, as an
++   assignment in eval() looks up the variable after the value, as in V8. */
++static bool has_with_object(JSFunctionDef *s, int scope_level)
++{
++    int i;
++
++    if (has_with_scope(s, scope_level))
++        return true;
++    while (s->parent)
++        s = s->parent;
++    for (i = 0; i < s->closure_var_count; i++) {
++        if (s->closure_var[i].var_name == JS_ATOM__with_)
++            return true;
++    }
++    return false;
++}
++
+ static __exception int get_lvalue(JSParseState *s, int *popcode, int *pscope,
+                                   JSAtom *pname, int *plabel, int *pdepth, bool keep,
+                                   int tok)
+@@ -27490,7 +27508,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+                             /* XXX: always generate the OP_scope_get_ref
+                                and remove it in variable resolution
+                                pass ? */
+-                            if (has_with_scope(fd, scope)) {
++                            if (has_with_object(fd, scope)) {
+                                 opcode = OP_scope_get_ref;
+                                 fd->byte_code.buf[fd->last_opcode_pos] = opcode;
+                             }

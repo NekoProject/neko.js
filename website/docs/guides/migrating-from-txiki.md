@@ -432,6 +432,16 @@ Also in a `with` statement, `x = f()` calls `f()` before it throws one of these 
 
 An optional call such as `f?.()` runs in a `with` statement, as in Node.js. In txiki.js, it usually throws an `InternalError`.
 
+If code in a direct `eval()` calls a method of the object of a `with` statement, `this` is this object, as in Node.js:
+
+```js
+with ({ name: 'neko', f() { return this.name; } }) {
+    eval('f()'); // 'neko'
+}
+```
+
+In txiki.js, `this` is `undefined` there, or the global object if `f` isn't in strict mode. Without `eval()`, both give `f` the object.
+
 ## Parameters with default values
 
 The default values and the body of a function use the same parameters, as in Node.js. In txiki.js, each has its own copy:
