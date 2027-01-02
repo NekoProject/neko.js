@@ -1,0 +1,71 @@
+Fix two SIMD instructions that simde 0.8.2 gets wrong on x86:
+
+- i64x2.all_true returned 0 if a lane was -2 ** 63. Without SSE4.1, which our
+  executables don't require, simde compares the lanes with 0.0 as doubles, and
+  that lane has the bits of -0.0.
+- i32x4.trunc_sat_f32x4_u returned 2 ** 31 for everything between 2 ** 31 and
+  2 ** 32, except with AVX-512.
+
+simde 0.8.4 fixed the second one, and still has the first one:
+https://github.com/simd-everywhere/simde/blob/v0.8.4/simde/wasm/simd128.h
+
+The fix is here and not in simde, because that isn't a submodule: CMake
+downloads it, and Nix builds read it from the store.
+
+diff --git a/core/iwasm/interpreter/wasm_interp_fast.c b/core/iwasm/interpreter/wasm_interp_fast.c
+--- a/core/iwasm/interpreter/wasm_interp_fast.c
++++ b/core/iwasm/interpreter/wasm_interp_fast.c
+@@ -23,6 +23,33 @@
+ 
+ #if WASM_ENABLE_SIMDE != 0
+ #include "simde/wasm/simd128.h"
++
++/* On SSE2, simde compares the lanes with 0.0 as doubles, and INT64_MIN has the
++   bits of -0.0. */
++static inline bool
++i64x2_all_true(simde_v128_t v)
++{
++    return simde_wasm_i64x2_extract_lane(v, 0) != 0
++           && simde_wasm_i64x2_extract_lane(v, 1) != 0;
++}
++
++/* simde returns 2 ** 31 on SSE2 for everything between 2 ** 31 and 2 ** 32. */
++static inline simde_v128_t
++u32x4_trunc_sat_f32x4(simde_v128_t v)
++{
++#if defined(SIMDE_X86_SSE2_NATIVE)
++    simde_v128_t limit = simde_wasm_f32x4_splat(2147483648.0f);
++    simde_v128_t is_high = simde_wasm_f32x4_ge(v, limit);
++    simde_v128_t low = simde_wasm_i32x4_trunc_sat_f32x4(
++        simde_wasm_f32x4_sub(v, simde_wasm_v128_and(is_high, limit)));
++
++    return simde_wasm_v128_or(
++        simde_wasm_i32x4_max(low, simde_wasm_i32x4_splat(0)),
++        simde_wasm_v128_and(is_high, simde_wasm_i32x4_splat(INT32_MIN)));
++#else
++    return simde_wasm_u32x4_trunc_sat_f32x4(v);
++#endif
++}
+ #endif
+ 
+ typedef int32 CellType_I32;
+@@ -7148,8 +7175,8 @@
+                     {
+                         V128 v1 = POP_V128();
+ 
+-                        bool result = simde_wasm_i64x2_all_true(
+-                            SIMD_V128_TO_SIMDE_V128(v1));
++                        bool result =
++                            i64x2_all_true(SIMD_V128_TO_SIMDE_V128(v1));
+ 
+                         addr_ret = GET_OFFSET();
+                         frame_lp[addr_ret] = result;
+@@ -7389,7 +7416,7 @@
+                     }
+                     case SIMD_i32x4_trunc_sat_f32x4_u:
+                     {
+-                        SIMD_SINGLE_OP(simde_wasm_u32x4_trunc_sat_f32x4);
++                        SIMD_SINGLE_OP(u32x4_trunc_sat_f32x4);
+                         break;
+                     }
+                     case SIMD_f32x4_convert_i32x4_s:
