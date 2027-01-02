@@ -1,0 +1,45 @@
+Check the whole range of the subscriptions and events of poll_oneoff(). Only the
+first of each was checked, so a count that goes beyond the end of the memory made
+it read and overwrite other memory of the process.
+
+Upstream fixed this, too, but lets the module trap. uvwasi returns EOVERFLOW:
+https://github.com/bytecodealliance/wasm-micro-runtime/commit/1f98fb01d0
+
+The new check comes first, as in uvwasi. The old one stays, because changing it
+would touch the lines around wamr-poll-nothing.patch.
+
+diff --git a/core/iwasm/libraries/libc-wasi/libc_wasi_wrapper.c b/core/iwasm/libraries/libc-wasi/libc_wasi_wrapper.c
+--- a/core/iwasm/libraries/libc-wasi/libc_wasi_wrapper.c
++++ b/core/iwasm/libraries/libc-wasi/libc_wasi_wrapper.c
+@@ -1087,6 +1087,17 @@ execute_interruptible_poll_oneoff(
+ }
+ #endif
+ 
++/* Unlike validate_native_addr(), this sets no exception. */
++static bool
++is_in_memory(wasm_module_inst_t module_inst, const void *addr, uint64 size)
++{
++    uint8 *end;
++
++    return wasm_runtime_get_native_addr_range(module_inst, (uint8 *)addr, NULL,
++                                              &end)
++           && size <= (uint64)(end - (const uint8 *)addr);
++}
++
+ static wasi_errno_t
+ wasi_poll_oneoff(wasm_exec_env_t exec_env, const wasi_subscription_t *in,
+                  wasi_event_t *out, uint32 nsubscriptions, uint32 *nevents_app)
+@@ -1097,6 +1108,13 @@ wasi_poll_oneoff(wasm_exec_env_t exec_env, const wasi_subscription_t *in,
+     size_t nevents = 0;
+     wasi_errno_t err;
+ 
++    if (!is_in_memory(module_inst, in,
++                      (uint64)nsubscriptions * sizeof(wasi_subscription_t))
++        || !is_in_memory(module_inst, out,
++                         (uint64)nsubscriptions * sizeof(wasi_event_t))
++        || !is_in_memory(module_inst, nevents_app, sizeof(uint32)))
++        return __WASI_EOVERFLOW;
++
+     if (!wasi_ctx)
+         return (wasi_errno_t)-1;
+ 
