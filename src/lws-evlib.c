@@ -161,10 +161,6 @@ static TJSEvlibWatcher *tjs__evlib_watcher_find(const TJSEvlibPt *evpt, const st
 }
 
 static void tjs__evlib_close_socket(lws_sockfd_type fd) {
-    if (fd == LWS_SOCK_INVALID) {
-        return;
-    }
-
 #ifdef _WIN32
     closesocket(fd);
 #else
@@ -177,9 +173,9 @@ static void tjs__evlib_watcher_close_cb(uv_handle_t *handle) {
 
     CHECK_NOT_NULL(watcher);
 
-    /* lws hands us ownership of a socket when it tears down a raced fd
-     * (close_handle_manually_parallel / promote_parallel skip its own close),
-     * and the fd has to outlive its uv handle, so it is closed here. */
+    /* lws hands us ownership of a socket when it tears down a raced fd (it
+     * skips its own close if there is a close_handle_manually_parallel), and
+     * the fd has to outlive its uv handle, so it is closed here. */
     if (watcher->close_fd) {
         tjs__evlib_close_socket(watcher->fd);
     }
@@ -631,21 +627,15 @@ static void tjs__evlib_close_handle_manually_parallel(struct lws *wsi, int pidx)
 static int tjs__evlib_promote_parallel(struct lws *wsi, int pidx) {
     TJSEvlibPt *evpt = lws_evlib_wsi_to_evlib_pt(wsi);
     TJSEvlibWatcher *winner = tjs__evlib_watcher_find(evpt, wsi, pidx);
-    /* The socket that lost is whatever the wsi still points at: lws promotes
-     * the winner into wsi->desc only after this returns. */
-    lws_sockfd_type loser = lws_get_socket_fd(wsi);
-    TJSEvlibWatcher *w_loser = loser == LWS_SOCK_INVALID ? NULL : tjs__evlib_watcher_find_by_fd(evpt, loser);
 
     /* Only reached for a racer we adopted. */
     CHECK_NOT_NULL(winner);
 
-    /* lws skips its own close() of the losing socket when this op exists, so it
-     * is ours; it has to outlive its uv handle, hence the close cb. */
-    if (w_loser) {
-        tjs__evlib_watcher_destroy(evpt, w_loser, true);
-    } else {
-        tjs__evlib_close_socket(loser);
-    }
+    /* The socket that lost is whatever the wsi still points at: lws promotes
+     * the winner into wsi->desc only after this returns. Unlike a racer that is
+     * torn down, lws closes this one itself. Closing it here as well would hit
+     * whichever socket or file has got its number since. */
+    tjs__evlib_watcher_detach_by_fd(evpt, lws_get_socket_fd(wsi));
 
     /* Re-key the winner as the wsi's primary socket: from here on lws drives
      * it through the non-parallel ops. */
